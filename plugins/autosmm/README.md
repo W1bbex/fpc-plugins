@@ -4,7 +4,7 @@
 
 **Плагин автоматической обработки SMM-заказов для FunPay Cardinal**
 
-[![Version](https://img.shields.io/badge/Version-1.0-F59E0B?style=for-the-badge)](./AutoSMM.py)
+[![Version](https://img.shields.io/badge/Version-1.0.2-F59E0B?style=for-the-badge)](./AutoSMM.py)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Tests](https://img.shields.io/badge/tests-203%20passed-22C55E?style=for-the-badge)](#%EF%B8%8F-%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%B0-%D0%B8-%D1%82%D0%B5%D1%81%D1%82%D1%8B)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](./LICENSE)
@@ -22,6 +22,8 @@
 - **📦 Лоты и автосинхронизация** — привязка лотов FunPay к сервисам панели, фоновая проверка статусов и автоматический учёт выполнения.
 - **💾 Надёжное хранение и бэкапы** — база SQLite (`autosmm.db`), атомарные JSON-конфиги и экспорт/восстановление резервных копий из Telegram.
 - **📊 Аналитика и валюты** — расчёт прибыли, конвертация курсов и отчёты по периодам.
+
+Для подключения Vingboost и диагностики ошибок см. [карту интеграции AutoSMM с Vingboost](./vingboost-api.md).
 
 ---
 
@@ -51,14 +53,14 @@
 
 ```text
 plugins/autosmm/
-├── AutoSMM.py                       # Готовый однофайловый бандл (v1.0)
+├── AutoSMM.py                       # Готовый однофайловый бандл (v1.0.2)
 ├── build.py                         # Сборщик AutoSMM.py из src/
 ├── CHANGELOG.md                     # История изменений
 ├── LICENSE                          # Лицензия MIT
 ├── README.md                        # Документация плагина
 ├── requirements.txt                 # Зависимости Python
 ├── src/
-│   ├── runtime.py                   # Метаданные версии (1.0), пути и общие блокировки
+│   ├── runtime.py                   # Метаданные версии, пути и общие блокировки
 │   ├── models.py                    # Модели данных заказов и конфигурации
 │   ├── plugin.py                    # Регистрация команд (/autosmm, /chatid) и хуков Cardinal
 │   ├── core/                        # Бизнес-логика: buyer_flow, engine, links, orders, panel_api, panel_http, panel_errors, panel_status_parser, refunds

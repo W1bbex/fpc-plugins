@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from enum import Enum
-import ipaddress
 import re
-import socket
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlparse, urlsplit
 
@@ -174,25 +172,6 @@ def normalize_allowed_domain(domain_value: Any) -> str:
     return raw_value
 
 
-_INT_LITERAL_LABEL_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)$")
-_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
-
-
-def _is_disallowed_ip(ip_obj: Any) -> bool:
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        return _is_disallowed_ip(ip_obj.ipv4_mapped)
-    if (
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_reserved
-        or ip_obj.is_multicast
-        or ip_obj.is_unspecified
-    ):
-        return True
-    return isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NETWORK
-
-
 def _sanitize_raw_url_string(raw_url: Any) -> str:
     """Strip whitespace/markdown wrapper and prepend https scheme if missing."""
     raw_value = str(raw_url or "").strip()
@@ -234,14 +213,14 @@ def _extract_and_validate_port(parts: Any, authority: str) -> Optional[int]:
 
 
 def _extract_and_validate_hostname(parts: Any) -> str:
-    """Extract clean hostname and reject empty or internal domain names."""
+    """Extract the hostname. urlsplit already validates bracketed IPv6 addresses."""
     hostname = str(getattr(parts, "hostname", None) or "").strip().strip(".").lower()
     if hostname.startswith("www."):
         hostname = hostname[4:]
-    if not hostname or ("." not in hostname and ":" not in hostname):
+    if not hostname:
         raise ValueError("не удалось распознать домен")
-    if hostname == "localhost" or hostname.endswith((".local", ".localhost", ".internal", ".home.arpa")):
-        raise ValueError("локальные и внутренние домены запрещены")
+    if ":" not in hostname and (not re.fullmatch(r"[a-z0-9.-]+", hostname) or ".." in hostname):
+        raise ValueError("некорректный домен")
     return hostname
 
 
@@ -264,62 +243,12 @@ def _parse_and_validate_url_parts(raw_url: Any) -> tuple[str, Optional[int]]:
     return hostname, port
 
 
-def _validate_host_and_ip(hostname: str) -> None:
-    """Validate that hostname does not target disallowed IP spaces or malformed domain syntax."""
-    try:
-        ip_obj = ipaddress.ip_address(hostname)
-    except ValueError:
-        ip_obj = None
-
-    if ip_obj is not None:
-        if _is_disallowed_ip(ip_obj):
-            raise ValueError("локальные и приватные IP-адреса запрещены")
-        return
-
-    labels = hostname.split(".")
-    if labels and all(_INT_LITERAL_LABEL_RE.fullmatch(label or "") for label in labels):
-        raise ValueError("локальные и приватные IP-адреса запрещены")
-    try:
-        socket.inet_aton(hostname)
-    except OSError:
-        pass
-    else:
-        raise ValueError("локальные и приватные IP-адреса запрещены")
-
-    if (
-        not re.fullmatch(r"[a-z0-9.-]+", hostname)
-        or ".." in hostname
-        or hostname.startswith(".")
-        or hostname.endswith(".")
-    ):
-        raise ValueError("некорректный домен")
-
-
-def _verify_resolved_dns_ips(hostname: str, port: Optional[int]) -> None:
-    """Resolve hostname via DNS and reject any resolved private or local IPs."""
-    try:
-        addr_infos = socket.getaddrinfo(hostname, port or 443, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        addr_infos = []
-    for _family, _socktype, _proto, _canonname, sockaddr in addr_infos:
-        raw_ip = str(sockaddr[0]).split("%", 1)[0] if isinstance(sockaddr, tuple) and sockaddr else ""
-        if not raw_ip:
-            continue
-        try:
-            resolved_ip = ipaddress.ip_address(raw_ip)
-        except ValueError:
-            continue
-        if _is_disallowed_ip(resolved_ip):
-            raise ValueError("локальные и приватные IP-адреса запрещены")
-
-
-def normalize_api_url(raw_url: Any, *, check_dns: bool = False) -> str:
-    """Normalize and validate an SMM panel API endpoint while blocking private/local targets."""
+def normalize_api_url(raw_url: Any) -> str:
+    """Validate the URL syntax and normalize it to an HTTPS panel API endpoint."""
     hostname, port = _parse_and_validate_url_parts(raw_url)
-    _validate_host_and_ip(hostname)
-    if check_dns:
-        _verify_resolved_dns_ips(hostname, port)
-
+    if hostname == "vingboost.ru" and port in (None, 443):
+        # The legacy host redirects with 301, which drops the POST form body.
+        hostname, port = "vingboost.com", None
     canonical_host = f"[{hostname}]" if ":" in hostname else hostname
     if port is not None:
         canonical_host = f"{canonical_host}:{port}"

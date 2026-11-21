@@ -9,16 +9,20 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+import requests
+
 from .. import runtime as rt
 from ..models import normalize_api_url
 from ..storage.storage import load_config
-from .panel_http import _panel_api_json
 from .panel_errors import (
+    _format_balance_body_for_log,
+    _map_panel_status_from_text,
     _normalize_api_key,
     _sanitize_secret_text,
     _validate_api_key_for_action,
     parse_panel_balance_value,
 )
+from .panel_http import _format_panel_http_trace, _panel_api_json
 
 PANEL_BALANCE_CACHE_TTL_SECONDS = 43200  # 12 hours
 UI_BALANCE_TIMEOUT_SECONDS = 3
@@ -61,21 +65,58 @@ def is_placeholder_api_url(api_url: Any) -> bool:
 
 def has_valid_service_credentials(service_number: int, service_cfg: Optional[Dict[str, Any]]) -> bool:
     """Return True if a service entry has non-placeholder URL and API key ready to query."""
+    return _balance_credentials_error(service_number, service_cfg) is None
+
+
+def _balance_credentials_error(service_number: int, service_cfg: Optional[Dict[str, Any]]) -> Optional[str]:
     cfg = service_cfg or {}
     api_url_raw = str(cfg.get("api_url") or "").strip()
     api_key = _normalize_api_key(cfg.get("api_key"))
-    if (
-        not api_url_raw
-        or not api_key
-        or is_placeholder_api_url(api_url_raw)
-        or _validate_api_key_for_action(service_number, "balance", api_key)
-    ):
-        return False
+    if not api_url_raw or is_placeholder_api_url(api_url_raw):
+        return "укажите URL панели"
+    if not api_key:
+        return "укажите ключ API"
+    if _validate_api_key_for_action(service_number, "balance", api_key):
+        return "ключ API не прошёл проверку"
     try:
         normalize_api_url(api_url_raw)
     except ValueError:
-        return False
-    return True
+        return "URL панели не прошёл проверку"
+    return None
+
+
+def _unavailable_balance(reason: str) -> Dict[str, Any]:
+    return {
+        "ok": False,
+        "status_emoji": "❌",
+        "balance_text": "недоступно",
+        "balance_value": None,
+        "currency": None,
+        "error_detail": reason,
+    }
+
+
+def _balance_response_error(response: Any, payload: Any, invalid_json: bool) -> Tuple[str, str]:
+    error = payload.get("error") if isinstance(payload, dict) else None
+    code = _map_panel_status_from_text(error) if isinstance(error, str) else None
+    status = getattr(response, "status_code", None)
+    if code == "rate_limited" or status == 429:
+        return "панель ограничила частоту запросов", "rate_limited"
+    if code == "user_inactive":
+        return "панель отклонила ключ или аккаунт неактивен", code
+    if status in (401, 403):
+        return "панель отклонила доступ", "access_denied"
+    if code == "unsupported_action":
+        return "панель не поддерживает запрос баланса", code
+    if error:
+        return "панель вернула ошибку API", code or "panel_error"
+    if isinstance(status, int) and not 200 <= status < 300:
+        return "панель вернула ошибку HTTP", "http_error"
+    if invalid_json:
+        return "панель вернула ответ в неожиданном формате", "invalid_json"
+    if not isinstance(payload, dict) or "balance" not in payload:
+        return "в ответе панели отсутствует баланс", "missing_balance"
+    return "", ""
 
 
 def fetch_service_balance_payload(
@@ -86,15 +127,9 @@ def fetch_service_balance_payload(
 ) -> Dict[str, Any]:
     """Fetch live balance payload for a single configured SMM panel service."""
     cfg = service_cfg or {}
-    if not has_valid_service_credentials(service_number, cfg):
-        return {
-            "ok": False,
-            "status_emoji": "❌",
-            "balance_text": "недоступно",
-            "balance_value": None,
-            "currency": None,
-            "updated_at": time.time(),
-        }
+    config_error = _balance_credentials_error(service_number, cfg)
+    if config_error:
+        return {**_unavailable_balance(config_error), "updated_at": time.time()}
 
     api_url_raw = str(cfg.get("api_url") or "").strip()
     api_key = _normalize_api_key(cfg.get("api_key"))
@@ -102,36 +137,53 @@ def fetch_service_balance_payload(
 
     try:
         api_url = normalize_api_url(api_url_raw)
-        _response, payload, _raw_text, invalid_json = request_json(
+        response, payload, response_body, invalid_json = request_json(
             api_url,
             {"key": api_key, "action": "balance"},
             timeout=timeout,
         )
-        if invalid_json or not isinstance(payload, dict) or "balance" not in payload:
-            raise ValueError("панель не вернула balance")
+    except requests.exceptions.RequestException as ex:
+        reason = "не удалось связаться с панелью"
+        if isinstance(ex, requests.exceptions.Timeout):
+            reason = "панель не ответила вовремя"
+        elif isinstance(ex, requests.exceptions.SSLError):
+            reason = "ошибка TLS при подключении к панели"
+        elif isinstance(ex, requests.exceptions.TooManyRedirects):
+            reason = "слишком много перенаправлений"
+        trace = _format_panel_http_trace(ex.response)
+        detail = f"{type(ex).__name__}: {_sanitize_secret_text(ex, api_key)}"
+        response_body = ex.response.text if ex.response is not None else None
+    except ValueError as ex:
+        reason = "URL панели не прошёл проверку"
+        trace = ""
+        detail = _sanitize_secret_text(ex, api_key)
+        response_body = None
+    else:
+        trace = _format_panel_http_trace(response)
+        reason, detail = _balance_response_error(response, payload, invalid_json)
+        if not reason:
+            try:
+                balance_value = parse_panel_balance_value(payload.get("balance"))
+            except ValueError:
+                reason, detail = "панель вернула некорректную сумму баланса", "invalid_balance"
+            else:
+                currency = str(payload.get("currency") or "RUB").upper().strip() or "RUB"
+                return {
+                    "ok": True,
+                    "status_emoji": "✅",
+                    "balance_text": f"{balance_value:.2f} {format_currency_symbol(currency)}".strip(),
+                    "balance_value": balance_value,
+                    "currency": currency,
+                    "updated_at": time.time(),
+                }
 
-        balance_value = parse_panel_balance_value(payload.get("balance"))
-        currency = str(payload.get("currency") or "RUB").upper().strip() or "RUB"
-        balance_text = f"{balance_value:.2f} {format_currency_symbol(currency)}".strip()
-        return {
-            "ok": True,
-            "status_emoji": "✅",
-            "balance_text": balance_text,
-            "balance_value": balance_value,
-            "currency": currency,
-            "updated_at": time.time(),
-        }
-    except Exception as ex:
-        safe_ex = _sanitize_secret_text(ex, api_key)
-        rt.logger.warning(f"{rt.LOGGER_PREFIX} Не удалось получить баланс для сервиса #{service_number}: {safe_ex}")
-        return {
-            "ok": False,
-            "status_emoji": "❌",
-            "balance_text": "недоступно",
-            "balance_value": None,
-            "currency": None,
-            "updated_at": time.time(),
-        }
+    if trace:
+        reason = f"{reason} ({trace})"
+    warning = f"{rt.LOGGER_PREFIX} Не удалось получить баланс для сервиса #{service_number}: {reason} [{detail}]"
+    if response_body is not None:
+        warning += f", body={_format_balance_body_for_log(response_body, api_key)}"
+    rt.logger.warning(warning)
+    return {**_unavailable_balance(reason), "updated_at": time.time()}
 
 
 def _cache_services_dict_locked() -> Dict[str, Dict[str, Any]]:
@@ -212,14 +264,10 @@ def get_cached_service_balance(
         inflight = _cache_inflight_dict_locked()
         is_refreshing = "all" in inflight or f"srv:{service_number}" in inflight
 
-    if service_cfg is not None and not has_valid_service_credentials(service_number, service_cfg):
-        return {
-            "ok": False,
-            "status_emoji": "❌",
-            "balance_text": "недоступно",
-            "balance_value": None,
-            "currency": None,
-        }
+    if service_cfg is not None:
+        config_error = _balance_credentials_error(service_number, service_cfg)
+        if config_error:
+            return _unavailable_balance(config_error)
 
     return {
         "ok": False,

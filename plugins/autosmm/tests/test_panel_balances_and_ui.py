@@ -1,3 +1,4 @@
+import ast
 import json
 import sys
 import tempfile
@@ -10,8 +11,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from src import runtime as rt
-from src.core import buyer_flow, links, panel_api, panel_balances, panel_submission, refunds
+from src import models, runtime as rt
+from src.core import buyer_flow, links, panel_api, panel_balances, panel_http, panel_submission, refunds
 from src.models import OrderRecord
 from src.services import analytics as analytics_svc, currency
 from src.storage import db, db_orders, storage
@@ -59,6 +60,90 @@ class PanelBalancesCacheTests(unittest.TestCase):
     def tearDown(self):
         rt.clear_memory_contexts()
         panel_balances.invalidate_panel_balance_cache()
+
+    def test_cached_card_omits_body_and_log_keeps_full_sanitized_response(self):
+        api_key = "SECRET_API_KEY_FOR_DIAGNOSTICS"
+        cfg = {"services": {"1": {"api_url": "https://vingboost.com/api/v2", "api_key": api_key}}}
+        payload = {
+            "error": "user_inactive",
+            "debug": f"response detail {api_key} {'x' * 1000} end of response",
+            "access_token": "PANEL_RESPONSE_TOKEN",
+        }
+        response = SimpleNamespace(
+            status_code=400,
+            history=[SimpleNamespace(status_code=301)],
+            text=json.dumps(payload, indent=2),
+            json=lambda: payload,
+        )
+        with (
+            mock.patch.object(panel_http.requests, "get", return_value=response),
+            self.assertLogs("FPC.autosmm", level="DEBUG") as captured,
+        ):
+            panel_balances.refresh_panel_balances_sync(cfg)
+
+        card, _keyboard = tg_panels.render_api_service_card(cfg, 1)
+        self.assertIn("Баланс: недоступно", card)
+        self.assertIn("Причина: панель отклонила ключ или аккаунт неактивен", card)
+        self.assertIn("HTTP 301 → 400", card)
+        log = "\n".join(captured.output)
+        self.assertIn("user_inactive", log)
+        self.assertIn("HTTP 301 → 400", log)
+        self.assertNotIn(api_key, card + log)
+        self.assertNotIn("PANEL_RESPONSE_TOKEN", card + log)
+        self.assertNotIn("response detail", card)
+        self.assertNotIn("end of response", card)
+        warning = next(line for line in captured.output if line.startswith("WARNING:"))
+        logged_body = ast.literal_eval(warning.split("body=", 1)[1])
+        self.assertEqual(logged_body, response.text.replace(api_key, "***").replace("PANEL_RESPONSE_TOKEN", "***"))
+
+    def test_balance_logs_post_error_body_before_get_fallback(self):
+        api_key = "secret-with/&-symbols"
+        cfg = {"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": api_key}}}
+        post_body = "<html>method refused: secret-with%2F%26-symbols</html>"
+        post_response = SimpleNamespace(status_code=405, text=post_body, json=mock.Mock(side_effect=ValueError))
+        get_response = SimpleNamespace(status_code=200, text='{"balance":"1.50"}', json=lambda: {"balance": "1.50"})
+
+        with (
+            mock.patch.object(panel_http.requests, "post", return_value=post_response),
+            mock.patch.object(panel_http.requests, "get", return_value=get_response),
+            self.assertLogs("FPC.autosmm", level="INFO") as captured,
+        ):
+            card, _keyboard = tg_panels.render_api_service_card(cfg, 1, use_cache_only=False)
+
+        self.assertIn("Баланс: 1.50 ₽", card)
+        log = "\n".join(captured.output)
+        self.assertIn("HTTP 405", log)
+        self.assertIn("<html>method refused: ***</html>", log)
+        self.assertNotIn("secret-with%2F%26-symbols", log)
+
+    def test_card_shows_invalid_credentials_without_contacting_panel(self):
+        cfg = {"services": {"1": {"api_url": "https://vingboost.com/api/v2", "api_key": "bad"}}}
+        with mock.patch.object(panel_balances, "_panel_api_json") as request:
+            card, _keyboard = tg_panels.render_api_service_card(cfg, 1)
+        request.assert_not_called()
+        self.assertIn("Причина: ключ API не прошёл проверку", card)
+
+    def test_card_reports_balance_timeout_without_technical_details(self):
+        cfg = {"services": {"1": {"api_url": "https://vingboost.com/api/v2", "api_key": "valid-test-key"}}}
+        timeout = panel_http.requests.exceptions.Timeout("private transport detail")
+        with mock.patch.object(tg_panels, "_panel_api_json", side_effect=timeout):
+            card, _keyboard = tg_panels.render_api_service_card(cfg, 1, use_cache_only=False)
+        self.assertIn("Причина: панель не ответила вовремя", card)
+        self.assertNotIn("private transport detail", card)
+
+    def test_manual_card_refresh_waits_ten_seconds_for_the_panel(self):
+        cfg = {"services": {"1": {"api_url": "https://vingboost.com/api/v2", "api_key": "valid-test-key"}}}
+        call = SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(id=1), message_id=2))
+        with (
+            mock.patch.object(tg_panels, "load_config", return_value=cfg),
+            mock.patch.object(tg_panels, "_safe_answer_callback"),
+            mock.patch.object(tg_panels, "_clear_step_handler"),
+            mock.patch.object(tg_panels, "_send_or_edit_plain", return_value=2),
+            mock.patch.object(panel_balances, "schedule_panel_balances_refresh") as schedule,
+        ):
+            tg_panels.check_balance_func(call, 1)
+        self.assertEqual(schedule.call_args.kwargs["timeout"], 10)
+        self.assertTrue(schedule.call_args.kwargs["force"])
 
     def test_cached_menu_renders_without_network_and_respects_12h_ttl(self):
         cfg = {
@@ -574,21 +659,12 @@ class RegressionContractsTests(unittest.TestCase):
         self.assertEqual(len(get_order_calls), 1)
         self.assertEqual(refund_calls, ["FP-ONE-GET"])
 
-    def test_ssrf_url_validation_credentials_force_refresh_and_wipe_cache(self):
-        from src import models
-
+    def test_panel_url_validation_credentials_force_refresh_and_wipe_cache(self):
         record_dict = OrderRecord(order_id="FP-TODICT", summa=12.5).to_dict()
         self.assertEqual(record_dict["order_id"], "FP-TODICT")
         self.assertEqual(record_dict["summa"], 12.5)
 
         for bad_url in (
-            "http://127.0.0.1/api/v2",
-            "http://[::1]/api/v2",
-            "http://[::ffff:127.0.0.1]/api/v2",
-            "http://0177.0.0.1/api/v2",
-            "http://2130706433/api/v2",
-            "http://100.64.0.1/api/v2",
-            "http://panel.local/api/v2",
             "https://user:pass@panel.example/api/v2",
             "ftp://panel.example/api/v2",
             "https://panel.example:99999/api/v2",
@@ -600,7 +676,7 @@ class RegressionContractsTests(unittest.TestCase):
             models.normalize_api_url("https://panel.example/api/v2"),
             "https://panel.example/api/v2",
         )
-        self.assertFalse(
+        self.assertTrue(
             panel_balances.has_valid_service_credentials(
                 1,
                 {"api_url": "http://127.0.0.1/api/v2", "api_key": "REALKEY123456"},

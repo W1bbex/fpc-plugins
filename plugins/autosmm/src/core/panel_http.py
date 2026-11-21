@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlsplit
 
 import requests
 
 from ..models import normalize_api_url
-from .panel_errors import _sanitize_secret_text
+from .panel_errors import _format_balance_body_for_log, _sanitize_secret_text
 
 LOGGER_PREFIX = "[AUTO autosmm]"
 logger = logging.getLogger("FPC.autosmm")
@@ -54,6 +55,15 @@ def _panel_response_looks_like_html(raw_text: str) -> bool:
     )
 
 
+def _format_panel_http_trace(response: Optional[requests.Response]) -> str:
+    if response is None:
+        return ""
+    responses = [*(getattr(response, "history", None) or ()), response]
+    codes = [getattr(item, "status_code", None) for item in responses]
+    trace = " → ".join(str(code) for code in codes if isinstance(code, int) and 100 <= code <= 599)
+    return f"HTTP {trace}" if trace else ""
+
+
 def _should_retry_panel_via_get(
     action: str,
     response: Optional[requests.Response],
@@ -88,14 +98,18 @@ def _panel_api_request(
     """Call a PerfectPanel / SocPanel v2 endpoint.
 
     Official method is POST application/x-www-form-urlencoded (Peakerr, PerfectPanel,
-    SocPanel PHP examples). GET is a compatibility fallback for older panels.
+    SocPanel PHP examples). Vingboost documents GET for balance; other calls
+    use GET only as a compatibility fallback.
     """
     raw_url = str(api_url or "").strip()
     if not raw_url:
         raise ValueError("не указан API URL панели")
-    url = normalize_api_url(raw_url, check_dns=True)
+    url = normalize_api_url(raw_url)
     data = _stringify_panel_params(params)
     action = str(data.get("action") or "")
+    if action == "balance" and urlsplit(url).netloc in ("vingboost.com", "vingboost.com:443"):
+        return requests.get(url, params=data, headers=PANEL_API_HEADERS, timeout=timeout)
+
     post_error: Optional[Exception] = None
     response: Optional[requests.Response] = None
     payload: Any = None
@@ -103,13 +117,16 @@ def _panel_api_request(
 
     try:
         response = requests.post(url, data=data, headers=PANEL_API_HEADERS, timeout=timeout)
-        payload, _raw_text, invalid_json = _decode_panel_response_payload(response)
+        payload, raw_text, invalid_json = _decode_panel_response_payload(response)
         if not _should_retry_panel_via_get(action, response, payload, invalid_json, None):
             return response
-        logger.info(
+        fallback_detail = (
             f"{LOGGER_PREFIX} PANEL API POST fallback to GET: action={action}, "
-            f"http={getattr(response, 'status_code', None)}"
+            f"{_format_panel_http_trace(response)}"
         )
+        if action == "balance":
+            fallback_detail += f", body={_format_balance_body_for_log(raw_text, data.get('key'))}"
+        logger.info(fallback_detail)
     except requests.exceptions.RequestException as ex:
         post_error = ex
         if not _should_retry_panel_via_get(action, None, None, True, ex):
@@ -141,7 +158,10 @@ def _panel_api_json(
     logger.debug(f"[PANEL REQ] url={safe_url}, action={action}, params={masked_params}")
     response = _panel_api_request(api_url, params, timeout=timeout)
     payload, raw_text, invalid_json = _decode_panel_response_payload(response)
-    http_code = getattr(response, "status_code", None)
-    safe_body = _sanitize_secret_text(str(raw_text or "")[:600], raw_key)[:300]
-    logger.debug(f"[PANEL RESP] http={http_code}, action={action}, invalid_json={invalid_json}, body={safe_body}")
+    trace = _format_panel_http_trace(response)
+    summary = f"[PANEL RESP] {trace}, action={action}, invalid_json={invalid_json}"
+    if action != "balance":
+        safe_body = _sanitize_secret_text(str(raw_text or "")[:600], raw_key)[:300]
+        summary += f", body={safe_body}"
+    logger.debug(summary)
     return response, payload, raw_text, invalid_json

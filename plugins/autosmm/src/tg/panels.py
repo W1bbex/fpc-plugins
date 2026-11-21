@@ -36,6 +36,7 @@ from .common import (
 )
 
 MAX_PANEL_SERVICE_NUMBER = 999999
+PANEL_CARD_BALANCE_TIMEOUT_SECONDS = 10
 
 PANEL_BALANCE_CACHE_TTL_SECONDS = core_panel_balances.PANEL_BALANCE_CACHE_TTL_SECONDS
 normalize_api_url = core_panel_balances.normalize_api_url
@@ -210,7 +211,9 @@ def render_api_service_card(
         f"Состояние подключения: {balance_payload.get('status_emoji', '❌')}",
         f"Баланс: {h(balance_payload.get('balance_text', 'недоступно'))}",
     ]
-    if _is_api_key_length_suspicious(service_cfg.get("api_key")):
+    if error_detail := balance_payload.get("error_detail"):
+        lines.append(f"Причина: {h(error_detail)}")
+    elif _is_api_key_length_suspicious(service_cfg.get("api_key")):
         lines.extend([
             "",
             "⚠️ Ключ выглядит некорректно",
@@ -296,7 +299,7 @@ def _open_api_service_card(
     core_panel_balances.schedule_panel_balances_refresh(
         cfg,
         force=force_refresh,
-        timeout=core_panel_balances.UI_BALANCE_TIMEOUT_SECONDS,
+        timeout=PANEL_CARD_BALANCE_TIMEOUT_SECONDS,
         service_number=service_idx,
         on_complete=lambda updated, _txt: (
             _edit_screen_if_revision_matches(

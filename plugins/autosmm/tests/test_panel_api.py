@@ -1,3 +1,4 @@
+import socket
 import sys
 import unittest
 from pathlib import Path
@@ -5,10 +6,64 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from src.core import panel_api, panel_errors, panel_http, panel_status_parser
+from src.core import panel_api, panel_balances, panel_errors, panel_http, panel_status_parser
 
 
 class PanelApiTests(unittest.TestCase):
+    def test_vingboost_balance_reaches_transport_with_fake_dns_address(self):
+        url = "https://vingboost.com/api/v2"
+        response = SimpleNamespace(status_code=200, text="", json=lambda: {"balance": "12.34"})
+        fake_dns_reply = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.19.0.113", 443))]
+        with (
+            patch("socket.getaddrinfo", return_value=fake_dns_reply) as resolve_dns,
+            patch.object(panel_http.requests, "get", return_value=response) as get,
+        ):
+            result = panel_balances.fetch_service_balance_payload(1, {"api_url": url, "api_key": "valid-test-key"})
+        self.assertEqual(result["balance_value"], 12.34)
+        resolve_dns.assert_not_called()
+        get.assert_called_once()
+
+    def test_balance_uses_configured_loopback_endpoint(self):
+        data = {"action": "balance", "key": "valid-test-key"}
+        url = "https://127.0.0.1:9443/api/v2"
+        response = SimpleNamespace(status_code=200, text="", json=lambda: {"balance": "0"})
+        with patch.object(panel_http.requests, "post", return_value=response) as post:
+            result = panel_http._panel_api_request(url, data)
+        self.assertIs(result, response)
+        post.assert_called_once_with(url, data=data, headers=panel_http.PANEL_API_HEADERS, timeout=15)
+
+    def test_balance_uses_current_endpoint_for_saved_vingboost_url(self):
+        legacy_url = "https://vingboost.ru/api/v2"
+        current_url = "https://vingboost.com/api/v2"
+        key = "valid-test-key"
+        response = SimpleNamespace(status_code=200, text="", json=lambda: {"balance": "99.80", "currency": "USD"})
+        rejected = SimpleNamespace(status_code=400, text="", json=lambda: {"error": "user_inactive"})
+
+        with (
+            patch.object(panel_http.requests, "post", return_value=rejected) as post,
+            patch.object(panel_http.requests, "get", return_value=response) as get,
+        ):
+            result = panel_balances.fetch_service_balance_payload(1, {"api_url": legacy_url, "api_key": key})
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["balance_text"], "99.80 USD")
+        post.assert_not_called()
+        get.assert_called_once_with(
+            current_url, params={"key": key, "action": "balance"}, headers=panel_http.PANEL_API_HEADERS, timeout=6
+        )
+
+    def test_vingboost_order_creation_keeps_post(self):
+        response = SimpleNamespace(status_code=200, text="", json=lambda: {"order": 42})
+        data = {"key": "valid-test-key", "action": "add"}
+        url = "https://vingboost.com/api/v2"
+        with (
+            patch.object(panel_http.requests, "post", return_value=response) as post,
+            patch.object(panel_http.requests, "get") as get,
+        ):
+            self.assertIs(panel_http._panel_api_request(url, data), response)
+        post.assert_called_once_with(url, data=data, headers=panel_http.PANEL_API_HEADERS, timeout=15)
+        get.assert_not_called()
+
     def test_create_order_uses_passed_configuration(self):
         cfg = {"services": {"1": {"api_url": "https://example.invalid", "api_key": "valid-key-123"}}}
         response = SimpleNamespace(status_code=200)

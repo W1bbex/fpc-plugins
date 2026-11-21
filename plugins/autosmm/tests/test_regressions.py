@@ -572,24 +572,16 @@ class AutoSmmRegressionsTests(unittest.TestCase):
         self.assertEqual(risk_status, "manual_check_balance_unavailable")
 
         bad_url, bad_key, bad_err = panel_api._extract_service_credentials(
-            {"services": {"1": {"api_url": "http://127.0.0.1/api/v2", "api_key": "REALKEY12345"}}},
+            {"services": {"1": {"api_url": "ftp://panel.example/api/v2", "api_key": "REALKEY12345"}}},
             1,
         )
         self.assertIsNone(bad_url)
         self.assertEqual(bad_key, "")
         self.assertTrue(bool(bad_err))
 
-        import socket as _socket
-
-        with (
-            mock.patch(
-                "src.models.socket.getaddrinfo",
-                return_value=[(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
-            ),
-            mock.patch("src.core.panel_http.requests.post") as post_mock,
-        ):
+        with mock.patch("src.core.panel_http.requests.post") as post_mock:
             with self.assertRaises(ValueError):
-                panel_http._panel_api_request("https://rebind.attacker.net/api/v2", {"action": "balance"})
+                panel_http._panel_api_request("https://user@panel.example/api/v2", {"action": "balance"})
             post_mock.assert_not_called()
 
     def test_funpay_sync_partial_refund_guard_and_concurrent_cancel_dedup(self):
@@ -806,7 +798,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
         notify_mock.assert_called_once()
         self.assertEqual(notify_mock.call_args.args[4], "CLEANKEY123")
 
-    def test_analytics_excludes_refunded_revenue_locks_view_modes_and_refill_ssrf(self):
+    def test_analytics_excludes_refunded_revenue_locks_view_modes_and_refill_rejects_invalid_url(self):
         from src.services import analytics
 
         orders_list = [
@@ -842,7 +834,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
                     mock.patch.object(
                         funpay_events,
                         "load_config",
-                        return_value={"services": {"1": {"api_url": "http://127.0.0.1/api/v2", "api_key": "KEY123456"}}},
+                        return_value={"services": {"1": {"api_url": "ftp://panel.example/api/v2", "api_key": "KEY123456"}}},
                     ),
                     mock.patch.object(funpay_events, "_panel_api_json") as panel_json_mock,
                 ):
@@ -855,7 +847,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
             if orig_events_mod is not None:
                 sys.modules["src.core.funpay_events"] = orig_events_mod
 
-    def test_storage_claim_zero_chat_id_summa_backup_ssrf_locks_and_repo_isolation(self):
+    def test_storage_claim_zero_chat_id_summa_backup_url_validation_locks_and_repo_isolation(self):
         from src.storage import backups
         from src.tg import common as tg_common
 
@@ -896,7 +888,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
                 "autosmm_backup_version": 2,
                 "files": {
                     "auto_lots.json": {
-                        "services": {"1": {"api_url": "http://127.0.0.1/api/v2", "api_key": "K123"}}
+                        "services": {"1": {"api_url": "ftp://panel.example/api/v2", "api_key": "K123"}}
                     }
                 },
                 "orders": [],

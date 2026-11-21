@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from html import escape
 import json
 import logging
 import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote, quote_plus
 
 import requests
 
@@ -16,6 +18,12 @@ LOGGER_PREFIX = "[AUTO autosmm]"
 logger = logging.getLogger("FPC.autosmm")
 
 _SECRET_QUERY_PARAM_RE = re.compile(r"([?&](?:key|api_key|token)=)([^&\s'\"\\)]+)", re.IGNORECASE)
+_BALANCE_RESPONSE_SECRET_RE = re.compile(
+    r"""(?P<field>\b(?:api[_-]?key|key|(?:(?:access|refresh|bot)[_-]?)?token|password|"""
+    r"""(?:client[_-]?)?secret|authorization|cookie|session[_-]?id)["']?\s*[:=]\s*)"""
+    r"""(?P<value>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:bearer\s+)?[^\s"'&<>,;{}\[\]]+)""",
+    re.IGNORECASE,
+)
 
 EXPECTED_API_KEY_LENGTH = 60
 MIN_API_KEY_LENGTH = 8
@@ -46,6 +54,28 @@ def _sanitize_secret_text(text: Any, secret_value: Optional[str] = None) -> str:
         masked = f"{secret[:4]}***" if len(secret) > 8 else "***"
         cleaned = cleaned.replace(secret, masked)
     return cleaned
+
+
+def _format_balance_body_for_log(body: str, api_key: Optional[str]) -> str:
+    """Keep the response in one log record and mask common credential representations."""
+    if api_key:
+        key_forms = {
+            api_key,
+            quote(api_key, safe=""),
+            quote_plus(api_key),
+            escape(api_key),
+            json.dumps(api_key, ensure_ascii=False)[1:-1],
+            json.dumps(api_key)[1:-1],
+        }
+        for value in sorted(key_forms, key=len, reverse=True):
+            body = body.replace(value, "***")
+
+    def mask_field(match: re.Match[str]) -> str:
+        value = match["value"]
+        wrapper = value[0] if value[0] in ('"', "'") else ""
+        return f"{match['field']}{wrapper}***{wrapper}"
+
+    return repr(_BALANCE_RESPONSE_SECRET_RE.sub(mask_field, body))
 
 
 def _stringify_for_matching(value: Any) -> str:

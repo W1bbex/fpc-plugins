@@ -189,8 +189,7 @@ class TgFilesAndPanelsTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             panels.normalize_api_url("")
-        with self.assertRaises(ValueError):
-            panels.normalize_api_url("localhost")
+        self.assertEqual(panels.normalize_api_url("localhost"), "https://localhost/api/v2")
 
         orig_cache = dict(rt.PANEL_BALANCE_CACHE)
         try:
@@ -829,24 +828,23 @@ class TgUiHardeningTests(unittest.TestCase):
             rt.LOT_CARD_CONTEXT.clear()
             rt.LOT_CARD_CONTEXT.update(orig_card_ctx)
 
-    def test_panels_ssrf_block_and_placeholder_skip_and_comma_balance(self):
+    def test_panels_accept_local_urls_skip_placeholder_and_parse_comma_balance(self):
         from unittest import mock
         from src.core import panel_http
         from src.tg import panels as tg_panels
 
-        for bad_url in (
-            "http://127.0.0.1/api/v2",
-            "http://192.168.1.10/api/v2",
-            "http://169.254.169.254/latest/meta-data",
-            "https://internal.local/api/v2",
+        for local_url in (
+            "https://127.0.0.1/api/v2",
+            "https://192.168.1.10/api/v2",
+            "https://[::1]:8443/api/v2",
+            "https://panel.local/api/v2",
         ):
-            with self.assertRaises(ValueError):
-                tg_panels.normalize_api_url(bad_url)
+            self.assertEqual(tg_panels.normalize_api_url(local_url), local_url)
 
         cfg = {
             "services": {
                 "1": {"api_url": "https://example.com/api/v2", "api_key": "YOUR_API_KEY"},
-                "2": {"api_url": "https://smm-real.example/api/v2", "api_key": "LIVEKEY123"},
+                "2": {"api_url": "https://panel.local/api/v2", "api_key": "LIVEKEY123"},
             }
         }
         tg_panels._invalidate_balance_cache()
