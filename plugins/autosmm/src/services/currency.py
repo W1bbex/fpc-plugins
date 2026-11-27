@@ -6,8 +6,8 @@ import logging
 import sqlite3
 import threading
 import time
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 import xml.etree.ElementTree as ET
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 import requests
 

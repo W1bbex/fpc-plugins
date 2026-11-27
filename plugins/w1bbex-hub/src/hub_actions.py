@@ -22,7 +22,6 @@ from .lifecycle import _save_restart_marker
 from .runtime import CACHE_LOCK, CB_ANSWERED, PATHS, PLUGINS_CACHE, STOP_EVENT, logger
 from .storage import load_data, save_pending_restart, update_data
 from .transport import _is_authorized
-from .ui.kit import Btn, KeyboardBuilder
 from .ui import (
     esc,
     render_activate_key_prompt,
@@ -38,6 +37,7 @@ from .ui import (
     render_trial_activated,
     render_trial_prompt,
 )
+from .ui.kit import Btn, KeyboardBuilder
 
 
 class HubActions:

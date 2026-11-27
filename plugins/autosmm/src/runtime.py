@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import logging
-from logging.handlers import RotatingFileHandler
 import os
-from pathlib import Path
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
 import weakref
+from datetime import datetime
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 NAME = "AutoSMM"
 VERSION = "1.0.2"

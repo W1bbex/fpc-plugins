@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
-from datetime import datetime
 import hashlib
 import os
 import shutil
 import sys
 import threading
 import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable, Optional
 
 import requests
@@ -38,9 +38,11 @@ from .runtime import (
     PATHS,
     PLUGIN_FS_LOCK,
     SUPPORTED_PLUGIN_EXTENSIONS,
-    UUID as HUB_UUID,
     VERSION,
     logger,
+)
+from .runtime import (
+    UUID as HUB_UUID,
 )
 from .storage import (
     atomic_write_bytes,
@@ -741,7 +743,8 @@ def trigger_cardinal_restart(
         try:
             from Utils.cardinal_tools import restart_program as restart_fn  # type: ignore[import-not-found]
         except Exception:
-            restart_fn = lambda: os.execl(sys.executable, sys.executable, *sys.argv)
+            def restart_fn() -> Any:
+                return os.execl(sys.executable, sys.executable, *sys.argv)
 
     def _run_restart() -> None:
         try:

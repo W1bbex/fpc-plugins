@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 from .. import runtime as rt
 from ..models import (
     get_effective_funpay_status as _get_effective_funpay_status,
+)
+from ..models import (
     is_order_refundedish as _is_order_refundedish,
 )
 from ..services.notifications import _send_admin_order_alert
@@ -29,12 +31,12 @@ from .engine import (
     BUYER_STATE_FAILED,
     BUYER_STATE_REFUNDED,
 )
-from .panel_http import _panel_api_json
 from .panel_errors import (
     _normalize_api_key,
     _sanitize_secret_text,
     _validate_api_key_for_action,
 )
+from .panel_http import _panel_api_json
 
 
 def _attempt_panel_cancel_after_funpay_refund(order_record: Optional[Dict], source: str = "funpay_refund") -> bool:

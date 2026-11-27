@@ -14,8 +14,11 @@ if TYPE_CHECKING:
 from .. import runtime as rt
 from ..models import (
     is_order_refundedish as _is_order_refundedish,
+)
+from ..models import (
     safe_float as _safe_float,
 )
+from ..models import safe_int as _safe_int
 from ..services import analytics
 from ..services.currency import compute_order_profit_rub, normalize_currency_code
 from ..services.notifications import (
@@ -39,7 +42,6 @@ from .engine import (
     BUYER_STATE_PANEL_CREATED,
 )
 from .funpay_sync import FUNPAY_STATUS_SYNC_INTERVAL_SECONDS, _run_funpay_status_sync
-from ..models import safe_int as _safe_int
 from .panel_api import (
     _fetch_batch_order_status,
     _fetch_single_order_status,

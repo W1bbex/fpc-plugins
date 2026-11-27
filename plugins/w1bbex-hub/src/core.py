@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import ast
 import copy
-from dataclasses import dataclass
 import os
 import re
-from typing import Any, Callable, Mapping, Optional, Union
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Optional
 
-from .runtime import LOADER_HEADER, PATHS, UUID as HUB_UUID, VERSION, logger
+from .runtime import LOADER_HEADER, PATHS, VERSION, logger
+from .runtime import UUID as HUB_UUID
 
 
 def _clean_segment(raw: Any) -> str:
@@ -39,7 +40,8 @@ def is_newer_version(latest: str, current: str) -> bool:
         return False
 
     try:
-        from packaging.version import InvalidVersion, parse as parse_version
+        from packaging.version import InvalidVersion
+        from packaging.version import parse as parse_version
     except ImportError:
         InvalidVersion = None  # type: ignore[assignment,misc]
         parse_version = None  # type: ignore[assignment]

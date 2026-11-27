@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import json
 import logging
 import os
 import sqlite3
-from typing import Any, Dict, Mapping, Optional, Tuple
 import uuid
+from datetime import datetime
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from .. import runtime as rt
 from ..models import normalize_api_url
-from . import db_state
-from . import migrations
+from . import db_state, migrations
 from .storage import (
     CONFIG_LOCK,
     ORDERS_LOCK,

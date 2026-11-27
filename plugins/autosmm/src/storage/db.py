@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import logging
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Optional, Tuple
 
 from .. import runtime as rt

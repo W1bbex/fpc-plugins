@@ -7,6 +7,8 @@ from urllib.parse import urlparse
 
 from ..models import (
     is_plausible_allowed_domain as _is_plausible_allowed_domain,
+)
+from ..models import (
     normalize_allowed_domain as _normalize_allowed_domain,
 )
 from ..storage.storage import load_valid_links

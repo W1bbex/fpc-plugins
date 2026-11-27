@@ -2,25 +2,33 @@
 
 from __future__ import annotations
 
-from typing import Any
 import threading
 import time
+from typing import Any
 
 from . import hub_api
 from .catalog import catalog_status
 from .core import get_disk_hub_pending_version, is_newer_version
 from .lifecycle import wake_update_checker
-from .storage import load_data, update_data
 from .release_notes import fetch_release_notes
-from .runtime import VERSION, STOP_EVENT, logger
+from .runtime import STOP_EVENT, VERSION, logger
+from .storage import load_data, update_data
 from .transport import _is_authorized
-from .ui.outcomes import render_hub_release
 from .ui import (
-    render_check_interval, render_check_updates_error, render_check_updates_in_progress,
-    render_check_updates_result, render_custom_interval_prompt, render_environment,
-    render_licenses, render_main_menu, render_plugin_diagnostics, render_plugin_info,
-    render_plugins_menu, render_settings,
+    render_check_interval,
+    render_check_updates_error,
+    render_check_updates_in_progress,
+    render_check_updates_result,
+    render_custom_interval_prompt,
+    render_environment,
+    render_licenses,
+    render_main_menu,
+    render_plugin_diagnostics,
+    render_plugin_info,
+    render_plugins_menu,
+    render_settings,
 )
+from .ui.outcomes import render_hub_release
 
 
 def get_main_menu_content(

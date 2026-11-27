@@ -1,21 +1,33 @@
 from __future__ import annotations
 
-from datetime import datetime
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import unicodedata
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
 
 from ..models import (
     extract_progress_values as _extract_progress_values,
+)
+from ..models import (
     get_effective_funpay_status as _get_effective_funpay_status,
+)
+from ..models import (
     is_order_refundedish as _is_order_refundedish,
+)
+from ..models import (
     normalize_chat_id as _normalize_chat_id,
+)
+from ..models import (
     normalize_funpay_status as _normalize_funpay_status,
+)
+from ..models import (
     resolve_panel_order_id as _get_panel_order_id,
+)
+from ..models import (
     safe_int as _safe_int,
 )
 from .engine import (

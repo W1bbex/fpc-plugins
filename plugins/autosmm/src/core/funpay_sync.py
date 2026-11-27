@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import re
 import sqlite3
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import requests
@@ -25,10 +25,15 @@ if TYPE_CHECKING:
 from .. import runtime as rt
 from ..models import (
     get_effective_funpay_status as _get_effective_funpay_status,
+)
+from ..models import (
     is_order_refundedish as _is_order_refundedish,
+)
+from ..models import (
     normalize_chat_id as _normalize_chat_id,
+)
+from ..models import (
     normalize_funpay_status as _normalize_funpay_status,
-    safe_int as _safe_int,
 )
 from ..storage.storage import (
     ORDERS_LOCK,

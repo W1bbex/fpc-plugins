@@ -13,12 +13,12 @@ if TYPE_CHECKING:
 
 from .. import runtime as rt
 from ..core.buyer_messages import _render_template
-from ..core.panel_http import _panel_api_json
 from ..core.panel_errors import (
     _build_transport_error_balance_note,
     _sanitize_secret_text,
     _validate_api_key_for_action,
 )
+from ..core.panel_http import _panel_api_json
 from ..models import get_effective_funpay_status, safe_float
 from ..storage import db_orders
 from ..storage.defaults import DEFAULT_AFTER_COMPLETED_TEMPLATE

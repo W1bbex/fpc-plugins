@@ -32,7 +32,6 @@ from .storage import (
 from .transport import _call_tg_html
 from .ui import esc, render_main_menu, render_post_restart_report, render_update_notification
 
-
 POST_RESTART_FALLBACK_DELAY_SECONDS = 8.0
 
 _UPDATE_THREAD_LOCK = threading.Lock()

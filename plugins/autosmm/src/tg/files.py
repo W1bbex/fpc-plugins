@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import io
 import json
 import os
 import threading
-from typing import Any, Optional, Tuple
+from datetime import datetime
+from typing import Any, Tuple
 
 from telebot import types
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup

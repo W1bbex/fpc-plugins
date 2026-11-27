@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import html
+import os
 import re
 from typing import Any, Optional
 
@@ -11,7 +11,9 @@ from telebot.types import InlineKeyboardMarkup
 
 from ..runtime import VERSION
 from .formatters import (
-    catalog_caption, description_preview, format_command_lines,
+    catalog_caption,
+    description_preview,
+    format_command_lines,
     format_primary_command,
 )
 from .icons import tg_icon

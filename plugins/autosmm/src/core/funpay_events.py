@@ -7,8 +7,8 @@ import queue
 import re
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
 import zlib
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
@@ -21,7 +21,9 @@ except ImportError:
     OrderStatusChangedEvent = None
 
 from .. import runtime as rt
-from ..models import is_order_refundedish as _is_order_refundedish, normalize_chat_id as _normalize_chat_id
+from ..models import is_order_refundedish as _is_order_refundedish
+from ..models import normalize_chat_id as _normalize_chat_id
+from ..models import safe_int as _safe_int
 from ..runtime import now_str as _now_str
 from ..services.notifications import _send_lot_match_manual_alert
 from ..storage.storage import get_order_data, load_config, update_order_fields
@@ -60,13 +62,11 @@ from .funpay_sync import (
 )
 from .links import normalize_incoming_text
 from .orders import _apply_status_result, _find_order_by_any_order_ref, _next_order_status_seq
-from ..models import safe_int as _safe_int
 from .panel_api import (
     _extract_service_credentials,
     _fetch_single_order_status,
 )
 from .panel_errors import (
-    _normalize_api_key,
     _sanitize_secret_text,
     _validate_api_key_for_action,
 )

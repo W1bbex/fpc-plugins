@@ -19,17 +19,41 @@ from ..services.telemetry import (
     _telemetry_consent_accepted,
     _telemetry_gate_allows_menu,
 )
-from ..storage.storage import CONFIG_LOCK, load_config, load_valid_links, reset_valid_links_to_defaults, save_config, save_valid_links
+from ..storage.storage import (
+    CONFIG_LOCK,
+    load_config,
+    load_valid_links,
+    reset_valid_links_to_defaults,
+    save_config,
+    save_valid_links,
+)
 from .common import (
-    _build_ui_input_keyboard, _clear_navigation_states, _clear_screen_state, _clear_step_handler,
-    _clear_tg_state, _clear_ui_input_state, _decode_callback_value, _edit_html_screen, _edit_screen_if_revision_matches,
-    _encode_callback_value, _extract_call_ids, _get_ui_input_state, _inline_kb, _is_delete_confirm_grace_active,
-    _register_guarded_step_handler, _repeat_ui_input_flow, _safe_answer_callback, _safe_edit_message_text,
-    _send_or_edit_text, _set_delete_confirm_grace, _start_ui_input_flow, clean_tg_text, h,
-    register_navigation_prefix, register_navigation_target,
+    _build_ui_input_keyboard,
+    _clear_navigation_states,
+    _clear_screen_state,
+    _clear_step_handler,
+    _clear_tg_state,
+    _clear_ui_input_state,
+    _decode_callback_value,
+    _edit_html_screen,
+    _edit_screen_if_revision_matches,
+    _encode_callback_value,
+    _get_ui_input_state,
+    _inline_kb,
+    _is_delete_confirm_grace_active,
+    _register_guarded_step_handler,
+    _repeat_ui_input_flow,
+    _safe_answer_callback,
+    _safe_edit_message_text,
+    _send_or_edit_text,
+    _set_delete_confirm_grace,
+    _start_ui_input_flow,
+    clean_tg_text,
+    h,
+    register_navigation_prefix,
+    register_navigation_target,
 )
 from .telemetry import _show_telemetry_gate
-
 
 # =========================================================
 # SETTINGS UI

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from html import escape
 import json
 import logging
 import math
 import re
+from html import escape
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, quote_plus
 

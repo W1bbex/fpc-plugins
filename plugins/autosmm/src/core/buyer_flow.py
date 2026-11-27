@@ -14,9 +14,12 @@ if TYPE_CHECKING:
 from .. import runtime as rt
 from ..models import (
     is_order_refundedish as _is_order_refundedish,
+)
+from ..models import (
     normalize_funpay_status as _normalize_funpay_status,
+)
+from ..models import (
     safe_float,
-    safe_int,
 )
 from ..services.notifications import _send_admin_order_alert
 from ..storage import db_orders
@@ -53,10 +56,17 @@ from .engine import (
     BUYER_STATE_WAITING_CONFIRM,
     BUYER_STATE_WAITING_LINK,
     _get_buyer_flow_state,
-    _get_panel_order_id,
     _has_panel_order,
     _state_from_step,
     _step_from_state,
+)
+from .funpay_sync import (
+    FUNPAY_STATUS_BATCH_SIZE,
+    _apply_funpay_status_update,
+    _apply_refund_gate,
+    _fetch_funpay_status_via_cardinal,
+    _fetch_funpay_statuses_batch,
+    _seconds_since_checked_at,
 )
 from .links import (
     BUYER_CONFIRM_NO_WORDS,
@@ -66,14 +76,6 @@ from .links import (
     _extract_http_link,
     _looks_like_link_without_https,
     is_valid_buyer_target,
-)
-from .funpay_sync import (
-    FUNPAY_STATUS_BATCH_SIZE,
-    _apply_funpay_status_update,
-    _apply_refund_gate,
-    _fetch_funpay_status_via_cardinal,
-    _fetch_funpay_statuses_batch,
-    _seconds_since_checked_at,
 )
 from .panel_submission import process_link_without_confirmation
 

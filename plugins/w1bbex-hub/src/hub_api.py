@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
 import platform
 import sys
+from typing import Any, Optional
 
 import requests
 

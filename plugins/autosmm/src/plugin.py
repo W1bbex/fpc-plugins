@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
-from pathlib import Path
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, List, Tuple
 
 if TYPE_CHECKING:
@@ -79,9 +79,9 @@ from .tg.panels import (
     check_balance,
     confirm_delete_service_callback,
     delete_service,
+    edit_apikey,
     edit_apiname,
     edit_apinum,
-    edit_apikey,
     edit_apiurl,
     refresh_api_balances_callback,
 )

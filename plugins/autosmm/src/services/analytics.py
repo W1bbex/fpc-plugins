@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import logging
 import math
 import time
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from .. import runtime as rt
@@ -18,7 +18,6 @@ from ..models import (
     safe_float,
     safe_int,
 )
-from .currency import convert_to_rub, normalize_currency_code
 from ..storage.storage import (
     ORDERS_LOCK,
     get_order_data,
@@ -29,6 +28,7 @@ from ..storage.storage import (
     save_orders_log,
     update_order_fields,
 )
+from .currency import convert_to_rub, normalize_currency_code
 
 logger = logging.getLogger("FPC.autosmm")
 

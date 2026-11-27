@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 from typing import TYPE_CHECKING, Any, Optional, Union
+
 from telebot.types import InlineKeyboardMarkup
+
 from ..runtime import DEFAULT_CHANNEL_URL, GITHUB_URL, SUPPORT_URL
 from .formatters import format_command_lines, format_primary_command, mask_key
 from .icons import tg_icon

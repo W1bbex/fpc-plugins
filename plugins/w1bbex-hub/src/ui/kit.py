@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import copy
 import hashlib
 import html
-from html.parser import HTMLParser
 import threading
+from dataclasses import dataclass
+from html.parser import HTMLParser
 from typing import Any, Iterable, Literal, Optional, Sequence
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup

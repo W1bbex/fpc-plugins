@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 from enum import Enum
-import re
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlparse, urlsplit
 

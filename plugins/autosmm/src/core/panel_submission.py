@@ -9,7 +9,9 @@ if TYPE_CHECKING:
     from cardinal import Cardinal
 
 from .. import runtime as rt
-from ..models import is_order_refundedish as _is_order_refundedish, normalize_chat_id as _normalize_chat_id, safe_int as _safe_int
+from ..models import is_order_refundedish as _is_order_refundedish
+from ..models import normalize_chat_id as _normalize_chat_id
+from ..models import safe_int as _safe_int
 from ..services.notifications import (
     _send_admin_order_alert,
     _send_transport_error_after_add_alert,

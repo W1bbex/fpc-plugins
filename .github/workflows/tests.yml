@@ -29,6 +29,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
+      - name: Lint with ruff
+        run: |
+          ruff check plugins/autosmm/src plugins/w1bbex-hub/src
+
       - name: Run AutoSMM tests
         working-directory: plugins/autosmm
         run: |
