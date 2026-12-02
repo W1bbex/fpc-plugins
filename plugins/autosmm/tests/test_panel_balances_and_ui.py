@@ -12,7 +12,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import models, runtime as rt
-from src.core import buyer_flow, links, panel_api, panel_balances, panel_http, panel_submission, refunds
+from src.core import (
+    buyer_commands,
+    buyer_flow,
+    links,
+    panel_api,
+    panel_balances,
+    panel_http,
+    panel_submission,
+    panel_submission_outcomes,
+    refunds,
+)
 from src.models import OrderRecord
 from src.services import analytics as analytics_svc, currency
 from src.storage import db, db_orders, storage
@@ -309,15 +319,15 @@ class PanelBalancesCacheTests(unittest.TestCase):
 
     def test_finalize_created_order_schedules_single_panel_balance_refresh(self):
         with (
-            mock.patch.object(panel_submission, "_persist_created_order_records"),
-            mock.patch.object(panel_submission, "schedule_single_panel_balance_refresh") as mock_refresh,
-            mock.patch.object(panel_submission, "get_order_data", return_value={"order_id": "FP1"}),
-            mock.patch.object(panel_submission, "_is_order_refundedish", return_value=False),
-            mock.patch.object(panel_submission, "send_order_started_notification"),
-            mock.patch.object(panel_submission, "check_order_status"),
-            mock.patch.object(panel_submission, "_send_buyer_order_confirmation"),
+            mock.patch.object(panel_submission_outcomes, "persist_created_order_records"),
+            mock.patch.object(panel_submission_outcomes, "schedule_single_panel_balance_refresh") as mock_refresh,
+            mock.patch.object(panel_submission_outcomes, "get_order_data", return_value={"order_id": "FP1"}),
+            mock.patch.object(panel_submission_outcomes, "_is_order_refundedish", return_value=False),
+            mock.patch.object(panel_submission_outcomes, "send_order_started_notification"),
+            mock.patch.object(panel_submission_outcomes, "check_order_status"),
+            mock.patch.object(panel_submission_outcomes, "send_buyer_order_confirmation"),
         ):
-            panel_submission._finalize_created_order(
+            panel_submission_outcomes.finalize_created_order(
                 c=SimpleNamespace(),
                 cfg={"services": {"2": {"api_url": "https://p.example/api/v2", "api_key": "K1"}}},
                 order_id_funpay="FP1",
@@ -555,12 +565,12 @@ class RegressionContractsTests(unittest.TestCase):
                     return {"ok": True, "balance": 10.0, "currency": "RUB"}
 
                 with (
-                    mock.patch.object(panel_submission, "_TRANSPORT_RISK_DELAY_SECONDS", 0.0),
-                    mock.patch.object(panel_submission, "_get_panel_balance_for_risk_check", side_effect=delayed_risk),
-                    mock.patch.object(panel_submission, "_send_buyer_message", side_effect=lambda *a: buyer_sent.append(a)),
-                    mock.patch.object(panel_submission, "_send_transport_error_after_add_alert", side_effect=lambda **kw: alerts_sent.append(kw)),
+                    mock.patch.object(panel_submission_outcomes, "_TRANSPORT_RISK_DELAY_SECONDS", 0.0),
+                    mock.patch.object(panel_submission_outcomes, "_get_panel_balance_for_risk_check", side_effect=delayed_risk),
+                    mock.patch.object(panel_submission_outcomes, "_send_buyer_message", side_effect=lambda *a: buyer_sent.append(a)),
+                    mock.patch.object(panel_submission_outcomes, "_send_transport_error_after_add_alert", side_effect=lambda **kw: alerts_sent.append(kw)),
                 ):
-                    worker = panel_submission._handle_transport_error_after_add(
+                    worker = panel_submission_outcomes.handle_transport_error_after_add(
                         SimpleNamespace(),
                         "FP-NONBLOCK",
                         888,
@@ -645,17 +655,17 @@ class RegressionContractsTests(unittest.TestCase):
         )
         with (
             mock.patch.object(
-                buyer_flow,
+                buyer_commands,
                 "_resolve_buyer_order_for_action",
                 return_value={"order_id": "FP-ONE-GET", "buyer_id": 7, "chat_id": 9, "funpay_status": "open"},
             ),
-            mock.patch.object(buyer_flow, "load_config", return_value={"allow_buyer_cancel_before_panel_order": True}),
-            mock.patch.object(buyer_flow, "get_order_data", return_value={"order_id": "FP-ONE-GET", "buyer_id": 7, "chat_id": 9, "funpay_status": "open"}),
-            mock.patch.object(buyer_flow, "update_order_fields"),
-            mock.patch.object(buyer_flow, "_send_buyer_message"),
-            mock.patch.object(buyer_flow, "_transition_waiting_state"),
+            mock.patch.object(buyer_commands, "load_config", return_value={"allow_buyer_cancel_before_panel_order": True}),
+            mock.patch.object(buyer_commands, "get_order_data", return_value={"order_id": "FP-ONE-GET", "buyer_id": 7, "chat_id": 9, "funpay_status": "open"}),
+            mock.patch.object(buyer_commands, "update_order_fields"),
+            mock.patch.object(buyer_commands, "_send_buyer_message"),
+            mock.patch.object(buyer_commands, "_transition_waiting_state"),
         ):
-            buyer_flow._handle_buyer_cancel_command(cardinal, "!отмена", 7, 9)
+            buyer_commands._handle_buyer_cancel_command(cardinal, "!отмена", 7, 9)
         self.assertEqual(len(get_order_calls), 1)
         self.assertEqual(refund_calls, ["FP-ONE-GET"])
 
@@ -731,15 +741,15 @@ class RegressionContractsTests(unittest.TestCase):
                 alerts_sent = []
                 started_at = time.monotonic()
                 with (
-                    mock.patch.object(panel_submission, "_TRANSPORT_RISK_DELAY_SECONDS", 5.0),
-                    mock.patch.object(panel_submission, "_get_panel_balance_for_risk_check") as bal_mock,
+                    mock.patch.object(panel_submission_outcomes, "_TRANSPORT_RISK_DELAY_SECONDS", 5.0),
+                    mock.patch.object(panel_submission_outcomes, "_get_panel_balance_for_risk_check") as bal_mock,
                     mock.patch.object(
-                        panel_submission,
+                        panel_submission_outcomes,
                         "_send_transport_error_after_add_alert",
                         side_effect=lambda **kw: alerts_sent.append(kw),
                     ),
                 ):
-                    worker = panel_submission._handle_transport_error_after_add(
+                    worker = panel_submission_outcomes.handle_transport_error_after_add(
                         SimpleNamespace(),
                         "FP-STOP-RISK",
                         101,

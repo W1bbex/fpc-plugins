@@ -18,8 +18,10 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import models, runtime as rt
 from src.core import (
+    buyer_commands,
     buyer_flow,
     buyer_messages,
+    buyer_state,
     engine,
     funpay_sync,
     links,
@@ -29,6 +31,8 @@ from src.core import (
     panel_http,
     panel_status_parser,
     panel_submission,
+    panel_submission_outcomes,
+    panel_submission_store,
     refunds,
 )
 from src.services import analytics, currency, notifications
@@ -187,7 +191,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
                     "777",
                     buyer_id=101,
                     buyer_chat_id=1001,
-                    access_checker=buyer_flow._buyer_can_access_order,
+                    access_checker=buyer_state._buyer_can_access_order,
                 )
                 self.assertIsNotNone(scoped)
                 self.assertEqual(scoped["order_id"], "FP-BUYER-1")
@@ -318,7 +322,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
                     funpay_status="refunded",
                     panel_status="canceled",
                 )
-                panel_submission._persist_created_order_records(
+                panel_submission_store.persist_created_order_records(
                     77, "FP-REF-CR", 903, "https://t.me/c", 100, 1, 50.0, False, None
                 )
                 row = db_orders.get_order("FP-REF-CR")
@@ -698,8 +702,8 @@ class AutoSmmRegressionsTests(unittest.TestCase):
                         account=SimpleNamespace(get_order=lambda oid: SimpleNamespace(status="PAID")),
                         send_message=lambda cid, text, **kw: sent.append((cid, text)),
                     )
-                    with mock.patch.object(buyer_flow, "load_config", return_value={}):
-                        buyer_flow._handle_buyer_link_command(cardinal, "!ссылка", 70, 700)
+                    with mock.patch.object(buyer_commands, "load_config", return_value={}):
+                        buyer_commands._handle_buyer_link_command(cardinal, "!ссылка", 70, 700)
                         self.assertEqual(
                             storage.get_order_data("FP-PAUSE-NO-CACHE")["buyer_flow_state"],
                             engine.BUYER_STATE_WAITING_LINK,
@@ -709,13 +713,13 @@ class AutoSmmRegressionsTests(unittest.TestCase):
                         self.assertIn("created_ts", cached_resumed)
                         self.assertIn("updated_ts", cached_resumed)
 
-                        buyer_flow._handle_buyer_link_command(cardinal, "!ссылка", 71, 701)
+                        buyer_commands._handle_buyer_link_command(cardinal, "!ссылка", 71, 701)
                         conf_row = storage.get_order_data("FP-CONF-NO-CACHE")
                         self.assertEqual(conf_row["buyer_flow_state"], engine.BUYER_STATE_WAITING_LINK)
                         self.assertIsNone(conf_row.get("saved_link"))
                         self.assertIn("сброшена", sent[-1][1])
 
-                        buyer_flow._handle_buyer_link_command(cardinal, "!ссылка", 72, 702)
+                        buyer_commands._handle_buyer_link_command(cardinal, "!ссылка", 72, 702)
                         self.assertEqual(
                             storage.get_order_data("FP-WAIT-TOGGLE")["buyer_flow_state"],
                             engine.BUYER_STATE_LINK_PAUSED,
@@ -723,7 +727,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
                         self.assertIn("приостановлено", sent[-1][1])
 
                         caller_ctx = {"buyer_id": 72, "chat_id": 702, "order_id_funpay": "FP-WAIT-TOGGLE"}
-                        buyer_flow._transition_waiting_state(
+                        buyer_state._transition_waiting_state(
                             caller_ctx,
                             "FP-WAIT-TOGGLE",
                             72,
@@ -776,15 +780,15 @@ class AutoSmmRegressionsTests(unittest.TestCase):
         self.assertNotIn("0.00 RUB", sent_bot[0][1])
 
         with (
-            mock.patch.object(panel_submission, "_persist_created_order_records"),
-            mock.patch.object(panel_submission, "schedule_single_panel_balance_refresh"),
-            mock.patch.object(panel_submission, "get_order_data", return_value={"order_id": "FP-KEY"}),
-            mock.patch.object(panel_submission, "_is_order_refundedish", return_value=False),
-            mock.patch.object(panel_submission, "check_order_status"),
-            mock.patch.object(panel_submission, "_send_buyer_order_confirmation"),
-            mock.patch.object(panel_submission, "send_order_started_notification") as notify_mock,
+            mock.patch.object(panel_submission_outcomes, "persist_created_order_records"),
+            mock.patch.object(panel_submission_outcomes, "schedule_single_panel_balance_refresh"),
+            mock.patch.object(panel_submission_outcomes, "get_order_data", return_value={"order_id": "FP-KEY"}),
+            mock.patch.object(panel_submission_outcomes, "_is_order_refundedish", return_value=False),
+            mock.patch.object(panel_submission_outcomes, "check_order_status"),
+            mock.patch.object(panel_submission_outcomes, "send_buyer_order_confirmation"),
+            mock.patch.object(panel_submission_outcomes, "send_order_started_notification") as notify_mock,
         ):
-            panel_submission._finalize_created_order(
+            panel_submission_outcomes.finalize_created_order(
                 c=SimpleNamespace(),
                 cfg={"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "api_key=CLEANKEY123"}}},
                 order_id_funpay="FP-KEY",
@@ -934,7 +938,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
             db_path = Path(tmp) / "autosmm.db"
             with mock.patch.object(rt, "DB_PATH", str(db_path)):
                 db.init_db(str(db_path))
-                ok = buyer_flow._upsert_buyer_flow_order_record(
+                ok = buyer_state._upsert_buyer_flow_order_record(
                     chat_id=123,
                     buyer_id=456,
                     buyer_username="buyer1",
@@ -955,7 +959,7 @@ class AutoSmmRegressionsTests(unittest.TestCase):
                 record2["created_at"] = "2000000000.5"
                 db_orders.upsert_order_dict(record2)
 
-                orders_list = buyer_flow._get_buyer_orders(456, 123)
+                orders_list = buyer_state._get_buyer_orders(456, 123)
                 self.assertEqual(len(orders_list), 2)
                 self.assertEqual(orders_list[0]["order_id"], "FP-TEST-2")
 
@@ -1368,10 +1372,10 @@ class AutoSmmRegressionsTests(unittest.TestCase):
             "panel_add_submitted": 1,
             "funpay_status": "closed",
         }
-        with mock.patch("src.core.buyer_flow._resolve_buyer_order_for_action", return_value=order_record):
-            with mock.patch("src.core.buyer_flow.get_order_data", return_value=order_record):
-                with mock.patch("src.core.buyer_flow._send_buyer_message") as mock_send:
-                    res = buyer_flow._handle_buyer_link_command(c, "!ссылка", "buyer_1", 999)
+        with mock.patch("src.core.buyer_commands._resolve_buyer_order_for_action", return_value=order_record):
+            with mock.patch("src.core.buyer_commands.get_order_data", return_value=order_record):
+                with mock.patch("src.core.buyer_commands._send_buyer_message") as mock_send:
+                    res = buyer_commands._handle_buyer_link_command(c, "!ссылка", "buyer_1", 999)
                     self.assertTrue(res)
                     mock_send.assert_called_once()
                     self.assertIn("передан в работу", mock_send.call_args[0][2])

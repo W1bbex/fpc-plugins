@@ -36,18 +36,18 @@ class ResilienceEdgeCasesTests(TestCase):
         refund_mock.assert_not_called()
 
     def test_upsert_buyer_flow_order_record_preserves_zero_order_price(self):
-        from src.core import buyer_flow
+        from src.core import buyer_state, engine
 
         captured: list[dict] = []
         with (
-            mock.patch.object(buyer_flow.db_orders, "get_order", return_value={"order_id": "FP-FREE-1", "summa": 99.0}),
+            mock.patch.object(buyer_state.db_orders, "get_order", return_value={"order_id": "FP-FREE-1", "summa": 99.0}),
             mock.patch.object(
-                buyer_flow.db_orders,
+                buyer_state.db_orders,
                 "upsert_order_dict",
                 side_effect=lambda rec: captured.append(dict(rec)) or rec,
             ),
         ):
-            ok = buyer_flow._upsert_buyer_flow_order_record(
+            ok = buyer_state._upsert_buyer_flow_order_record(
                 chat_id=10,
                 buyer_id=20,
                 buyer_username="buyer",
@@ -58,7 +58,7 @@ class ResilienceEdgeCasesTests(TestCase):
                 service_id=5,
                 real_amount=100,
                 service_number=1,
-                state=buyer_flow.BUYER_STATE_WAITING_LINK,
+                state=engine.BUYER_STATE_WAITING_LINK,
             )
         self.assertTrue(ok)
         self.assertEqual(len(captured), 1)

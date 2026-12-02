@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 from telebot import types
 
 from . import runtime as rt
-from .core.buyer_flow import _recover_buyer_flow_runtime
+from .core.buyer_recovery import _recover_buyer_flow_runtime
 from .core.funpay_events import auto_smm_handler, start_event_workers, stop_event_workers
 from .core.orders import start_order_checking, sync_status_seq_floor
 from .services.telemetry import _telemetry_gate_allows_menu

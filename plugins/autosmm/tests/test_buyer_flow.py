@@ -10,7 +10,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import runtime as rt
-from src.core import buyer_flow, buyer_messages, engine, panel_submission
+from src.core import (
+    buyer_commands,
+    buyer_flow,
+    buyer_messages,
+    buyer_recovery,
+    buyer_state,
+    engine,
+    panel_submission,
+    panel_submission_outcomes,
+    panel_submission_store,
+)
 from src.storage import storage
 
 
@@ -24,7 +34,7 @@ class BuyerFlowTests(unittest.TestCase):
 
                 def writer(idx: int) -> None:
                     try:
-                        buyer_flow._upsert_buyer_flow_order_record(
+                        buyer_state._upsert_buyer_flow_order_record(
                             chat_id=1000 + idx,
                             buyer_id=2000 + idx,
                             buyer_username=f"user_{idx}",
@@ -59,11 +69,11 @@ class BuyerFlowTests(unittest.TestCase):
             db_path = Path(tmp) / "autosmm.db"
             with (
                 mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(panel_submission, "refund_order") as mock_refund,
+                mock.patch.object(panel_submission_outcomes, "refund_order") as mock_refund,
             ):
                 storage.save_orders_data([{"order_id": "FP77", "funpay_status": "open"}])
                 dummy_cardinal = SimpleNamespace()
-                panel_submission._block_fallback_and_refund(
+                panel_submission_outcomes.block_fallback_and_refund(
                     dummy_cardinal,
                     "FP77",
                     555,
@@ -94,14 +104,14 @@ class BuyerFlowTests(unittest.TestCase):
             ):
                 storage.save_orders_data([{"order_id": "FP88", "funpay_status": "open"}])
                 ctx = {"order_id_funpay": "FP88", "buyer_id": 42, "chat_id": 777}
-                buyer_flow._transition_waiting_state(
+                buyer_state._transition_waiting_state(
                     ctx, "FP88", 42, 777, engine.BUYER_STATE_WAITING_CONFIRM, saved_link_marker="https://t.me/test"
                 )
                 self.assertIn("FP88", waiting)
                 self.assertEqual(selection, {"buyer:42": "FP88"})
                 self.assertEqual(storage.get_order_data("FP88")["saved_link"], "https://t.me/test")
 
-                buyer_flow._transition_waiting_state(
+                buyer_state._transition_waiting_state(
                     ctx, "FP88", 42, 777, engine.BUYER_STATE_LINK_PAUSED, saved_link_marker=None, select_order=False
                 )
                 self.assertEqual(selection, {})
@@ -149,12 +159,17 @@ class BuyerFlowTests(unittest.TestCase):
                     "_get_panel_balance_for_risk_check",
                     return_value={"ok": True, "balance": 50.0, "currency": "RUB"},
                 ),
-                mock.patch.object(panel_submission, "refund_order") as mock_refund,
-                mock.patch.object(panel_submission, "_send_buyer_message") as mock_buyer_msg,
-                mock.patch.object(panel_submission, "_send_transport_error_after_add_alert") as mock_alert,
-                mock.patch.object(panel_submission, "_TRANSPORT_RISK_DELAY_SECONDS", 0.0),
+                mock.patch.object(
+                    panel_submission_outcomes,
+                    "_get_panel_balance_for_risk_check",
+                    return_value={"ok": True, "balance": 50.0, "currency": "RUB"},
+                ),
+                mock.patch.object(panel_submission_outcomes, "refund_order") as mock_refund,
+                mock.patch.object(panel_submission_outcomes, "_send_buyer_message") as mock_buyer_msg,
+                mock.patch.object(panel_submission_outcomes, "_send_transport_error_after_add_alert") as mock_alert,
+                mock.patch.object(panel_submission_outcomes, "_TRANSPORT_RISK_DELAY_SECONDS", 0.0),
             ):
-                buyer_flow._upsert_buyer_flow_order_record(
+                buyer_state._upsert_buyer_flow_order_record(
                     chat_id=777,
                     buyer_id=42,
                     buyer_username="buyer",
@@ -169,7 +184,7 @@ class BuyerFlowTests(unittest.TestCase):
                     state=engine.BUYER_STATE_WAITING_CONFIRM,
                     saved_link="https://t.me/channel",
                 )
-                ctx = buyer_flow._build_waiting_context_from_order(storage.get_order_data("FP_FB_TO"))
+                ctx = buyer_state._build_waiting_context_from_order(storage.get_order_data("FP_FB_TO"))
                 ctx["link"] = "https://t.me/channel"
                 dummy_cardinal = SimpleNamespace(account=SimpleNamespace(refund=mock.MagicMock()))
 
@@ -224,17 +239,18 @@ class BuyerFlowTests(unittest.TestCase):
                     return_value={"ok": True, "balance": 10.0, "currency": "RUB"},
                 ),
                 mock.patch.object(
-                    panel_submission,
+                    panel_submission_store,
                     "upsert_order_data",
                     side_effect=sqlite3.OperationalError("simulated write failure"),
                 ),
-                mock.patch.object(panel_submission, "_send_admin_order_alert") as mock_admin_alert,
+                mock.patch.object(panel_submission_outcomes, "_send_admin_order_alert") as mock_admin_alert,
+                mock.patch.object(panel_submission_outcomes, "_send_buyer_message"),
                 mock.patch.object(panel_submission, "_send_buyer_message"),
                 mock.patch.object(buyer_flow, "_send_buyer_message"),
                 mock.patch.object(buyer_flow, "_apply_refund_gate", return_value=False),
                 mock.patch.object(panel_submission, "_apply_refund_gate", return_value=False),
             ):
-                buyer_flow._upsert_buyer_flow_order_record(
+                buyer_state._upsert_buyer_flow_order_record(
                     chat_id=777,
                     buyer_id=42,
                     buyer_username="buyer",
@@ -249,7 +265,7 @@ class BuyerFlowTests(unittest.TestCase):
                     state=engine.BUYER_STATE_WAITING_CONFIRM,
                     saved_link="https://t.me/test_chan",
                 )
-                ctx = buyer_flow._build_waiting_context_from_order(storage.get_order_data("FP_DUP1"))
+                ctx = buyer_state._build_waiting_context_from_order(storage.get_order_data("FP_DUP1"))
                 ctx["link"] = "https://t.me/test_chan"
                 waiting["FP_DUP1"] = dict(ctx)
                 dummy_cardinal = SimpleNamespace()
@@ -284,12 +300,13 @@ class BuyerFlowTests(unittest.TestCase):
                     "_get_panel_balance_for_risk_check",
                     return_value={"ok": True, "balance": 10.0, "currency": "RUB"},
                 ),
+                mock.patch.object(panel_submission_outcomes, "_send_buyer_message"),
                 mock.patch.object(panel_submission, "_send_buyer_message"),
-                mock.patch.object(panel_submission, "send_order_started_notification"),
-                mock.patch.object(panel_submission, "check_order_status"),
+                mock.patch.object(panel_submission_outcomes, "send_order_started_notification"),
+                mock.patch.object(panel_submission_outcomes, "check_order_status"),
                 mock.patch.object(panel_submission, "_apply_refund_gate", return_value=False),
             ):
-                buyer_flow._upsert_buyer_flow_order_record(
+                buyer_state._upsert_buyer_flow_order_record(
                     chat_id=778,
                     buyer_id=43,
                     buyer_username="buyer2",
@@ -304,7 +321,7 @@ class BuyerFlowTests(unittest.TestCase):
                     state=engine.BUYER_STATE_WAITING_CONFIRM,
                     saved_link="https://t.me/race_chan",
                 )
-                race_ctx = buyer_flow._build_waiting_context_from_order(storage.get_order_data("FP_RACE"))
+                race_ctx = buyer_state._build_waiting_context_from_order(storage.get_order_data("FP_RACE"))
                 race_ctx["link"] = "https://t.me/race_chan"
                 dummy_cardinal = SimpleNamespace()
                 barrier = threading.Barrier(4)
@@ -374,12 +391,13 @@ class BuyerFlowTests(unittest.TestCase):
                     "_get_panel_balance_for_risk_check",
                     return_value={"ok": True, "balance": 10.0, "currency": "RUB"},
                 ),
-                mock.patch.object(panel_submission, "send_order_started_notification"),
-                mock.patch.object(panel_submission, "check_order_status"),
+                mock.patch.object(panel_submission_outcomes, "send_order_started_notification"),
+                mock.patch.object(panel_submission_outcomes, "check_order_status"),
+                mock.patch.object(panel_submission_outcomes, "_send_buyer_message"),
                 mock.patch.object(panel_submission, "_send_buyer_message"),
                 mock.patch.object(panel_submission, "_apply_refund_gate", return_value=False),
             ):
-                buyer_flow._upsert_buyer_flow_order_record(
+                buyer_state._upsert_buyer_flow_order_record(
                     chat_id=900,
                     buyer_id=77,
                     buyer_username="buyer3",
@@ -394,7 +412,7 @@ class BuyerFlowTests(unittest.TestCase):
                     state=engine.BUYER_STATE_WAITING_CONFIRM,
                     saved_link="https://t.me/second_lot",
                 )
-                ctx = buyer_flow._build_waiting_context_from_order(storage.get_order_data("FP_LOT2"))
+                ctx = buyer_state._build_waiting_context_from_order(storage.get_order_data("FP_LOT2"))
                 ctx["link"] = "https://t.me/second_lot"
 
                 panel_submission.process_link_without_confirmation(SimpleNamespace(), ctx)
@@ -412,7 +430,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from src import runtime as rt
-        from src.core import buyer_flow, engine
+        from src.core import buyer_state, engine
         from src.storage import db, db_orders
 
         orig_db = rt.DB_PATH
@@ -437,7 +455,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     buyer_username="buyer1",
                     buyer_flow_state=engine.BUYER_STATE_REFUNDED,
                 )
-                buyer_flow._upsert_buyer_flow_order_record(
+                buyer_state._upsert_buyer_flow_order_record(
                     101,
                     77,
                     "buyer1",
@@ -469,7 +487,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     buyer_username="buyer1",
                     buyer_flow_state=engine.BUYER_STATE_WAITING_CONFIRM,
                 )
-                buyer_flow._upsert_buyer_flow_order_record(
+                buyer_state._upsert_buyer_flow_order_record(
                     101,
                     77,
                     "buyer1",
@@ -500,7 +518,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     buyer_username="buyer1",
                     buyer_flow_state=engine.BUYER_STATE_PANEL_CREATED,
                 )
-                buyer_flow._upsert_buyer_flow_order_record(
+                buyer_state._upsert_buyer_flow_order_record(
                     101,
                     77,
                     "buyer1",
@@ -536,7 +554,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
             self.assertEqual(before["panel_status"], "manual_check")
             self.assertEqual(before["status_stop_reason"], "transport_error_after_add")
 
-            updated = buyer_flow._upsert_buyer_flow_order_record(
+            updated = buyer_state._upsert_buyer_flow_order_record(
                 chat_id=101,
                 buyer_id=77,
                 buyer_username="buyer1",
@@ -556,7 +574,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from src import runtime as rt
-        from src.core import panel_submission
+        from src.core import panel_submission_store
         from src.storage import db, db_orders
 
         orig_db = rt.DB_PATH
@@ -576,7 +594,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     funpay_status="open",
                     summa=0.0,
                 )
-                panel_submission._persist_created_order_records(
+                panel_submission_store.persist_created_order_records(
                     77,
                     "FP-CHIST-1",
                     901,
@@ -604,7 +622,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     funpay_status="refunded",
                     summa=0.0,
                 )
-                panel_submission._persist_created_order_records(
+                panel_submission_store.persist_created_order_records(
                     77,
                     "FP-CHIST-REF",
                     902,
@@ -651,7 +669,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
         from src import runtime as rt
-        from src.core import buyer_flow, engine
+        from src.core import buyer_state, engine
         from src.storage import db, db_orders
 
         orig_db = rt.DB_PATH
@@ -692,14 +710,14 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                 )
                 order_rec = db_orders.get_order("FP-CANCEL-DBFAIL")
                 with (
-                    mock.patch.object(buyer_flow, "_resolve_buyer_order_for_action", return_value=order_rec),
-                    mock.patch.object(buyer_flow, "_apply_refund_gate", return_value=False),
-                    mock.patch.object(buyer_flow, "load_config", return_value={"allow_buyer_cancel_before_panel_order": True}),
-                    mock.patch.object(buyer_flow, "_can_buyer_refund_pre_panel", return_value=(True, {})),
-                    mock.patch.object(buyer_flow, "_send_admin_order_alert"),
-                    mock.patch.object(buyer_flow, "update_order_fields", side_effect=sqlite3.OperationalError("db busy")),
+                    mock.patch.object(buyer_commands, "_resolve_buyer_order_for_action", return_value=order_rec),
+                    mock.patch.object(buyer_commands, "_apply_refund_gate", return_value=False),
+                    mock.patch.object(buyer_commands, "load_config", return_value={"allow_buyer_cancel_before_panel_order": True}),
+                    mock.patch.object(buyer_commands, "_can_buyer_refund_pre_panel", return_value=(True, {})),
+                    mock.patch.object(buyer_commands, "_send_admin_order_alert"),
+                    mock.patch.object(buyer_commands, "update_order_fields", side_effect=sqlite3.OperationalError("db busy")),
                 ):
-                    handled = buyer_flow._handle_buyer_cancel_command(cardinal, "!отмена", 77, 9001)
+                    handled = buyer_commands._handle_buyer_cancel_command(cardinal, "!отмена", 77, 9001)
                 self.assertTrue(handled)
                 self.assertEqual(refund_calls, ["FP-CANCEL-DBFAIL"])
                 self.assertNotIn("FP-CANCEL-DBFAIL", rt.waiting_for_link)
@@ -719,7 +737,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
         from src import runtime as rt
-        from src.core import buyer_flow, engine
+        from src.core import buyer_state, engine
         from src.storage import db, db_orders
 
         orig_db = rt.DB_PATH
@@ -754,9 +772,9 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     return {"FP-RECOV-ASYNC": {"ok": True, "funpay_status": "refunded"}}
 
                 cardinal = SimpleNamespace(account=SimpleNamespace(id=1), send_message=mock.MagicMock())
-                with mock.patch.object(buyer_flow, "_fetch_funpay_statuses_batch", side_effect=slow_batch):
+                with mock.patch.object(buyer_recovery, "_fetch_funpay_statuses_batch", side_effect=slow_batch):
                     t0 = time.monotonic()
-                    buyer_flow._recover_buyer_flow_runtime(cardinal)
+                    buyer_recovery._recover_buyer_flow_runtime(cardinal)
                     elapsed = time.monotonic() - t0
                     self.assertLess(elapsed, 0.25)
                     self.assertIn("FP-RECOV-ASYNC", rt.waiting_for_link)
@@ -776,3 +794,75 @@ class BuyerFlowEdgeTests(unittest.TestCase):
             rt.DB_PATH = orig_db
             rt.waiting_for_link.clear()
             rt.waiting_for_link.update(orig_wait)
+
+    def test_finalize_created_order_aborts_notifications_when_persist_fails(self):
+        with (
+            mock.patch.object(
+                panel_submission_outcomes,
+                "persist_created_order_records",
+                side_effect=sqlite3.OperationalError("disk full"),
+            ),
+            mock.patch.object(panel_submission_outcomes, "mark_persist_failure_after_add") as mock_fail,
+            mock.patch.object(panel_submission_outcomes, "schedule_single_panel_balance_refresh") as mock_bal,
+            mock.patch.object(panel_submission_outcomes, "send_order_started_notification") as mock_seller,
+            mock.patch.object(panel_submission_outcomes, "send_buyer_order_confirmation") as mock_buyer,
+            mock.patch.object(panel_submission_outcomes, "check_order_status") as mock_check,
+        ):
+            panel_submission_outcomes.finalize_created_order(
+                c=SimpleNamespace(),
+                cfg={"services": {"1": {"api_url": "https://p.example/api/v2", "api_key": "K1"}}},
+                buyer_chat_id=101,
+                order_id_funpay="FP-PERSIST-ABORT",
+                panel_order_id=777,
+                link_="https://t.me/test",
+                real_amount=100,
+                service_number=1,
+                lot_price=50.0,
+            )
+        mock_fail.assert_called_once()
+        mock_bal.assert_not_called()
+        mock_seller.assert_not_called()
+        mock_buyer.assert_not_called()
+        mock_check.assert_not_called()
+
+    def test_mark_transport_error_state_creates_manual_check_and_clears_waiting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            waiting = {"FP-TR-STATE": {"link": "https://t.me/test"}}
+            with (
+                mock.patch.object(rt, "DB_PATH", str(db_path)),
+                mock.patch.object(rt, "waiting_for_link", waiting),
+            ):
+                storage.save_orders_data([])
+                panel_submission_store.mark_transport_error_state(
+                    order_id_str="FP-TR-STATE",
+                    buyer_chat_id=505,
+                    service_number=2,
+                    service_id=44,
+                    real_amount=250,
+                    link_="https://t.me/test",
+                    primary_error="timeout",
+                    lot_price=99.0,
+                    lot_title="Test Lot",
+                    fallback_reason="insufficient_funds",
+                )
+                stored = storage.get_order_data("FP-TR-STATE")
+                self.assertIsNotNone(stored)
+                self.assertEqual(stored["panel_status"], "manual_check")
+                self.assertEqual(stored["status_stop_reason"], "transport_error_after_add")
+                self.assertEqual(stored["buyer_flow_state"], engine.BUYER_STATE_FAILED)
+                self.assertEqual(stored["fallback_reason"], "insufficient_funds")
+                self.assertNotIn("FP-TR-STATE", waiting)
+
+    def test_buyer_commands_smm_and_help_dispatch_independently(self):
+        sent = []
+        cardinal = SimpleNamespace(send_message=lambda cid, text, **kw: sent.append((cid, text)))
+        with (
+            mock.patch.object(buyer_commands, "_get_buyer_orders", return_value=[]),
+            mock.patch.object(buyer_commands, "load_config", return_value={"messages": {"buyer_commands": "Help!"}}),
+        ):
+            self.assertTrue(buyer_commands._handle_buyer_smm_command(cardinal, "!smm", 10, 200))
+            self.assertTrue(buyer_commands._handle_buyer_commands_command(cardinal, "!помощь", 10, 200))
+            self.assertFalse(buyer_commands._handle_buyer_smm_command(cardinal, "обычное сообщение", 10, 200))
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[1], (200, "Help!"))
