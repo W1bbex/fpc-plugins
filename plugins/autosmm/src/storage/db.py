@@ -22,19 +22,17 @@ _DB_LOCKS: Dict[str, threading.RLock] = {}
 _SCHEMA_CACHE_LOCK = threading.Lock()
 _INITIALIZED_DB_SIGNATURES: Dict[str, Tuple[int, int, int]] = {}
 
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS schema_meta (
+_SCHEMA_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS schema_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS kv_state (
+)""",
+    """CREATE TABLE IF NOT EXISTS kv_state (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL,
     updated_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS orders (
+)""",
+    """CREATE TABLE IF NOT EXISTS orders (
     order_id TEXT PRIMARY KEY,
     chat_id INTEGER,
     buyer_id TEXT,
@@ -82,13 +80,12 @@ CREATE TABLE IF NOT EXISTS orders (
     updated_at TEXT,
     date TEXT,
     extra_json TEXT NOT NULL DEFAULT '{}'
-);
-
-CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
-CREATE INDEX IF NOT EXISTS idx_orders_funpay_status ON orders(funpay_status);
-CREATE INDEX IF NOT EXISTS idx_orders_panel_order_id ON orders(panel_order_id);
-CREATE INDEX IF NOT EXISTS idx_orders_buyer_chat_created ON orders(buyer_id, chat_id, created_at);
-"""
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status)",
+    "CREATE INDEX IF NOT EXISTS idx_orders_funpay_status ON orders(funpay_status)",
+    "CREATE INDEX IF NOT EXISTS idx_orders_panel_order_id ON orders(panel_order_id)",
+    "CREATE INDEX IF NOT EXISTS idx_orders_buyer_chat_created ON orders(buyer_id, chat_id, created_at)",
+)
 
 
 def _resolve_db_path(db_path: Optional[str] = None) -> str:
@@ -107,17 +104,12 @@ def get_db_lock(db_path: Optional[str] = None) -> threading.RLock:
 
 
 def _migrate_schema_columns(conn: sqlite3.Connection) -> None:
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(orders)").fetchall()}
     if "spent_rub" not in cols:
         conn.execute("ALTER TABLE orders ADD COLUMN spent_rub REAL")
     if "fx_rate_to_rub" not in cols:
         conn.execute("ALTER TABLE orders ADD COLUMN fx_rate_to_rub REAL")
-    conn.execute(
-        "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
-        ("schema_version", SCHEMA_VERSION),
-    )
 
 
 def _has_current_schema_version(conn: sqlite3.Connection) -> bool:
@@ -132,20 +124,47 @@ def _has_current_schema_version(conn: sqlite3.Connection) -> bool:
     return row is not None and str(row[0]) == SCHEMA_VERSION
 
 
-def _ensure_schema(conn: sqlite3.Connection) -> None:
+def _orders_table_exists(conn: sqlite3.Connection) -> bool:
     row = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='orders'"
     ).fetchone()
-    if row is not None:
-        if not _has_current_schema_version(conn):
-            _migrate_schema_columns(conn)
+    return row is not None
+
+
+def _enable_wal(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("PRAGMA journal_mode=WAL").fetchone()
+    except sqlite3.OperationalError as exc:
+        error_name = getattr(exc, "sqlite_errorname", None)
+        busy = error_name.startswith("SQLITE_BUSY") if error_name else str(exc) == "database is locked"
+        if not busy:
+            raise
+        # Switching journal modes can report BUSY before SQLite's busy timeout.
+        conn.execute("BEGIN EXCLUSIVE")
+        conn.rollback()
+        conn.execute("PRAGMA journal_mode=WAL").fetchone()
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    if _orders_table_exists(conn) and _has_current_schema_version(conn):
         return
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.executescript(_SCHEMA_SQL)
+
+    _enable_wal(conn)
+    # Another process can finish bootstrapping or upgrading while this writer waits.
+    conn.execute("BEGIN IMMEDIATE")
+    if not _orders_table_exists(conn):
+        for statement in _SCHEMA_STATEMENTS:
+            conn.execute(statement)
+    elif not _has_current_schema_version(conn):
+        _migrate_schema_columns(conn)
+    else:
+        conn.rollback()
+        return
     conn.execute(
         "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
         ("schema_version", SCHEMA_VERSION),
     )
+    conn.commit()
 
 
 def _stat_signature(path: str) -> Optional[Tuple[int, int, int]]:
