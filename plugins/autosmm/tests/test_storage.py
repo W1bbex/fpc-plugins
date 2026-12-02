@@ -828,3 +828,55 @@ class StorageResilienceTests(unittest.TestCase):
                     storage.read_log_export_bytes()
         finally:
             rt.LOG_PATH = orig_log
+
+    def test_load_config_preserves_live_file_on_transient_oserror(self):
+        import builtins
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from src import runtime as rt
+        from src.storage import config_storage
+
+        orig_cfg_path = rt.CONFIG_PATH
+        orig_bak_path = rt.CONFIG_BAK_PATH
+        orig_config = dict(rt.config)
+        orig_lots = dict(rt.lot_mapping)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg_path = Path(tmp) / "auto_lots.json"
+                bak_path = Path(tmp) / "auto_lots.json.bak"
+                live_payload = {
+                    "services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "LIVE_KEY"}},
+                    "lot_mapping": {"lot_1": {"name": "VIP", "service_id": 77}},
+                }
+                cfg_path.write_text(json.dumps(live_payload), encoding="utf-8")
+
+                rt.CONFIG_PATH = str(cfg_path)
+                rt.CONFIG_BAK_PATH = str(bak_path)
+                rt.config.clear()
+                rt.lot_mapping.clear()
+
+                real_open = builtins.open
+
+                def failing_open(file, *args, **kwargs):
+                    if Path(file) == cfg_path:
+                        raise PermissionError("locked by antivirus")
+                    return real_open(file, *args, **kwargs)
+
+                with mock.patch("builtins.open", side_effect=failing_open):
+                    fallback_cfg = config_storage.load_config()
+
+                self.assertIn("services", fallback_cfg)
+                self.assertEqual(list(Path(tmp).glob("auto_lots.json.corrupt_*")), [])
+                self.assertEqual(json.loads(cfg_path.read_text(encoding="utf-8")), live_payload)
+
+                reloaded = config_storage.load_config()
+                self.assertEqual(reloaded["lot_mapping"]["lot_1"]["service_id"], 77)
+        finally:
+            rt.CONFIG_PATH = orig_cfg_path
+            rt.CONFIG_BAK_PATH = orig_bak_path
+            rt.config.clear()
+            rt.config.update(orig_config)
+            rt.lot_mapping.clear()
+            rt.lot_mapping.update(orig_lots)

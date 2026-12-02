@@ -128,6 +128,7 @@ def load_config() -> Dict[str, Any]:
     logger.debug("Загрузка конфигурации (файл настроек)...")
     with CONFIG_LOCK:
         raw_data = None
+        read_os_error: OSError | None = None
         if os.path.exists(rt.CONFIG_PATH):
             try:
                 with open(rt.CONFIG_PATH, "r", encoding="utf-8") as fh:
@@ -139,6 +140,7 @@ def load_config() -> Dict[str, Any]:
             except json.JSONDecodeError as exc:
                 logger.error(f"Ошибка при чтении JSON {rt.CONFIG_PATH}: {exc}")
             except OSError as exc:
+                read_os_error = exc
                 logger.error(f"Ошибка при открытии {rt.CONFIG_PATH}: {exc}")
         else:
             logger.debug(f"Файл конфигурации {rt.CONFIG_PATH} не найден. Проверяем резервную копию.")
@@ -154,11 +156,22 @@ def load_config() -> Dict[str, Any]:
                         if isinstance(bak_data, dict) and bak_data:
                             logger.info(f"Конфигурация успешно восстановлена из {rt.CONFIG_BAK_PATH}!")
                             raw_data = bak_data
-                            save_config(raw_data)
+                            if read_os_error is None:
+                                save_config(raw_data)
             except (OSError, ValueError) as bak_exc:
                 logger.error(f"Ошибка восстановления из {rt.CONFIG_BAK_PATH}: {bak_exc}")
 
         if not isinstance(raw_data, dict) or not raw_data:
+            if read_os_error is not None:
+                logger.warning(
+                    "Конфигурация %s временно недоступна (%s); файл не помечается как повреждённый и не перезаписывается.",
+                    rt.CONFIG_PATH,
+                    read_os_error,
+                )
+                if isinstance(rt.config, dict) and rt.config:
+                    return copy.deepcopy(rt.config)
+                return create_default_config()
+
             corrupt_path = f"{rt.CONFIG_PATH}.corrupt_{int(time.time())}"
             if os.path.exists(rt.CONFIG_PATH):
                 try:
@@ -171,7 +184,7 @@ def load_config() -> Dict[str, Any]:
             save_config(cfg)
             return cfg
 
-        if _ensure_config_defaults(raw_data):
+        if _ensure_config_defaults(raw_data) and read_os_error is None:
             save_config(raw_data)
         _sync_runtime_config_refs(raw_data)
         return raw_data
