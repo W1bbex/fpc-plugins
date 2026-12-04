@@ -12,11 +12,17 @@ OUT_FILE = HERE.parent.parent / "W1bbexHub.py"
 BUNDLE_PKG = "_w1bbex_hub_src"
 
 
+def _normalize_newlines(source: str) -> str:
+    """Normalize CRLF/CR line endings to LF so bundles are byte-identical across platforms."""
+    return source.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _format_source_literal(source: str) -> str:
     """Serialize module source cleanly as a parenthesized multi-line string literal."""
-    if not source:
+    normalized = _normalize_newlines(source)
+    if not normalized:
         return '""'
-    rendered = "\n".join(f"        {line!r}" for line in source.splitlines(keepends=True))
+    rendered = "\n".join(f"        {line!r}" for line in normalized.splitlines(keepends=True))
     return f"(\n{rendered}\n    )"
 
 
@@ -36,7 +42,7 @@ def _collect_sources(src_dir: Path) -> dict[str, str]:
     for path in files:
         rel = path.relative_to(src_dir)
         key = ".".join(rel.with_suffix("").parts)
-        text = path.read_text(encoding="utf-8")
+        text = _normalize_newlines(path.read_text(encoding="utf-8"))
         ast.parse(text, filename=str(path))
         sources[key] = text
     return sources
@@ -44,7 +50,7 @@ def _collect_sources(src_dir: Path) -> dict[str, str]:
 
 def _read_runtime_metadata(src_dir: Path) -> dict[str, object]:
     """Read top-level Cardinal metadata constants from src/runtime.py via AST."""
-    runtime_src = (src_dir / "runtime.py").read_text(encoding="utf-8")
+    runtime_src = _normalize_newlines((src_dir / "runtime.py").read_text(encoding="utf-8"))
     tree = ast.parse(runtime_src, filename=str(src_dir / "runtime.py"))
     want = {"NAME", "VERSION", "RELEASE_NOTES", "DESCRIPTION", "CREDITS", "PLUGIN_ID", "SETTINGS_PAGE", "UUID", "COMMANDS"}
     meta: dict[str, object] = {}

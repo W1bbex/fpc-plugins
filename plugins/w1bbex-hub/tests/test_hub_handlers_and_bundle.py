@@ -6,6 +6,7 @@ import importlib.util
 import logging
 from pathlib import Path
 import re
+import shutil
 import sys
 import threading
 from types import SimpleNamespace
@@ -234,6 +235,29 @@ def test_built_w1bbex_hub_bundle_matches_cardinal_and_server_contracts(tmp_path:
 
     # Keep committed root W1bbexHub.py identical to build output
     assert (REPO_ROOT / "W1bbexHub.py").read_bytes() == raw
+
+
+def test_build_normalizes_crlf_sources_to_lf_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lf_src = tmp_path / "src_lf"
+    crlf_src = tmp_path / "src_crlf"
+    shutil.copytree(hub_build.SRC_DIR, lf_src, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(hub_build.SRC_DIR, crlf_src, ignore=shutil.ignore_patterns("__pycache__"))
+
+    for py_file in crlf_src.rglob("*.py"):
+        raw_lf = py_file.read_bytes().replace(b"\r\n", b"\n")
+        py_file.write_bytes(raw_lf.replace(b"\n", b"\r\n"))
+
+    lf_out = tmp_path / "lf_bundle.py"
+    crlf_out = tmp_path / "crlf_bundle.py"
+
+    monkeypatch.setattr(hub_build, "SRC_DIR", lf_src)
+    hub_build.build(lf_out)
+    monkeypatch.setattr(hub_build, "SRC_DIR", crlf_src)
+    hub_build.build(crlf_out)
+
+    assert crlf_out.read_bytes() == lf_out.read_bytes()
+    assert b"\\r\\n" not in crlf_out.read_bytes()
+    assert "\\r" not in hub_build._format_source_literal("a = 1\r\nb = 2\r\n")
 
 
 def test_free_plugin_hides_trial_and_installs_without_license_key(
