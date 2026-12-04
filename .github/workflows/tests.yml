@@ -36,9 +36,68 @@ jobs:
       - name: Run AutoSMM tests
         working-directory: plugins/autosmm
         run: |
-          python -m pytest -q
+          python -m pytest -q --junitxml=junit.xml
 
       - name: Run W1bbex Hub tests
         working-directory: plugins/w1bbex-hub
         run: |
-          python -m pytest -q
+          python -m pytest -q --junitxml=junit.xml
+
+      - name: Update test badges in Gist
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        env:
+          GIST_SECRET: ${{ secrets.GIST_SECRET }}
+        shell: python
+        run: |
+          import json
+          import os
+          import sys
+          import urllib.request
+          import xml.etree.ElementTree as ET
+
+          token = os.environ.get("GIST_SECRET", "").strip()
+          if not token:
+              print("GIST_SECRET is not set; skipping badge update")
+              sys.exit(0)
+
+          targets = [
+              ("plugins/autosmm/junit.xml", "fpc-plugins-autosmm.json"),
+              ("plugins/w1bbex-hub/junit.xml", "fpc-plugins-w1bbex-hub.json"),
+          ]
+          files = {}
+          for junit_path, gist_file in targets:
+              if not os.path.exists(junit_path):
+                  print(f"{junit_path} not found; skipping")
+                  continue
+              root = ET.parse(junit_path).getroot()
+              suites = root.findall("testsuite") if root.tag == "testsuites" else [root]
+              total = sum(int(s.attrib.get("tests", 0)) for s in suites)
+              failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+              errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+              skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+              failed = failures + errors
+              passed = max(0, total - failed - skipped)
+              payload = {
+                  "schemaVersion": 1,
+                  "label": "tests",
+                  "message": f"{passed} passed" if failed == 0 else f"{passed} passed, {failed} failed",
+                  "color": "22C55E" if failed == 0 else "EF4444",
+              }
+              files[gist_file] = {"content": json.dumps(payload)}
+
+          if not files:
+              sys.exit(0)
+
+          req = urllib.request.Request(
+              "https://api.github.com/gists/459f378489d53b17ac5961f94e7a5184",
+              data=json.dumps({"files": files}).encode("utf-8"),
+              method="PATCH",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "ci-badge-updater",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print(f"Updated {list(files)} (HTTP {resp.status})")
