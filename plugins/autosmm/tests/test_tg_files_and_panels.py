@@ -935,18 +935,22 @@ class TgUiHardeningTests(unittest.TestCase):
         )
 
         def _is_lock_free(lock_obj) -> bool:
-            res = []
+            probed = threading.Event()
+            acquired = False
 
-            def _probe():
-                acq = lock_obj.acquire(blocking=False)
-                if acq:
-                    lock_obj.release()
-                res.append(acq)
+            def _probe() -> None:
+                nonlocal acquired
+                try:
+                    acquired = lock_obj.acquire(blocking=False)
+                    if acquired:
+                        lock_obj.release()
+                finally:
+                    probed.set()
 
-            t = threading.Thread(target=_probe)
-            t.start()
-            t.join(timeout=1.0)
-            return bool(res and res[0])
+            threading.Thread(target=_probe, daemon=True).start()
+            if not probed.wait(timeout=5.0):
+                raise AssertionError("Timed out waiting for cross-thread lock probe")
+            return acquired
 
         orig_bot = rt.bot
         orig_cardinal = rt.cardinal_instance
