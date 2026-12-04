@@ -214,9 +214,17 @@ def save_orders_data(orders_list: List[Dict[str, Any]]) -> bool:
     return db_orders.replace_all_orders(orders_list)
 
 
-def get_order_data(order_id_funpay: str) -> Optional[Dict[str, Any]]:
+def order_transaction(db_path: Optional[str] = None):
+    """Open a serialized SQLite transaction context for multi-step order writes."""
+    return db.order_transaction(db_path=db_path)
+
+
+def get_order_data(
+    order_id_funpay: str,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[Dict[str, Any]]:
     """Return a single order dictionary by FunPay order ID, or None."""
-    return db_orders.get_order(order_id_funpay)
+    return db_orders.get_order(order_id_funpay, conn=conn)
 
 
 def get_order_record(order_id_funpay: str) -> Optional[OrderRecord]:
@@ -242,6 +250,7 @@ def upsert_order_data(
     fallback_used: Optional[bool] = False,
     fallback_reason: Optional[str] = None,
     funpay_status: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
     **extra_fields: Any,
 ) -> None:
     """Insert or update an order record in SQLite."""
@@ -258,6 +267,7 @@ def upsert_order_data(
         fallback_used=fallback_used,
         fallback_reason=fallback_reason,
         funpay_status=funpay_status,
+        conn=conn,
         **extra_fields,
     )
 
@@ -265,6 +275,15 @@ def upsert_order_data(
 def update_order_fields(order_id_funpay: str, **fields: Any) -> bool:
     """Update specific fields on an existing order in SQLite."""
     return db_orders.update_order_fields(order_id_funpay, **fields)
+
+
+def update_order_fields_on_conn(
+    conn: sqlite3.Connection,
+    order_id_funpay: str,
+    **fields: Any,
+) -> bool:
+    """Update specific fields on an existing order using an active SQLite transaction connection."""
+    return db_orders.update_order_fields(order_id_funpay, conn=conn, **fields)
 
 
 def get_max_status_applied_seq() -> int:

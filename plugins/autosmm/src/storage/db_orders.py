@@ -287,13 +287,21 @@ def _prepare_order_params(raw: Mapping[str, Any]) -> Optional[Tuple[Any, ...]]:
     )
 
 
-def get_order(order_id: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def get_order(
+    order_id: str,
+    db_path: Optional[str] = None,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Optional[Dict[str, Any]]:
     """Fetch a single order by FunPay order ID."""
     target_id = str(order_id or "").strip()
     if not target_id:
         return None
-    with _connect(db_path, read_only=True) as conn:
+    if conn is not None:
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
+        return _row_to_order_dict(row) if row is not None else None
+    with _connect(db_path, read_only=True) as owned_conn:
+        row = owned_conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         return _row_to_order_dict(row) if row is not None else None
 
 
@@ -381,6 +389,77 @@ def _apply_fallback_fields(target: Dict[str, Any], fallback_used: Any, fallback_
         target.pop("fallback_reason", None)
 
 
+def _upsert_order_on_conn(
+    conn: sqlite3.Connection,
+    chat_id: int,
+    order_id: str,
+    panel_order_id: Optional[int],
+    status: str,
+    chistota: float,
+    customer_url: str,
+    quantity: int,
+    service_number: int,
+    is_refunded: bool = False,
+    fallback_used: Optional[bool] = False,
+    fallback_reason: Optional[str] = None,
+    funpay_status: Optional[str] = None,
+    **extra_fields: Any,
+) -> Dict[str, Any]:
+    target_id = str(order_id or "").strip()
+    now_ts = int(time.time())
+    existing_row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
+    existing = _row_to_order_dict(existing_row) if existing_row is not None else {}
+
+    existing_fp = normalize_funpay_status(existing.get("funpay_status"))
+    if is_refunded_funpay_status(existing_fp) or is_refunded:
+        normalized_funpay_status = "refunded"
+    else:
+        normalized_funpay_status = (
+            normalize_funpay_status(funpay_status)
+            or existing_fp
+            or "open"
+        )
+
+    existing_summa = safe_float(existing.get("summa"), 0.0)
+    existing_spent = safe_float(existing.get("spent"), 0.0)
+    existing_chistota = safe_float(existing.get("chistota"), 0.0)
+    incoming_chistota = safe_float(chistota, 0.0)
+
+    merged = dict(existing)
+    merged.update(
+        {
+            "order_id": target_id,
+            "chat_id": normalize_chat_id(chat_id),
+            "panel_order_id": panel_order_id,
+            "id_zakaz": panel_order_id,
+            "status": status,
+            "customer_url": customer_url,
+            "quantity": quantity,
+            "service_number": service_number,
+            "funpay_status": normalized_funpay_status,
+            "summa": existing_summa if existing_summa > 0.0 else incoming_chistota,
+            "spent": existing_spent,
+            "chistota": existing_chistota if (existing_chistota != 0.0 or existing_spent > 0.0) else incoming_chistota,
+            "currency": str(existing.get("currency") or "RUB"),
+            "created_at": safe_int(existing.get("created_at")) or now_ts,
+            "completed_notification_sent": bool(existing.get("completed_notification_sent", False)),
+        }
+    )
+    merged.pop("is_refunded", None)
+    _apply_fallback_fields(merged, fallback_used, fallback_reason)
+
+    for key, value in extra_fields.items():
+        if value is not None:
+            merged[key] = value
+
+    prepared = _prepare_order_params(merged)
+    if prepared is None:
+        raise ValueError(f"Invalid order_id for upsert_order: {order_id!r}")
+    conn.execute(_UPSERT_ORDER_SQL, prepared)
+    row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
+    return _row_to_order_dict(row) if row is not None else merged
+
+
 def upsert_order(
     chat_id: int,
     order_id: str,
@@ -395,63 +474,46 @@ def upsert_order(
     fallback_reason: Optional[str] = None,
     funpay_status: Optional[str] = None,
     db_path: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
     **extra_fields: Any,
 ) -> Dict[str, Any]:
     """Create or update an order while preserving existing accounting/runtime attributes."""
     target_id = str(order_id or "").strip()
-    now_ts = int(time.time())
-    with _connect(db_path) as conn:
-        existing_row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
-        existing = _row_to_order_dict(existing_row) if existing_row is not None else {}
-
-        existing_fp = normalize_funpay_status(existing.get("funpay_status"))
-        if is_refunded_funpay_status(existing_fp) or is_refunded:
-            normalized_funpay_status = "refunded"
-        else:
-            normalized_funpay_status = (
-                normalize_funpay_status(funpay_status)
-                or existing_fp
-                or "open"
-            )
-
-        existing_summa = safe_float(existing.get("summa"), 0.0)
-        existing_spent = safe_float(existing.get("spent"), 0.0)
-        existing_chistota = safe_float(existing.get("chistota"), 0.0)
-        incoming_chistota = safe_float(chistota, 0.0)
-
-        merged = dict(existing)
-        merged.update(
-            {
-                "order_id": target_id,
-                "chat_id": normalize_chat_id(chat_id),
-                "panel_order_id": panel_order_id,
-                "id_zakaz": panel_order_id,
-                "status": status,
-                "customer_url": customer_url,
-                "quantity": quantity,
-                "service_number": service_number,
-                "funpay_status": normalized_funpay_status,
-                "summa": existing_summa if existing_summa > 0.0 else incoming_chistota,
-                "spent": existing_spent,
-                "chistota": existing_chistota if (existing_chistota != 0.0 or existing_spent > 0.0) else incoming_chistota,
-                "currency": str(existing.get("currency") or "RUB"),
-                "created_at": safe_int(existing.get("created_at")) or now_ts,
-                "completed_notification_sent": bool(existing.get("completed_notification_sent", False)),
-            }
+    if conn is not None:
+        result = _upsert_order_on_conn(
+            conn,
+            chat_id,
+            order_id,
+            panel_order_id,
+            status,
+            chistota,
+            customer_url,
+            quantity,
+            service_number,
+            is_refunded=is_refunded,
+            fallback_used=fallback_used,
+            fallback_reason=fallback_reason,
+            funpay_status=funpay_status,
+            **extra_fields,
         )
-        merged.pop("is_refunded", None)
-        _apply_fallback_fields(merged, fallback_used, fallback_reason)
-
-        for key, value in extra_fields.items():
-            if value is not None:
-                merged[key] = value
-
-        prepared = _prepare_order_params(merged)
-        if prepared is None:
-            raise ValueError(f"Invalid order_id for upsert_order: {order_id!r}")
-        conn.execute(_UPSERT_ORDER_SQL, prepared)
-        row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
-        result = _row_to_order_dict(row) if row is not None else merged
+    else:
+        with _connect(db_path) as owned_conn:
+            result = _upsert_order_on_conn(
+                owned_conn,
+                chat_id,
+                order_id,
+                panel_order_id,
+                status,
+                chistota,
+                customer_url,
+                quantity,
+                service_number,
+                is_refunded=is_refunded,
+                fallback_used=fallback_used,
+                fallback_reason=fallback_reason,
+                funpay_status=funpay_status,
+                **extra_fields,
+            )
     logger.info(
         f"Данные заказа #{target_id} (panel order ID: {panel_order_id}) сохранены/обновлены. "
         f"fallback_used={(bool(fallback_used) if fallback_used or fallback_reason not in (None, '') else 'not_set')}, "
@@ -491,30 +553,45 @@ def _apply_partial_order_field(order: Dict[str, Any], key: str, value: Any) -> N
         order[key] = value
 
 
-def update_order_fields(order_id: str, db_path: Optional[str] = None, **fields: Any) -> bool:
+def _update_order_fields_on_conn(
+    conn: sqlite3.Connection,
+    target_id: str,
+    fields: Mapping[str, Any],
+) -> bool:
+    row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
+    if row is None:
+        logger.warning(f"Заказ #{target_id} не найден в базе данных.")
+        return False
+
+    order = _row_to_order_dict(row)
+    for key, value in fields.items():
+        if key not in ("fallback_used", "fallback_reason", "is_refunded"):
+            _apply_partial_order_field(order, key, value)
+
+    if "fallback_used" in fields or "fallback_reason" in fields:
+        _apply_fallback_fields(order, fields.get("fallback_used"), fields.get("fallback_reason"))
+
+    prepared = _prepare_order_params(order)
+    if prepared is None:
+        return False
+    conn.execute(_UPSERT_ORDER_SQL, prepared)
+    return True
+
+
+def update_order_fields(
+    order_id: str,
+    db_path: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+    **fields: Any,
+) -> bool:
     """Partially update selected fields on an existing order row."""
     target_id = str(order_id or "").strip()
     if not target_id:
         return False
-    with _connect(db_path) as conn:
-        row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
-        if row is None:
-            logger.warning(f"Заказ #{target_id} не найден в базе данных.")
-            return False
-
-        order = _row_to_order_dict(row)
-        for key, value in fields.items():
-            if key not in ("fallback_used", "fallback_reason", "is_refunded"):
-                _apply_partial_order_field(order, key, value)
-
-        if "fallback_used" in fields or "fallback_reason" in fields:
-            _apply_fallback_fields(order, fields.get("fallback_used"), fields.get("fallback_reason"))
-
-        prepared = _prepare_order_params(order)
-        if prepared is None:
-            return False
-        conn.execute(_UPSERT_ORDER_SQL, prepared)
-    return True
+    if conn is not None:
+        return _update_order_fields_on_conn(conn, target_id, fields)
+    with _connect(db_path) as owned_conn:
+        return _update_order_fields_on_conn(owned_conn, target_id, fields)
 
 
 def get_max_status_applied_seq(db_path: Optional[str] = None) -> int:

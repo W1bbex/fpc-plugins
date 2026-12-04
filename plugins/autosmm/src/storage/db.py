@@ -254,6 +254,15 @@ def init_db(db_path: Optional[str] = None) -> None:
         pass
 
 
+@contextmanager
+def order_transaction(db_path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    """Open a single serialized write transaction for multi-step order persistence."""
+    with _connect(db_path, read_only=False) as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        yield conn
+
+
 def _json_dumps_optional(value: Any) -> Optional[str]:
     return None if value is None else json.dumps(value, ensure_ascii=False)
 

@@ -11,7 +11,9 @@ from ..storage.storage import (
     ORDERS_LOCK,
     claim_order_for_panel_submission,
     get_order_data,
+    order_transaction,
     update_order_fields,
+    update_order_fields_on_conn,
     upsert_order_data,
 )
 from .engine import BUYER_STATE_FAILED, BUYER_STATE_PANEL_CREATED, BUYER_STATE_REFUNDED
@@ -87,11 +89,19 @@ def persist_created_order_records(
     fallback_reason: Optional[str],
 ) -> None:
     """Atomically store a newly created panel order while preserving existing refund status."""
-    with ORDERS_LOCK:
-        existing = get_order_data(order_id_funpay)
+    with ORDERS_LOCK, order_transaction() as conn:
+        existing = get_order_data(order_id_funpay, conn=conn)
         already_refunded = bool(existing and _is_order_refundedish(existing))
-        resolved_status = (existing.get("status") or "canceled") if already_refunded else "pending"
-        resolved_panel_status = (existing.get("panel_status") or "canceled") if already_refunded else "pending"
+        resolved_status = (
+            (existing.get("status") or "canceled")
+            if (existing is not None and already_refunded)
+            else "pending"
+        )
+        resolved_panel_status = (
+            (existing.get("panel_status") or "canceled")
+            if (existing is not None and already_refunded)
+            else "pending"
+        )
         upsert_order_data(
             buyer_chat_id,
             order_id_funpay,
@@ -104,8 +114,10 @@ def persist_created_order_records(
             fallback_used=fallback_used,
             fallback_reason=fallback_reason,
             funpay_status=None,
+            conn=conn,
         )
-        updated = update_order_fields(
+        updated = update_order_fields_on_conn(
+            conn,
             order_id_funpay,
             buyer_flow_state=BUYER_STATE_REFUNDED if already_refunded else BUYER_STATE_PANEL_CREATED,
             panel_order_id=panel_order_id,

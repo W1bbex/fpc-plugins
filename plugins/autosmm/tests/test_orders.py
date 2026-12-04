@@ -702,3 +702,51 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         finally:
             rt.DB_PATH = orig_db
 
+    def test_persist_created_order_records_rolls_back_atomically_on_second_step_failure(self):
+        from src.core import engine, panel_submission_store
+        from src.storage import db, db_orders
+
+        orig_db = rt.DB_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.DB_PATH)
+                claimed, reason, _ = db_orders.claim_order_for_panel_submission(
+                    "FP-ROLLBACK-1",
+                    saved_link="https://t.me/rollback",
+                    service_number=1,
+                    seed_fields={"chat_id": 77, "quantity": 100, "summa": 50.0},
+                )
+                self.assertTrue(claimed)
+                self.assertEqual(reason, "claimed")
+
+                with (
+                    mock.patch.object(
+                        db_orders,
+                        "_update_order_fields_on_conn",
+                        side_effect=RuntimeError("simulated second step failure"),
+                    ),
+                    self.assertRaises(RuntimeError),
+                ):
+                    panel_submission_store.persist_created_order_records(
+                        77,
+                        "FP-ROLLBACK-1",
+                        9901,
+                        "https://t.me/rollback",
+                        100,
+                        1,
+                        50.0,
+                        False,
+                        None,
+                    )
+
+                row = db_orders.get_order("FP-ROLLBACK-1")
+                self.assertIsNotNone(row)
+                self.assertIsNone(row.get("panel_order_id"))
+                self.assertIsNone(row.get("id_zakaz"))
+                self.assertEqual(row["status_stop_reason"], "panel_add_in_flight")
+                self.assertEqual(row["panel_status"], "manual_check")
+                self.assertEqual(row["buyer_flow_state"], engine.BUYER_STATE_FAILED)
+        finally:
+            rt.DB_PATH = orig_db
+
