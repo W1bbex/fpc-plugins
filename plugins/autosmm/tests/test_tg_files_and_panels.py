@@ -1047,19 +1047,20 @@ class TgUiHardeningTests(unittest.TestCase):
                         tg_panels.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="99"))
                     self.assertEqual(dup_lock_free, [True, True])
 
-                    tg_panels.process_add_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
-                    self.assertIn("2", storage.load_config()["services"])
-                    tg_panels.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
-                    self.assertIn("2", storage.load_config()["services"])
-                    tg_panels.confirm_delete_service_callback(
-                        SimpleNamespace(
-                            id="cbdel2",
-                            data="asmm:confirm_delete_service_2",
-                            message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50),
-                            from_user=SimpleNamespace(id=42),
+                    with mock.patch.object(tg_panels.core_panel_balances, "schedule_panel_balances_refresh"):
+                        tg_panels.process_add_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
+                        self.assertIn("2", storage.load_config()["services"])
+                        tg_panels.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
+                        self.assertIn("2", storage.load_config()["services"])
+                        tg_panels.confirm_delete_service_callback(
+                            SimpleNamespace(
+                                id="cbdel2",
+                                data="asmm:confirm_delete_service_2",
+                                message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50),
+                                from_user=SimpleNamespace(id=42),
+                            )
                         )
-                    )
-                    self.assertNotIn("2", storage.load_config()["services"])
+                        self.assertNotIn("2", storage.load_config()["services"])
 
                     # 5. add_website & _delete_allowed_website_and_refresh serialize config write under lock and do TG I/O outside lock.
                     site_io_lock_free = []
