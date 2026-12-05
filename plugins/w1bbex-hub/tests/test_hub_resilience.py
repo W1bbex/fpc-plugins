@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 import sys
 import threading
@@ -183,10 +184,11 @@ def test_download_plugin_rolls_back_written_files_on_failure(
             "latest_version": "1.0.0",
         }
     ]
+    content = b"NAME = 'Demo'\nVERSION = '1.0.0'\nUUID = '11111111-1111-1111-1111-111111111111'\nBIND_TO_PRE_INIT = []\n"
     fake_resp = SimpleNamespace(
         status_code=200,
-        headers={"Content-Type": "text/plain"},
-        content=b"NAME = 'Demo'\nVERSION = '1.0.0'\nUUID = '11111111-1111-1111-1111-111111111111'\nBIND_TO_PRE_INIT = []\n",
+        headers={"Content-Type": "text/plain", "X-File-SHA256": hashlib.sha256(content).hexdigest()},
+        content=content,
     )
     monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
     monkeypatch.setattr(installer, "generate_loader", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
@@ -212,13 +214,15 @@ def test_download_plugin_does_not_swallow_os_remove_error(
         "get_plugins",
         lambda: [{"id": "demo", "name": "Demo", "filename": "DemoPlugin_new.pyd", "version": "1.0.0", "latest_version": "1.0.0"}],
     )
+    content = b"\x00binary-build"
     fake_resp = SimpleNamespace(
         status_code=200,
         headers={
             "Content-Type": "application/octet-stream",
             "X-Filename": "DemoPlugin_new.pyd",
+            "X-File-SHA256": hashlib.sha256(content).hexdigest(),
         },
-        content=b"\x00binary-build",
+        content=content,
     )
     monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
     monkeypatch.setattr(installer.os, "remove", lambda _p: (_ for _ in ()).throw(PermissionError("locked")))
@@ -370,10 +374,15 @@ def test_download_plugin_handles_uppercase_extension_case_insensitively(
         "get_plugins",
         lambda: [{"id": "upper", "name": "Upper", "filename": "Upper.PYD", "version": "1.0", "latest_version": "1.0"}],
     )
+    content = b"\x00upper-binary"
     fake_resp = SimpleNamespace(
         status_code=200,
-        headers={"Content-Type": "application/octet-stream", "X-Filename": "Upper_Build.PYD"},
-        content=b"\x00upper-binary",
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-Filename": "Upper_Build.PYD",
+            "X-File-SHA256": hashlib.sha256(content).hexdigest(),
+        },
+        content=content,
     )
     monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
 
@@ -399,10 +408,11 @@ def test_download_plugin_rolls_back_archived_legacy_files_on_failure(
         "get_plugins",
         lambda: [{"id": "legacy", "name": "Legacy", "uuid": "22222222-2222-2222-2222-222222222222", "credits": "@w1bbex", "version": "2.0"}],
     )
+    content = b"NAME = 'Legacy'\nVERSION = '2.0'\nUUID = '22222222-2222-2222-2222-222222222222'\nBIND_TO_PRE_INIT = []\n"
     fake_resp = SimpleNamespace(
         status_code=200,
-        headers={"Content-Type": "text/plain"},
-        content=b"NAME = 'Legacy'\nVERSION = '2.0'\nUUID = '22222222-2222-2222-2222-222222222222'\nBIND_TO_PRE_INIT = []\n",
+        headers={"Content-Type": "text/plain", "X-File-SHA256": hashlib.sha256(content).hexdigest()},
+        content=content,
     )
     monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
     monkeypatch.setattr(installer, "generate_loader", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
@@ -427,10 +437,11 @@ def test_download_plugin_preserves_catalog_uuid_when_offline(
         "keys": {},
     })
     monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    content = b"NAME = 'OfflineMod'\nVERSION = '1.1'\nUUID = 'persistent-uuid-42'\nBIND_TO_PRE_INIT = []\n"
     fake_resp = SimpleNamespace(
         status_code=200,
-        headers={"Content-Type": "text/plain"},
-        content=b"NAME = 'OfflineMod'\nVERSION = '1.1'\nUUID = 'persistent-uuid-42'\nBIND_TO_PRE_INIT = []\n",
+        headers={"Content-Type": "text/plain", "X-File-SHA256": hashlib.sha256(content).hexdigest()},
+        content=content,
     )
     monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
 
@@ -451,7 +462,10 @@ def test_download_and_update_hub_rejects_older_version_downgrade(
     fake_resp = SimpleNamespace(
         status_code=200,
         content=old_version_src,
-        headers={"Content-Type": "text/plain"},
+        headers={
+            "Content-Type": "text/plain",
+            "X-File-SHA256": hashlib.sha256(old_version_src).hexdigest(),
+        },
     )
     monkeypatch.setattr(installer.requests, "get", lambda *a, **kw: fake_resp)
 
@@ -556,10 +570,15 @@ def test_download_plugin_preserves_old_artifacts_when_config_update_fails(
         "get_plugins",
         lambda: [{"id": "demo", "name": "Demo", "filename": "DemoPlugin.pyd", "latest_version": "2.0"}],
     )
+    content = b"\x00new-binary-content"
     fake_resp = SimpleNamespace(
         status_code=200,
-        headers={"Content-Type": "application/octet-stream", "X-Filename": "DemoPlugin.pyd"},
-        content=b"\x00new-binary-content",
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-Filename": "DemoPlugin.pyd",
+            "X-File-SHA256": hashlib.sha256(content).hexdigest(),
+        },
+        content=content,
     )
     monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
 

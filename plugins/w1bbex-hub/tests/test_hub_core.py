@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,13 +83,15 @@ def test_download_plugin_preserves_so_extension_and_generates_working_loader(
     runtime.PLUGINS_CACHE["fetched_at"] = 9e12
 
     def fake_post(url: str, json: dict, timeout: int, proxies: dict):
+        content = b"\x7fELF_FAKE_SO_BINARY"
         resp = MagicMock()
         resp.status_code = 200
         resp.headers = {
             "Content-Type": "application/octet-stream",
             "X-Filename": "../../../../autooffline.cpython-312-x86_64-linux-gnu.so",
+            "X-File-SHA256": hashlib.sha256(content).hexdigest(),
         }
-        resp.content = b"\x7fELF_FAKE_SO_BINARY"
+        resp.content = content
         return resp
 
     monkeypatch.setattr(installer.requests, "post", fake_post)
@@ -143,10 +146,15 @@ def test_download_plugin_handles_locked_binary_reinstall_cleanly(
     isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fake_post(url: str, json: dict, timeout: int, proxies: dict):
+        content = b"MZ"
         resp = MagicMock()
         resp.status_code = 200
-        resp.headers = {"Content-Type": "application/octet-stream", "X-Filename": "mod.pyd"}
-        resp.content = b"MZ"
+        resp.headers = {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": "mod.pyd",
+            "X-File-SHA256": hashlib.sha256(content).hexdigest(),
+        }
+        resp.content = content
         return resp
 
     monkeypatch.setattr(installer.requests, "post", fake_post)
@@ -170,7 +178,10 @@ def test_validate_hub_source_accepts_built_bundle_containing_word_success(
     def fake_get(url: str, timeout: int, proxies: dict):
         resp = MagicMock()
         resp.status_code = 200
-        resp.headers = {"Content-Type": "text/plain; charset=utf-8"}
+        resp.headers = {
+            "Content-Type": "text/plain; charset=utf-8",
+            "X-File-SHA256": hashlib.sha256(real_bundle_bytes).hexdigest(),
+        }
         resp.content = real_bundle_bytes
         return resp
 
@@ -265,7 +276,11 @@ def test_download_free_py_plugin_archives_legacy_w1bbex_duplicates_only(
         assert json["license_key"] == ""
         resp = MagicMock()
         resp.status_code = 200
-        resp.headers = {"Content-Type": "application/octet-stream", "X-Filename": "AutoSMM_1.0.py"}
+        resp.headers = {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": "AutoSMM_1.0.py",
+            "X-File-SHA256": hashlib.sha256(new_source).hexdigest(),
+        }
         resp.content = new_source
         return resp
 
@@ -311,7 +326,11 @@ def test_download_free_py_plugin_archives_legacy_w1bbex_duplicates_only(
     def fake_post_v2(url: str, json: dict, timeout: int, proxies: dict):
         resp = MagicMock()
         resp.status_code = 200
-        resp.headers = {"Content-Type": "application/octet-stream", "X-Filename": "AutoSMM_1.1.py"}
+        resp.headers = {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": "AutoSMM_1.1.py",
+            "X-File-SHA256": hashlib.sha256(newer_source).hexdigest(),
+        }
         resp.content = newer_source
         return resp
 
@@ -451,14 +470,21 @@ def test_generated_loader_supports_future_annotations_dataclass_and_defaults(iso
 def test_download_plugin_rejects_broken_py_and_sha256_mismatch(
     isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import hashlib
-
     runtime.PLUGINS_CACHE["items"] = [
         {"id": "demo", "name": "Demo", "latest_version": "1.0", "is_free": True, "sha256": hashlib.sha256(b"NAME = 'Demo'\n").hexdigest()}
     ]
     runtime.PLUGINS_CACHE["fetched_at"] = 9e12
 
-    bad_html = MagicMock(status_code=200, headers={"Content-Type": "text/plain", "X-Filename": "demo.py"}, content=b"<html>bad</html>")
+    bad_html_content = b"<html>bad</html>"
+    bad_html = MagicMock(
+        status_code=200,
+        headers={
+            "Content-Type": "text/plain",
+            "X-Filename": "demo.py",
+            "X-File-SHA256": hashlib.sha256(bad_html_content).hexdigest(),
+        },
+        content=bad_html_content,
+    )
     bad_sha_resp = MagicMock(
         status_code=200,
         headers={"Content-Type": "text/plain", "X-Filename": "demo.py"},
@@ -474,6 +500,44 @@ def test_download_plugin_rejects_broken_py_and_sha256_mismatch(
     ok_py, _ = installer.download_plugin(make_fake_cardinal(), "demo", None, SimpleNamespace(id=1, username="u"))
     assert ok_py is False
     assert not (isolated_hub / "plugins" / "Demo.py").exists()
+
+
+def test_download_plugin_and_hub_update_fail_closed_when_sha256_missing_or_invalid(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime.PLUGINS_CACHE["items"] = [
+        {"id": "binmod", "name": "BinMod", "latest_version": "1.0", "is_free": False}
+    ]
+    runtime.PLUGINS_CACHE["fetched_at"] = 9e12
+
+    for bad_header in (None, "", "not-a-hex-digest", "ab" * 16):
+        headers = {"Content-Type": "application/octet-stream", "X-Filename": "binmod.pyd"}
+        if bad_header is not None:
+            headers["X-File-SHA256"] = bad_header
+        resp = MagicMock(status_code=200, headers=headers, content=b"MZ\x90\x00")
+        monkeypatch.setattr(installer.requests, "post", lambda *a, r=resp, **kw: r)
+        ok, msg = installer.download_plugin(
+            make_fake_cardinal(), "binmod", "KEY-1", SimpleNamespace(id=1, username="u")
+        )
+        assert ok is False
+        assert "SHA-256" in msg
+        assert not (isolated_hub / "plugins" / "w1bbex" / "binmod_1.0").exists()
+
+    target_hub = isolated_hub / "plugins" / "W1bbexHub.py"
+    target_hub.write_text("# intact hub", encoding="utf-8")
+    valid_src = (
+        f"VERSION = '9.9.9'\nUUID = {installer.HUB_UUID!r}\nBIND_TO_PRE_INIT = []\n"
+    ).encode("utf-8")
+    for bad_header in (None, "", "xyz" * 21 + "x"):
+        headers = {"Content-Type": "text/plain"}
+        if bad_header is not None:
+            headers["X-File-SHA256"] = bad_header
+        resp = MagicMock(status_code=200, headers=headers, content=valid_src)
+        monkeypatch.setattr(installer.requests, "get", lambda *a, r=resp, **kw: r)
+        ok_upd, msg_upd = installer.download_and_update_hub(str(target_hub))
+        assert ok_upd is False
+        assert "SHA-256" in msg_upd
+        assert target_hub.read_text(encoding="utf-8") == "# intact hub"
 
 
 def test_is_newer_version_prerelease_fallback_without_packaging(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,7 +558,6 @@ def test_is_newer_version_prerelease_fallback_without_packaging(monkeypatch: pyt
 
 
 def test_generated_loader_fallback_uuid_is_valid_rfc4122_v4(isolated_hub: Path) -> None:
-    import importlib.util
     import sys
     import uuid
 

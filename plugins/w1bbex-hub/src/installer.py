@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import re
 import shutil
 import sys
 import threading
@@ -327,6 +328,25 @@ def _resolve_download_filename(plugin_name: str, raw_filename: Optional[str]) ->
     return f"{sanitize_segment(base_filename[:-len(ext)], plugin_name)}{ext.lower()}"
 
 
+def _validate_sha256(
+    content: bytes,
+    expected_sha: Optional[str],
+    *,
+    missing_msg: str,
+    mismatch_msg: str,
+) -> Optional[str]:
+    """Require a valid 64-hex SHA-256 digest and fail closed on missing or mismatched values."""
+    if not isinstance(expected_sha, str):
+        return missing_msg
+    normalized = expected_sha.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", normalized):
+        return missing_msg
+    actual_sha = hashlib.sha256(content).hexdigest().lower()
+    if actual_sha != normalized:
+        return mismatch_msg
+    return None
+
+
 def _verify_downloaded_content(
     resp: requests.Response,
     filename: str,
@@ -338,10 +358,14 @@ def _verify_downloaded_content(
         or resp.headers.get("X-SHA256")
         or (plugin_info.get("sha256") if isinstance(plugin_info, dict) else None)
     )
-    if expected_sha:
-        actual_sha = hashlib.sha256(resp.content).hexdigest().lower()
-        if actual_sha != str(expected_sha).strip().lower():
-            return "Контрольная сумма (SHA-256) загруженного файла не совпадает."
+    sha_error = _validate_sha256(
+        resp.content,
+        expected_sha,
+        missing_msg="Сервер не передал корректную контрольную сумму (SHA-256) файла сборки.",
+        mismatch_msg="Контрольная сумма (SHA-256) загруженного файла не совпадает.",
+    )
+    if sha_error:
+        return sha_error
 
     if filename.lower().endswith(".py"):
         try:
@@ -661,10 +685,14 @@ def download_and_update_hub(target_path: Optional[str] = None, *, force: bool = 
         return False, f"Ошибка скачивания: {err_msg}"
 
     expected_sha = resp.headers.get("X-File-SHA256") or resp.headers.get("X-SHA256")
-    if expected_sha:
-        actual_sha = hashlib.sha256(resp.content).hexdigest().lower()
-        if actual_sha != str(expected_sha).strip().lower():
-            return False, "Контрольная сумма (SHA-256) файла обновления Hub не совпадает."
+    sha_error = _validate_sha256(
+        resp.content,
+        expected_sha,
+        missing_msg="Сервер не передал корректную контрольную сумму (SHA-256) файла обновления Hub.",
+        mismatch_msg="Контрольная сумма (SHA-256) файла обновления Hub не совпадает.",
+    )
+    if sha_error:
+        return False, sha_error
 
     ok, reason = validate_hub_source(resp.content, resp.headers.get("Content-Type", ""))
     if not ok:
