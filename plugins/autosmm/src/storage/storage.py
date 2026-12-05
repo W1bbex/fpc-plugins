@@ -89,9 +89,9 @@ class _DynamicDbLock:
 
     def _is_owned(self) -> bool:
         stack = getattr(self._local, "stack", None)
-        if stack:
-            return stack[-1]._is_owned()
-        return db.get_db_lock()._is_owned()
+        target = stack[-1] if stack else db.get_db_lock()
+        is_owned_fn = getattr(target, "_is_owned", None)
+        return bool(is_owned_fn()) if callable(is_owned_fn) else False
 
 
 ORDERS_LOCK = _DynamicDbLock()
@@ -142,7 +142,7 @@ def _valid_links_defaults_migrated() -> bool:
 def _set_valid_links_defaults_migrated() -> None:
     if _valid_links_defaults_migrated():
         return
-    db_state.update_state_fields(**{VALID_LINKS_MIGRATION_STATE_KEY: True})
+    db_state.update_state_fields(None, **{VALID_LINKS_MIGRATION_STATE_KEY: True})
 
 
 def _looks_like_legacy_default_whitelist(links: List[str]) -> bool:

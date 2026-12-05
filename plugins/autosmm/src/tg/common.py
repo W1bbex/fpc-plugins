@@ -73,11 +73,18 @@ def send_tg_notification(
         return False
 
 
-def _safe_answer_callback(call: types.CallbackQuery, text: Optional[str] = None) -> None:
+def _safe_answer_callback(
+    call: types.CallbackQuery,
+    text: Optional[str] = None,
+    *,
+    show_alert: bool = False,
+) -> None:
     if not rt.bot:
         return
     try:
-        if text is None:
+        if show_alert:
+            rt.bot.answer_callback_query(call.id, text, show_alert=True)
+        elif text is None:
             rt.bot.answer_callback_query(call.id)
         else:
             rt.bot.answer_callback_query(call.id, text)
@@ -332,7 +339,8 @@ def ui_input_back_callback(call: types.CallbackQuery) -> None:
     state = _get_ui_input_state(chat_id)
     _clear_step_handler(chat_id)
     _clear_ui_input_state(chat_id)
-    _dispatch_navigation_callback(call, state.get("back_target") if state else "asmm:return_to_settings")
+    target = str((state.get("back_target") if state else None) or "asmm:return_to_settings")
+    _dispatch_navigation_callback(call, target)
 
 
 def ui_input_cancel_callback(call: types.CallbackQuery) -> None:
@@ -343,8 +351,9 @@ def ui_input_cancel_callback(call: types.CallbackQuery) -> None:
     state = _get_ui_input_state(chat_id)
     _clear_step_handler(chat_id)
     _clear_ui_input_state(chat_id)
-    fallback_target = state.get("back_target") if state else "asmm:return_to_settings"
-    target = state.get("cancel_target") if state and state.get("cancel_target") else fallback_target
+    fallback_target = str((state.get("back_target") if state else None) or "asmm:return_to_settings")
+    raw_cancel = state.get("cancel_target") if state else None
+    target = str(raw_cancel) if raw_cancel else fallback_target
     _dispatch_navigation_callback(call, target)
 
 

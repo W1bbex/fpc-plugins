@@ -277,6 +277,22 @@ _TELEMETRY_ALLOWED_CALLBACKS = {
 }
 
 
+def _make_exact_cb_filter(target: str) -> Callable[[types.CallbackQuery], bool]:
+    def _matches(call: types.CallbackQuery) -> bool:
+        data = getattr(call, "data", None)
+        return isinstance(data, str) and data == target
+
+    return _matches
+
+
+def _make_prefix_cb_filter(prefix: str) -> Callable[[types.CallbackQuery], bool]:
+    def _matches(call: types.CallbackQuery) -> bool:
+        data = getattr(call, "data", None)
+        return isinstance(data, str) and data.startswith(prefix)
+
+    return _matches
+
+
 def _register_telegram_callbacks(c_: Cardinal) -> None:
     def _add_cb(_fn: Callable[..., Any], *, func: Callable[[types.CallbackQuery], bool], **kwargs: Any) -> None:
         def _guarded_callback(call: types.CallbackQuery) -> Any:
@@ -316,16 +332,10 @@ def _register_telegram_callbacks(c_: Cardinal) -> None:
     c_.telegram.file_handler(STATE_RESTORE_BACKUP, handle_backup_restore_upload)
 
     for route_name, handler in _EXACT_CALLBACK_ROUTES:
-        _add_cb(
-            handler,
-            func=lambda call, target=route_name: isinstance(getattr(call, "data", None), str) and call.data == target,
-        )
+        _add_cb(handler, func=_make_exact_cb_filter(route_name))
 
     for prefix, handler in _PREFIX_CALLBACK_ROUTES:
-        _add_cb(
-            handler,
-            func=lambda call, p=prefix: isinstance(getattr(call, "data", None), str) and call.data.startswith(p),
-        )
+        _add_cb(handler, func=_make_prefix_cb_filter(prefix))
 
     _add_cb(
         edit_lot_callback,

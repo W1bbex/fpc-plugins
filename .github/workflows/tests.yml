@@ -33,6 +33,11 @@ jobs:
         run: |
           ruff check plugins/autosmm/src plugins/w1bbex-hub/src
 
+      - name: Type-check with mypy
+        run: |
+          mypy --config-file pyproject.toml plugins/autosmm/src
+          mypy --config-file pyproject.toml plugins/w1bbex-hub/src
+
       - name: Run AutoSMM tests
         working-directory: plugins/autosmm
         run: |

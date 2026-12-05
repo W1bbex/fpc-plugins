@@ -653,7 +653,7 @@ def process_notification_chat_id(message: types.Message) -> None:
         _repeat_ui_input_flow(message.chat.id, "❌ Ошибка: отправьте корректный ID чата числом (не 0).")
 
 
-process_notification_chat_id.allowed_step_commands = ("/chatid",)
+setattr(process_notification_chat_id, "allowed_step_commands", ("/chatid",))
 
 
 def misc_settings_callback(call: types.CallbackQuery) -> None:

@@ -329,9 +329,12 @@ def _persist_and_notify_matched_order(
     order_desc = order_.description
     order_amount = order_.amount
     order_price = order_.price
-    service_id = lot_result.get("service_id")
-    real_amount = lot_result.get("real_amount")
-    srv_number = lot_result.get("service_number", 1)
+    parsed_sid = _safe_int(lot_result.get("service_id"))
+    parsed_amt = _safe_int(lot_result.get("real_amount"))
+    parsed_srv = _safe_int(lot_result.get("service_number"))
+    service_id = parsed_sid if parsed_sid is not None else 0
+    real_amount = parsed_amt if parsed_amt is not None else 0
+    srv_number = parsed_srv if parsed_srv is not None else 1
     matched_lot_key = lot_result.get("lot_key")
     matched_lot_title = lot_result.get("lot_title") or order_desc
 

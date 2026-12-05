@@ -19,9 +19,11 @@ def notification_chat(cardinal: Any, data: dict[str, Any]) -> Any:
 
 def include_manual_installs(cardinal: Any, plugins: list[dict[str, Any]], data: dict[str, Any]) -> dict[str, Any]:
     """Build a temporary notification snapshot without changing install ownership."""
-    installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
+    raw_installed = data.get("installed")
+    installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
     combined = dict(installed)
-    keys = data.get("keys") if isinstance(data.get("keys"), dict) else {}
+    raw_keys = data.get("keys")
+    keys: dict[str, Any] = raw_keys if isinstance(raw_keys, dict) else {}
     legacy_entries = scan_legacy_plugin_files()
     for plugin in plugins:
         pid = plugin.get("id")

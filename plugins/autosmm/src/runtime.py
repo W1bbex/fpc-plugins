@@ -54,7 +54,7 @@ LEGACY_LOG_PATH = str(LEGACY_LOGS_DIR / "auto_smm.log")
 
 RUNNING = False
 STOP_EVENT = threading.Event()
-ORDER_CHECK_THREAD = None
+ORDER_CHECK_THREAD: Optional[threading.Thread] = None
 _BACKGROUND_THREADS_LOCK = threading.Lock()
 _BACKGROUND_THREADS: List[threading.Thread] = []
 _ORDER_LOCKS_GUARD = threading.Lock()
@@ -277,13 +277,14 @@ def prune_stale_contexts(now_ts: Optional[float] = None, max_ui_age_seconds: int
     removed = 0
 
     with CONTEXT_LOCK:
-        for mapping in (
+        mappings: Tuple[Dict[Any, Any], ...] = (
             LOT_INPUT_STATES,
             UI_INPUT_STATES,
             LOT_CARD_CONTEXT,
             SEARCH_RESULT_CONTEXT,
             ANALYTICS_VIEW_MODES,
-        ):
+        )
+        for mapping in mappings:
             for key in list(mapping.keys()):
                 ctx = mapping.get(key)
                 if not isinstance(ctx, dict):

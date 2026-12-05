@@ -282,7 +282,7 @@ def _fetch_download_response(
     tg_user: Any,
 ) -> tuple[Optional[requests.Response], Optional[str]]:
     """Execute network request for plugin download and validate HTTP status and JSON errors."""
-    payload = {
+    payload: dict[str, Any] = {
         "plugin_name": plugin_name,
         "license_key": (license_key or "").strip(),
         "system": get_sys_info(),
@@ -473,7 +473,8 @@ def _persist_installed_record(
     old_entry: dict[str, Any],
 ) -> None:
     """Write installed plugin metadata and catalog fields to storage."""
-    existing_catalog = old_entry.get("catalog") if isinstance(old_entry.get("catalog"), dict) else {}
+    raw_catalog = old_entry.get("catalog")
+    existing_catalog: dict[str, Any] = raw_catalog if isinstance(raw_catalog, dict) else {}
     catalog_meta = {}
     for k in ("description", "uuid", "credits", "is_free", "prefix"):
         val = (plugin_info or {}).get(k)
@@ -651,17 +652,16 @@ def validate_hub_source(raw_bytes: bytes, content_type: str = "") -> tuple[bool,
 
     assigned: dict[str, Optional[str]] = {}
     for node in tree.body:
-        val = (
-            node.value.value.strip()
-            if isinstance(getattr(node, "value", None), ast.Constant)
-            and isinstance(node.value.value, str)
-            else None
-        )
+        val: Optional[str] = None
         if isinstance(node, ast.Assign):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                val = node.value.value.strip()
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     assigned[target.id] = val
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                val = node.value.value.strip()
             assigned[node.target.id] = val
 
     if not {"VERSION", "UUID", "BIND_TO_PRE_INIT"}.issubset(assigned):
@@ -732,8 +732,10 @@ def delete_plugin_files(plugin_name: str) -> dict[str, Any]:
     """Remove Hub loader stub, delete or defer plugin binaries, and preserve license/user storage."""
     with PLUGIN_FS_LOCK:
         data = load_data()
-        installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
-        keys = data.get("keys") if isinstance(data.get("keys"), dict) else {}
+        raw_installed = data.get("installed")
+        installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
+        raw_keys = data.get("keys")
+        keys: dict[str, Any] = raw_keys if isinstance(raw_keys, dict) else {}
         info = installed.get(plugin_name)
         if not isinstance(info, dict):
             return {"ok": False, "error": "Плагин не установлен или уже удален."}
@@ -767,16 +769,22 @@ def trigger_cardinal_restart(
     restart_fn: Optional[Callable[[], Any]] = None,
 ) -> threading.Timer:
     """Schedule Cardinal process restart slightly after HTTP/Telegram acknowledgement completes."""
+    target_fn: Callable[[], Any]
     if restart_fn is None:
         try:
-            from Utils.cardinal_tools import restart_program as restart_fn  # type: ignore[import-not-found]
+            from Utils.cardinal_tools import restart_program  # type: ignore[import-not-found]
+            target_fn = restart_program
         except Exception:
-            def restart_fn() -> Any:
+            def _fallback_restart() -> Any:
                 return os.execl(sys.executable, sys.executable, *sys.argv)
+
+            target_fn = _fallback_restart
+    else:
+        target_fn = restart_fn
 
     def _run_restart() -> None:
         try:
-            restart_fn()
+            target_fn()
         except Exception:
             logger.exception("Failed restarting Cardinal")
 

@@ -423,7 +423,7 @@ def schedule_panel_balances_refresh(
     max_age_seconds: int = PANEL_BALANCE_CACHE_TTL_SECONDS,
     timeout: int = UI_BALANCE_TIMEOUT_SECONDS,
     service_number: Optional[int] = None,
-    on_complete: Optional[Callable[[bool, str], None]] = None,
+    on_complete: Optional[Callable[[bool, str], Any]] = None,
     api_json_fn: Optional[Callable[..., Any]] = None,
 ) -> bool:
     """Start a deduplicated background balance poll when stale/forced and invoke callbacks on completion."""
@@ -449,7 +449,7 @@ def schedule_panel_balances_refresh(
                 existing.setdefault("callbacks", []).append(on_complete)
             return False
 
-        callbacks: List[Callable[[bool, str], None]] = []
+        callbacks: List[Callable[[bool, str], Any]] = []
         if on_complete is not None:
             callbacks.append(on_complete)
         inflight_entry = {"started_at": time.time(), "callbacks": callbacks}

@@ -133,7 +133,10 @@ def run_update_check_cycle(cardinal: Any) -> int:
 
         update_key = update["update_key"]
         try:
-            update_data(lambda cur, k=update_key: cur.setdefault("notified_updates", {}).__setitem__(k, -1))
+            def _mark_notified(cur: dict[str, Any], key: str = update_key) -> None:
+                cur.setdefault("notified_updates", {})[key] = -1
+
+            update_data(_mark_notified)
             sent_count += 1
         except OSError:
             logger.exception("Failed recording notified update state for %s", update_key)
@@ -230,7 +233,8 @@ def process_post_restart_notice(cardinal: Any, retry_delay: float = 2.0) -> bool
                     else "<b>FunPay Cardinal перезапущен</b>"
                 )
                 plugin_states, cur_data = hub_api._build_plugin_states(cardinal)
-                cur_keys = cur_data.get("keys") if isinstance(cur_data.get("keys"), dict) else {}
+                raw_keys = cur_data.get("keys")
+                cur_keys: dict[str, Any] = raw_keys if isinstance(raw_keys, dict) else {}
                 text, kb = render_main_menu(
                     plugin_states=plugin_states,
                     sys_info=hub_api.get_sys_info(),

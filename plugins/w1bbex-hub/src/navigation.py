@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable
 
 from . import hub_api
 from .catalog import catalog_status
@@ -48,7 +48,8 @@ def get_main_menu_content(
         version if version is not None else hub_api.fetch_hub_latest_version(cardinal, tg_user)
     )
     states, data = hub_api._build_plugin_states(cardinal, cached_only=cached_only)
-    keys = data.get("keys") if isinstance(data.get("keys"), dict) else {}
+    raw_keys = data.get("keys")
+    keys: dict[str, Any] = raw_keys if isinstance(raw_keys, dict) else {}
     hub_pending_ver = get_disk_hub_pending_version()
     return render_main_menu(
         plugin_states=states,
@@ -197,12 +198,12 @@ class HubNavigation:
         minutes = _valid_interval(data)
         catalog_ok = {"fresh": True}
 
-        def refresh() -> Optional[tuple[str, bool]]:
+        def refresh() -> tuple[str, bool]:
             auto_check = bool(load_data().get("auto_check_updates", True))
-            version: Optional[tuple[str, bool]] = (
+            version: tuple[str, bool] = (
                 hub_api.fetch_hub_latest_version(self._hub.cardinal, user)
                 if auto_check
-                else self._hub._menu_background.version
+                else (self._hub._menu_background.version or (VERSION, False))
             )
             if auto_check or catalog_requested:
                 plugins = hub_api.get_plugins()

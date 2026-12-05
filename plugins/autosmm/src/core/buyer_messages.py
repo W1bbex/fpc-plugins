@@ -157,7 +157,7 @@ def _format_buyer_lot_title(order_record: Dict, max_len: int = 70) -> str:
     return result
 
 def _human_funpay_status(status_value: Any) -> str:
-    return {"open": "оплачен", "closed": "закрыт", "refunded": "возврат", "partially_refunded": "частичный возврат"}.get(_normalize_funpay_status(status_value), "неизвестно")
+    return {"open": "оплачен", "closed": "закрыт", "refunded": "возврат", "partially_refunded": "частичный возврат"}.get(_normalize_funpay_status(status_value) or "", "неизвестно")
 
 def _format_created_at(order_record: Dict) -> str:
     created_at = _safe_int(order_record.get("created_at"))

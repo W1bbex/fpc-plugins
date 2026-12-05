@@ -410,6 +410,9 @@ def process_link_without_confirmation(c: "Cardinal", data: Dict) -> None:
             )
             return
 
+        if fallback_service_id is None or fallback_service_number is None:
+            return
+
         _execute_fallback_order_submission(
             c=c,
             cfg=cfg,

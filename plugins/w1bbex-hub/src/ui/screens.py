@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import os
 import re
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from telebot.types import InlineKeyboardMarkup
 
@@ -120,11 +120,13 @@ def render_plugins_menu(
         card.paragraph(f"Плагинов: <b>{len(states)}</b> · выберите плагин")
         for state in visible:
             icon = "rocket" if str(state["id"]).lower() == "autosmm" else "plugin"
+            style: Optional[Literal["primary", "success", "danger"]]
             if view == "mine":
                 style = ("success" if state.get("loaded_enabled") else "danger") if state.get("loaded_uuid") else None
                 label = str(state["name"])
             else:
-                style, label = "primary", f"{state['name']} · {catalog_caption(state)}"
+                style = "primary"
+                label = f"{state['name']} · {catalog_caption(state)}"
             kb.row(Btn(label, f"hub:info:{state['id']}", style=style, icon=icon))
     if pages > 1:
         card.paragraph(f"Страница {page + 1} из {pages} · Всего {len(states)}")

@@ -77,7 +77,8 @@ class HubActions:
         if not entry:
             return
         state = entry.get("state")
-        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        raw_data = entry.get("data")
+        data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
         orig_callback = data.get("callback")
         if orig_callback is None:
             self._hub._clear_hub_state(chat_id, user_id)
@@ -209,7 +210,8 @@ class HubActions:
             is_free = bool(plugin_info.get("is_free")) if plugin_info else False
 
             data = load_data()
-            installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
+            raw_installed = data.get("installed")
+            installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
             was_installed = plugin_name in installed
             key = (data.get("keys") or {}).get(plugin_name)
             if not plugin_info and not catalog and not key:
@@ -423,7 +425,8 @@ class HubActions:
             return self._hub._alert(c, "Плагин не установлен или уже удален")
 
         data = load_data()
-        installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
+        raw_installed = data.get("installed")
+        installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
         if plugin_name not in installed:
             return self._hub._alert(c, "Плагин не установлен или уже удален")
 
@@ -448,7 +451,8 @@ class HubActions:
 
         try:
             data = load_data()
-            installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
+            raw_installed = data.get("installed")
+            installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
             if plugin_name not in installed:
                 return self._hub._alert(c, "Плагин не установлен или уже удален")
 

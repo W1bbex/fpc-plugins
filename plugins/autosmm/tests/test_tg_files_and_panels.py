@@ -1188,6 +1188,38 @@ class TgUiHardeningTests(unittest.TestCase):
             rt.bot = orig_bot
             rt.cardinal_instance = orig_cardinal
 
+    def test_safe_answer_callback_passes_show_alert_without_type_error(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src import runtime as rt
+        from src.tg import common as tg_common
+        from src.tg import settings as tg_settings
+
+        orig_bot = rt.bot
+        calls = []
+        try:
+            rt.bot = SimpleNamespace(
+                answer_callback_query=lambda call_id, text=None, **kw: calls.append((call_id, text, kw)),
+                edit_message_text=lambda *a, **kw: None,
+            )
+            cb = SimpleNamespace(id="cb-alert", message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50), from_user=SimpleNamespace(id=42))
+
+            tg_common._safe_answer_callback(cb, "plain")
+            tg_common._safe_answer_callback(cb, "danger", show_alert=True)
+            with (
+                mock.patch.object(tg_settings, "reset_valid_links_to_defaults", return_value=False),
+                mock.patch.object(tg_settings, "manage_websites"),
+            ):
+                tg_settings.reset_valid_links_confirm(cb)
+
+            self.assertEqual(calls[0], ("cb-alert", "plain", {}))
+            self.assertEqual(calls[1], ("cb-alert", "danger", {"show_alert": True}))
+            self.assertEqual(calls[2][0], "cb-alert")
+            self.assertEqual(calls[2][2], {"show_alert": True})
+        finally:
+            rt.bot = orig_bot
+
 
 if __name__ == "__main__":
     unittest.main()

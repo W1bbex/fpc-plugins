@@ -21,7 +21,7 @@ UUID = "e3f1c9d2-b4a1-4a3b-9a8c-1e2f3a4b5c6d"
 COMMANDS = (("hub", "Управление W1bbex Hub и плагинами"),)
 
 API_BASE = "https://api.w1bbex.ru/hub/v1"
-NO_PROXY = {"http": None, "https": None}
+NO_PROXY: dict[str, Any] = {"http": None, "https": None}
 LOADER_HEADER = "# Автоматически сгенерированный лоадер W1bbex Hub"
 DEFAULT_CHANNEL_URL = "https://t.me/w1bbexplugins"
 GITHUB_URL = "https://github.com/W1bbex"

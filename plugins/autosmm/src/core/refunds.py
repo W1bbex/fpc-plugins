@@ -152,7 +152,7 @@ def refund_order(
     order_id_funpay: str,
     buyer_chat_id: int,
     reason: str,
-    detailed_reason: str = None,
+    detailed_reason: Optional[str] = None,
     bot_action: Optional[str] = None,
     admin_action: Optional[str] = None,
     success_title: str = "↩️ Выполнен возврат средств",

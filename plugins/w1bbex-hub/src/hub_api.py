@@ -149,8 +149,10 @@ def _build_plugin_states(
     else:
         plugins = get_plugins(force_refresh=force_refresh) if force_refresh else get_plugins()
     data = load_data()
-    installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
-    keys = data.get("keys") if isinstance(data.get("keys"), dict) else {}
+    raw_installed = data.get("installed")
+    installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
+    raw_keys = data.get("keys")
+    keys: dict[str, Any] = raw_keys if isinstance(raw_keys, dict) else {}
     legacy_entries = scan_legacy_plugin_files()
     states = [
         inspect_plugin_state(cardinal, p, installed, keys, legacy_entries=legacy_entries)

@@ -176,7 +176,8 @@ def _get_cached_rates(*, now_ts: float, ttl_seconds: int) -> Tuple[Dict[str, flo
 
     disk_entry = _load_persisted_fx_cache()
     disk_ts = safe_float(disk_entry.get("fetched_at"), 0.0)
-    raw_disk_rates = disk_entry.get("rates") if isinstance(disk_entry.get("rates"), dict) else {}
+    raw_rates_obj = disk_entry.get("rates")
+    raw_disk_rates: Dict[str, Any] = raw_rates_obj if isinstance(raw_rates_obj, dict) else {}
     disk_rates = {
         normalize_currency_code(k): parsed
         for k, v in raw_disk_rates.items()

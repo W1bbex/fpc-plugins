@@ -420,15 +420,21 @@ def _build_transport_error_balance_note(
     balance_before: Optional[Dict[str, Any]],
     balance_after: Optional[Dict[str, Any]],
 ) -> Tuple[str, str]:
-    before_ok = isinstance(balance_before, dict) and balance_before.get("ok")
-    after_ok = isinstance(balance_after, dict) and balance_after.get("ok")
     before_text = _format_balance_risk_value(balance_before)
     after_text = _format_balance_risk_value(balance_after)
 
-    if before_ok and after_ok and str(balance_before.get("currency")) == str(balance_after.get("currency")):
+    if (
+        isinstance(balance_before, dict)
+        and isinstance(balance_after, dict)
+        and balance_before.get("ok")
+        and balance_after.get("ok")
+        and str(balance_before.get("currency")) == str(balance_after.get("currency"))
+    ):
+        raw_before = balance_before.get("balance")
+        raw_after = balance_after.get("balance")
         try:
-            before_val = float(balance_before.get("balance"))
-            after_val = float(balance_after.get("balance"))
+            before_val = float(raw_before) if raw_before is not None else None
+            after_val = float(raw_after) if raw_after is not None else None
         except (TypeError, ValueError):
             before_val = None
             after_val = None

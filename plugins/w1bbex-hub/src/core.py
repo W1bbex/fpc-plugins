@@ -245,8 +245,10 @@ class PluginUpdateDTO:
 
 def collect_pending_updates(data: dict[str, Any], plugins: list[dict[str, Any]], now: float) -> list[PluginUpdateDTO]:
     """Compute installed plugin updates that are eligible for notification."""
-    installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
-    notified = data.get("notified_updates") if isinstance(data.get("notified_updates"), dict) else {}
+    raw_installed = data.get("installed")
+    installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
+    raw_notified = data.get("notified_updates")
+    notified: dict[str, Any] = raw_notified if isinstance(raw_notified, dict) else {}
     pending: list[PluginUpdateDTO] = []
 
     for p in plugins:
