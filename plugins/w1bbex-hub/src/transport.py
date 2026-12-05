@@ -53,14 +53,15 @@ def _call_tg_html(invoke: Callable[[str, Any], Any], text: str, reply_markup: An
 
 
 class TelegramTransport:
-    """Reusable message methods; Cardinal lifecycle and routing remain in handlers."""
+    """Reusable Telegram message transport owning callback ack state."""
+
+    def __init__(self, bot: Any = None) -> None:
+        self.bot: Any = bot
+        self._acked_lock: threading.Lock = threading.Lock()
+        self._acked_callbacks: set[str] = set()
 
     def _get_acked_lock(self) -> threading.Lock:
-        lock = vars(self).get("_acked_lock")
-        if lock is None:
-            lock = threading.Lock()
-            vars(self)["_acked_lock"] = lock
-        return lock
+        return self._acked_lock
 
     def _ack(self, callback: Any, text: str | None = None) -> None:
         cb_id = getattr(callback, "id", None)

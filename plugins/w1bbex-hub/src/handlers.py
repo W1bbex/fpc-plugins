@@ -6,7 +6,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from telebot.types import CallbackQuery
+from telebot.types import CallbackQuery, Message
 
 from . import hub_api, lifecycle
 from .hub_actions import HubActions
@@ -26,14 +26,20 @@ def _parse_cb_arg(data: Optional[str], prefix: str) -> Optional[str]:
     return data[len(prefix):] or None
 
 
-class HubController(HubNavigation, HubActions, TelegramTransport):
+class HubController:
     """Handles Telegram commands, callback queries, and step flows for W1bbex Hub."""
+
+    STATE_AWAIT_KEY = HubNavigation.STATE_AWAIT_KEY
+    STATE_AWAIT_INTERVAL = HubNavigation.STATE_AWAIT_INTERVAL
+    HUB_STEP_STATES = HubNavigation.HUB_STEP_STATES
 
     def __init__(self, cardinal: Any) -> None:
         self.cardinal = cardinal
         self.tg = cardinal.telegram
         self.bot = self.tg.bot
-        self._acked_callbacks: set[str] = set()
+        self.transport = TelegramTransport(self.bot)
+        self._acked_lock: threading.Lock = self.transport._acked_lock
+        self._acked_callbacks: set[str] = self.transport._acked_callbacks
         from .menu_background import MenuBackground
         self._menu_background = MenuBackground()
         self._views_lock = threading.Lock()
@@ -43,6 +49,195 @@ class HubController(HubNavigation, HubActions, TelegramTransport):
         self._in_flight_actions: set[str] = set()
         self._exact_routes: dict[str, Callable[[CallbackQuery], Any]] = {}
         self._prefix_routes: tuple[tuple[str, Callable[[CallbackQuery, Optional[str]], Any]], ...] = ()
+        self.navigation = HubNavigation(self)
+        self.actions = HubActions(self)
+
+    def _get_acked_lock(self) -> threading.Lock:
+        return self.transport._get_acked_lock()
+
+    def _ack(self, callback: Any, text: str | None = None) -> None:
+        self.transport._ack(callback, text)
+
+    def _alert(self, callback: Any, text: str, show_alert: bool = True) -> Any:
+        return self.transport._alert(callback, text, show_alert=show_alert)
+
+    def _send_html(self, chat_id: int, text: str, **kw: Any) -> Any:
+        return self.transport._send_html(chat_id, text, **kw)
+
+    def _edit_html(self, text: str, chat_id: int, message_id: int, **kw: Any) -> Any:
+        return self.transport._edit_html(text, chat_id, message_id, **kw)
+
+    def _reply_html(self, message: Any, text: str, **kw: Any) -> Any:
+        return self.transport._reply_html(message, text, **kw)
+
+    def _set_catalog_view(self, chat_id: int, message_id: int, view: str) -> None:
+        self.navigation._set_catalog_view(chat_id, message_id, view)
+
+    def _get_catalog_view(self, chat_id: int, message_id: int) -> str:
+        return self.navigation._get_catalog_view(chat_id, message_id)
+
+    def _try_begin_action(self, key: str) -> bool:
+        return self.navigation._try_begin_action(key)
+
+    def _is_action_in_flight(self, key: str) -> bool:
+        return self.navigation._is_action_in_flight(key)
+
+    def _end_action(self, key: str) -> None:
+        self.navigation._end_action(key)
+
+    def _safe_refresh_callback_screen(
+        self,
+        callback: Any,
+        edit_fn: Callable[[Any], Any],
+        fallback_fn: Callable[[], Any],
+    ) -> None:
+        self.navigation._safe_refresh_callback_screen(callback, edit_fn, fallback_fn)
+
+    @staticmethod
+    def _step_user_id(event: Any) -> int:
+        return HubNavigation._step_user_id(event)
+
+    def _set_hub_state(
+        self,
+        chat_id: int,
+        message_id: int,
+        user_id: int,
+        state: str,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        self.navigation._set_hub_state(chat_id, message_id, user_id, state, data)
+
+    def _get_hub_state(self, chat_id: int, user_id: int) -> dict[str, Any] | None:
+        return self.navigation._get_hub_state(chat_id, user_id)
+
+    def _clear_hub_state(self, chat_id: int, user_id: int) -> None:
+        self.navigation._clear_hub_state(chat_id, user_id)
+
+    def hub_release_menu(self, callback: Any) -> None:
+        self.navigation.hub_release_menu(callback)
+
+    def _schedule_menu(self, chat: int, message: int, user: Any, draw: Any, catalog_requested: bool = False) -> None:
+        self.navigation._schedule_menu(chat, message, user, draw, catalog_requested=catalog_requested)
+
+    def _main_content(self, user: Any) -> Any:
+        return self.navigation._main_content(user)
+
+    def plugins_menu(self, callback: Any, force_refresh: bool = False, page: int = 0, view: str = "all") -> Any:
+        return self.navigation.plugins_menu(callback, force_refresh=force_refresh, page=page, view=view)
+
+    def _render_plugins_menu(
+        self,
+        callback: Any,
+        force_refresh: bool = False,
+        page: int = 0,
+        view: str = "all",
+    ) -> Any:
+        return self.navigation._render_plugins_menu(callback, force_refresh=force_refresh, page=page, view=view)
+
+    def catalog_page(self, callback: Any, arg: str | None, refresh: bool = False) -> Any:
+        return self.navigation.catalog_page(callback, arg, refresh=refresh)
+
+    def plugin_info_menu(self, callback: Any, plugin_name: str | None, view: str = "info") -> Any:
+        return self.navigation.plugin_info_menu(callback, plugin_name, view=view)
+
+    def set_plugin_enabled(self, callback: Any, plugin_name: str | None, enabled: bool) -> Any:
+        return self.navigation.set_plugin_enabled(callback, plugin_name, enabled)
+
+    def show_licenses(self, callback: Any) -> None:
+        self.navigation.show_licenses(callback)
+
+    def settings_menu(self, callback: Any) -> None:
+        self.navigation.settings_menu(callback)
+
+    def toggle_auto_check(self, callback: Any) -> Any:
+        return self.navigation.toggle_auto_check(callback)
+
+    def check_interval_menu(self, callback: Any) -> None:
+        self.navigation.check_interval_menu(callback)
+
+    def _save_interval(self, minutes: int) -> None:
+        self.navigation._save_interval(minutes)
+
+    def set_interval_callback(self, callback: Any, raw: str | None) -> Any:
+        return self.navigation.set_interval_callback(callback, raw)
+
+    def custom_interval_prompt(self, callback: Any) -> None:
+        self.navigation.custom_interval_prompt(callback)
+
+    def _process_interval_input(self, message: Any, callback: Any, *, prompt_msg_id: Any = None) -> None:
+        self.navigation._process_interval_input(message, callback, prompt_msg_id=prompt_msg_id)
+
+    def check_updates_menu(self, callback: Any) -> Any:
+        return self.navigation.check_updates_menu(callback)
+
+    def environment_menu(self, callback: Any) -> None:
+        self.navigation.environment_menu(callback)
+
+    def activate_key_handler(self, c: CallbackQuery) -> None:
+        self.actions.activate_key_handler(c)
+
+    def _is_hub_step_message(self, message: Message) -> bool:
+        return self.actions._is_hub_step_message(message)
+
+    def _handle_step_message(self, message: Message) -> None:
+        self.actions._handle_step_message(message)
+
+    def _process_key_input(
+        self,
+        message: Message,
+        orig_callback: CallbackQuery,
+        *,
+        prompt_msg_id: Any = None,
+    ) -> None:
+        self.actions._process_key_input(message, orig_callback, prompt_msg_id=prompt_msg_id)
+
+    def _run_install_plugin(
+        self,
+        c: CallbackQuery,
+        plugin_name: str,
+        msg_obj: Any,
+        action_key: str,
+        *,
+        background: bool = False,
+        catalog: Optional[list[dict[str, Any]]] = None,
+    ) -> None:
+        self.actions._run_install_plugin(c, plugin_name, msg_obj, action_key, background=background, catalog=catalog)
+
+    def install_plugin(self, c: CallbackQuery, plugin_name: Optional[str], *, background: bool = False) -> Any:
+        return self.actions.install_plugin(c, plugin_name, background=background)
+
+    def trial_request(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
+        return self.actions.trial_request(c, plugin_name)
+
+    def _run_trial_confirm(self, c: CallbackQuery, plugin_name: str, msg_obj: Any, action_key: str) -> None:
+        self.actions._run_trial_confirm(c, plugin_name, msg_obj, action_key)
+
+    def trial_confirm(self, c: CallbackQuery, plugin_name: Optional[str], *, background: bool = False) -> Any:
+        return self.actions.trial_confirm(c, plugin_name, background=background)
+
+    def delete_confirm_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
+        return self.actions.delete_confirm_handler(c, plugin_name)
+
+    def delete_plugin_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
+        return self.actions.delete_plugin_handler(c, plugin_name)
+
+    def open_plugin_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
+        return self.actions.open_plugin_handler(c, plugin_name)
+
+    def restart_cardinal_handler(self, c: CallbackQuery, arg: Optional[str]) -> Any:
+        return self.actions.restart_cardinal_handler(c, arg)
+
+    def _run_hub_update(self, msg_obj: Any, action_key: str) -> None:
+        self.actions._run_hub_update(msg_obj, action_key)
+
+    def hub_update_handler(self, c: CallbackQuery, *, background: bool = False) -> Any:
+        return self.actions.hub_update_handler(c, background=background)
+
+    def hub_command(self, message: Message) -> None:
+        self.actions.hub_command(message)
+
+    def set_key_command(self, message: Message) -> None:
+        self.actions.set_key_command(message)
 
     def set_routes(
         self,
@@ -88,21 +283,14 @@ class HubController(HubNavigation, HubActions, TelegramTransport):
                     self._alert(c, "Не удалось выполнить действие · откройте /hub и повторите попытку")
             finally:
                 if cb_id is not None:
-                    lock = getattr(self, "_get_acked_lock", None)
-                    if callable(lock):
-                        with lock():
-                            was_acked = cb_id in self._acked_callbacks
-                    else:
+                    with self._acked_lock:
                         was_acked = cb_id in self._acked_callbacks
                     if not was_acked:
                         try:
                             self._ack(c)
                         except Exception:
                             logger.debug("Could not acknowledge callback", exc_info=True)
-                    if callable(lock):
-                        with lock():
-                            self._acked_callbacks.discard(cb_id)
-                    else:
+                    with self._acked_lock:
                         self._acked_callbacks.discard(cb_id)
         return wrapper
 
@@ -125,13 +313,17 @@ class HubController(HubNavigation, HubActions, TelegramTransport):
         self._clear_hub_state(c.message.chat.id, self._step_user_id(c))
         self.main_menu(c)
 
-    def toggle_notify(self, c: CallbackQuery, return_to_main: bool = False) -> None:
+    def toggle_notify(self, c: CallbackQuery, return_to_main: bool = False) -> Any:
         try:
             update_data(lambda d: d.__setitem__("notify_updates", not d.get("notify_updates", True)))
         except OSError:
             logger.exception("Failed toggling notify_updates")
             return self._alert(c, "Не удалось сохранить настройку")
-        self.main_menu(c) if return_to_main else self.settings_menu(c)
+        if return_to_main:
+            self.main_menu(c)
+        else:
+            self.settings_menu(c)
+        return None
 
     def remind_handler(self, c: CallbackQuery, pid_ver: Optional[str]) -> Any:
         if not pid_ver:
@@ -170,6 +362,29 @@ class HubController(HubNavigation, HubActions, TelegramTransport):
         return CB_ANSWERED
 
 
+def _make_exact_filter(name: str) -> Callable[[CallbackQuery], bool]:
+    def _matches(c: CallbackQuery) -> bool:
+        data = getattr(c, "data", None)
+        return isinstance(data, str) and data == name
+    return _matches
+
+
+def _make_prefix_filter(prefix: str) -> Callable[[CallbackQuery], bool]:
+    def _matches(c: CallbackQuery) -> bool:
+        data = getattr(c, "data", None)
+        return isinstance(data, str) and data.startswith(prefix)
+    return _matches
+
+
+def _make_prefix_callback(
+    prefix: str,
+    handler: Callable[[CallbackQuery, Optional[str]], Any],
+) -> Callable[[CallbackQuery], Any]:
+    def _invoke(c: CallbackQuery) -> Any:
+        return handler(c, _parse_cb_arg(getattr(c, "data", None), prefix))
+    return _invoke
+
+
 def init_cardinal(cardinal: Optional[Cardinal]) -> Optional[HubController]:
     """Register Cardinal commands, callback routes, and message handlers."""
     configure_file_logging()
@@ -185,7 +400,7 @@ def init_cardinal(cardinal: Optional[Cardinal]) -> Optional[HubController]:
     except Exception:
         logger.exception("Не удалось зарегистрировать команды W1bbex Hub")
 
-    exact_routes = {
+    exact_routes: dict[str, Callable[[CallbackQuery], Any]] = {
         "hub:main": controller.main_menu,
         "hub:plugins_menu": lambda c: controller.plugins_menu(c, force_refresh=False),
         "hub:cancel_step": controller.cancel_step,
@@ -204,7 +419,7 @@ def init_cardinal(cardinal: Optional[Cardinal]) -> Optional[HubController]:
         "hub:toggle_notify_main": lambda c: controller.toggle_notify(c, return_to_main=True),
         "hub:toggle_notify_from_msg": controller.toggle_notify_msg_handler,
     }
-    prefix_routes = (
+    prefix_routes: tuple[tuple[str, Callable[[CallbackQuery, Optional[str]], Any]], ...] = (
         ("hub:cb:", controller.dispatch_compact_callback),
         ("hub:set_interval:", controller.set_interval_callback),
         ("hub:plugin_enable:", lambda c, arg: controller.set_plugin_enabled(c, arg, True)),
@@ -225,15 +440,15 @@ def init_cardinal(cardinal: Optional[Cardinal]) -> Optional[HubController]:
     )
     controller.set_routes(exact_routes, prefix_routes)
     try:
-        for cb_name, fn in exact_routes.items():
+        for cb_name, exact_fn in exact_routes.items():
             tg.cbq_handler(
-                controller.wrap_cb(fn),
-                func=lambda c, name=cb_name: isinstance(getattr(c, "data", None), str) and c.data == name,
+                controller.wrap_cb(exact_fn),
+                func=_make_exact_filter(cb_name),
             )
-        for prefix, fn in prefix_routes:
+        for prefix, prefix_fn in prefix_routes:
             tg.cbq_handler(
-                controller.wrap_cb(lambda c, p=prefix, h=fn: h(c, _parse_cb_arg(c.data, p))),
-                func=lambda c, p=prefix: isinstance(getattr(c, "data", None), str) and c.data.startswith(p),
+                controller.wrap_cb(_make_prefix_callback(prefix, prefix_fn)),
+                func=_make_prefix_filter(prefix),
             )
     except Exception:
         logger.exception("Hub callback registration error")
