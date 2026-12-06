@@ -41,12 +41,12 @@ jobs:
       - name: Run AutoSMM tests
         working-directory: plugins/autosmm
         run: |
-          python -m pytest -q --junitxml=junit.xml
+          python -m pytest -q --cov=src --cov-report=term-missing:skip-covered --junitxml=junit.xml
 
       - name: Run W1bbex Hub tests
         working-directory: plugins/w1bbex-hub
         run: |
-          python -m pytest -q --junitxml=junit.xml
+          python -m pytest -q --cov=src --cov-report=term-missing:skip-covered --junitxml=junit.xml
 
       - name: Update test badges in Gist
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'

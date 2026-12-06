@@ -16,6 +16,7 @@ logs/
 /plugins/*/storage/
 .pytest_cache/
 .pytest_tmp/
+.coverage
 scratch/
 
 # Internal agent & audit artifacts (DO NOT PUBLISH)
