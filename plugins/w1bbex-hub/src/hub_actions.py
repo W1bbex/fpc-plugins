@@ -50,11 +50,14 @@ class HubActions:
         self._hub = hub
 
     def activate_key_handler(self, c: CallbackQuery) -> None:
+        src_msg = c.message
+        if src_msg is None:
+            return
         text, kb = render_activate_key_prompt()
-        msg = self._hub._send_html(c.message.chat.id, text, reply_markup=kb)
+        msg = self._hub._send_html(src_msg.chat.id, text, reply_markup=kb)
         self._hub._set_hub_state(
-            c.message.chat.id,
-            getattr(msg, "id", getattr(c.message, "id", 0)),
+            src_msg.chat.id,
+            getattr(msg, "id", getattr(src_msg, "id", 0)),
             self._hub._step_user_id(c),
             self._hub.STATE_AWAIT_KEY,
             {"callback": c, "prompt_msg_id": getattr(msg, "id", None)},
@@ -320,13 +323,16 @@ class HubActions:
         return CB_ANSWERED
 
     def trial_request(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
+        msg_obj = c.message
+        if msg_obj is None:
+            return self._hub._alert(c, "Сообщение устарело. Откройте /hub заново.")
         p = next((x for x in hub_api.get_plugins() if x.get("id") == plugin_name), None)
         if not p or not plugin_name:
             return self._hub._alert(c, "Плагин не найден")
         if p.get("is_free"):
             return self._hub._alert(c, "Этот плагин бесплатный · пробный ключ не требуется")
         text, kb = render_trial_prompt(p, plugin_name)
-        self._hub._edit_html(text, c.message.chat.id, c.message.id, reply_markup=kb, disable_web_page_preview=True)
+        self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb, disable_web_page_preview=True)
         return None
 
     def _run_trial_confirm(self, c: CallbackQuery, plugin_name: str, msg_obj: Any, action_key: str) -> None:
@@ -421,6 +427,9 @@ class HubActions:
         return None
 
     def delete_confirm_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
+        msg_obj = c.message
+        if msg_obj is None:
+            return self._hub._alert(c, "Сообщение устарело. Откройте /hub заново.")
         if not plugin_name:
             return self._hub._alert(c, "Плагин не установлен или уже удален")
 
@@ -437,10 +446,13 @@ class HubActions:
         keys = data.get("keys") if isinstance(data.get("keys"), dict) else None
         state = inspect_plugin_state(self._hub.cardinal, p_info, installed, keys)
         text, kb = render_delete_confirm(state)
-        self._hub._edit_html(text, c.message.chat.id, c.message.id, reply_markup=kb)
+        self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         return None
 
     def delete_plugin_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
+        msg_obj = c.message
+        if msg_obj is None:
+            return self._hub._alert(c, "Сообщение устарело. Откройте /hub заново.")
         if not plugin_name:
             return self._hub._alert(c, "Плагин не установлен или уже удален")
 
@@ -474,7 +486,7 @@ class HubActions:
 
             _save_restart_marker(
                 action="delete",
-                chat_id=c.message.chat.id,
+                chat_id=msg_obj.chat.id,
                 plugin_id=plugin_name,
                 plugin_name=str(result.get("plugin_name") or plugin_name),
                 expected_uuid=str(p_info.get("uuid") or pre_state.get("loaded_uuid") or ""),
@@ -487,7 +499,7 @@ class HubActions:
                 was_loaded_in_ram=bool(pre_state.get("loaded_uuid")),
                 had_storage_dir=bool(pre_state.get("storage_dir_exists")),
             )
-            self._hub._edit_html(text, c.message.chat.id, c.message.id, reply_markup=kb)
+            self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
             return None
         finally:
             self._hub._end_action(delete_key)
@@ -514,10 +526,13 @@ class HubActions:
         return CB_ANSWERED
 
     def restart_cardinal_handler(self, c: CallbackQuery, arg: Optional[str]) -> Any:
+        msg_obj = c.message
+        if msg_obj is None:
+            return self._hub._alert(c, "Сообщение устарело. Откройте /hub заново.")
         parts = (arg or "general").split(":", 1)
         action = parts[0] or "general"
         pid = parts[1] if len(parts) > 1 else ""
-        msg_id = getattr(getattr(c, "message", None), "id", None)
+        msg_id = getattr(msg_obj, "id", None)
 
         existing = load_data().get("pending_restart")
         if (
@@ -526,7 +541,7 @@ class HubActions:
             and str(existing.get("plugin_id") or "") == pid
         ):
             payload = dict(existing)
-            payload["chat_id"] = c.message.chat.id
+            payload["chat_id"] = msg_obj.chat.id
             payload["message_id"] = msg_id
             payload["created_at"] = time.time()
             try:
@@ -550,7 +565,7 @@ class HubActions:
                 target_version = str(installed_entry.get("version") or (p_info or {}).get("latest_version") or "")
             _save_restart_marker(
                 action=action,
-                chat_id=c.message.chat.id,
+                chat_id=msg_obj.chat.id,
                 message_id=msg_id,
                 plugin_id=pid,
                 plugin_name=plugin_label,
@@ -562,13 +577,13 @@ class HubActions:
             "Restarting Cardinal via Hub (action=%s pid=%s chat_id=%s msg_id=%s)",
             action,
             pid or "-",
-            c.message.chat.id,
+            msg_obj.chat.id,
             msg_id,
         )
         self._hub._edit_html(
             render_restart_in_progress(),
-            c.message.chat.id,
-            c.message.id,
+            msg_obj.chat.id,
+            msg_obj.id,
         )
         self._hub._ack(c, "Перезапуск запущен")
         installer.trigger_cardinal_restart()

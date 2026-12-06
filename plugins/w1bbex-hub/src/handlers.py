@@ -271,11 +271,12 @@ class HubController:
                 if not _is_authorized(self.tg, getattr(c, "from_user", None)):
                     self._ack(c)
                     return
-                if getattr(c, "message", None) is None:
+                msg = c.message
+                if msg is None:
                     self._alert(c, "Сообщение устарело · откройте /hub")
                     return
-                self._menu_background.invalidate(c.message.chat.id, c.message.id)
-                self._clear_hub_state(c.message.chat.id, self._step_user_id(c))
+                self._menu_background.invalidate(msg.chat.id, msg.id)
+                self._clear_hub_state(msg.chat.id, self._step_user_id(c))
                 func(c)
             except Exception:
                 logger.exception("Hub callback failed")
@@ -295,22 +296,33 @@ class HubController:
         return wrapper
 
     def main_menu(self, c: CallbackQuery) -> None:
+        msg = c.message
+        if msg is None:
+            return
+        chat_id = msg.chat.id
+        msg_id = msg.id
         text, kb = self._main_content(c.from_user)
-        self._edit_html(text, c.message.chat.id, c.message.id, reply_markup=kb)
+        self._edit_html(text, chat_id, msg_id, reply_markup=kb)
 
         def redraw() -> None:
             new_text, new_kb = self._main_content(c.from_user)
             if new_text != text or new_kb.to_json() != kb.to_json():
-                self._edit_html(new_text, c.message.chat.id, c.message.id, reply_markup=new_kb)
+                self._edit_html(new_text, chat_id, msg_id, reply_markup=new_kb)
 
-        self._schedule_menu(c.message.chat.id, c.message.id, c.from_user, redraw)
+        self._schedule_menu(chat_id, msg_id, c.from_user, redraw)
 
     def resources_menu(self, c: CallbackQuery) -> None:
+        msg = c.message
+        if msg is None:
+            return
         text, kb = render_resources()
-        self._edit_html(text, c.message.chat.id, c.message.id, reply_markup=kb, disable_web_page_preview=True)
+        self._edit_html(text, msg.chat.id, msg.id, reply_markup=kb, disable_web_page_preview=True)
 
     def cancel_step(self, c: CallbackQuery) -> None:
-        self._clear_hub_state(c.message.chat.id, self._step_user_id(c))
+        msg = c.message
+        if msg is None:
+            return
+        self._clear_hub_state(msg.chat.id, self._step_user_id(c))
         self.main_menu(c)
 
     def toggle_notify(self, c: CallbackQuery, return_to_main: bool = False) -> Any:
@@ -334,10 +346,12 @@ class HubController:
             return self._alert(c, f"Ошибка сохранения: {exc}")
 
         self._alert(c, "Напоминание отложено на 24 часа")
-        try:
-            self.bot.delete_message(c.message.chat.id, c.message.id)
-        except Exception:
-            logger.debug("Could not delete reminder message", exc_info=True)
+        msg = c.message
+        if msg is not None:
+            try:
+                self.bot.delete_message(msg.chat.id, msg.id)
+            except Exception:
+                logger.debug("Could not delete reminder message", exc_info=True)
         return CB_ANSWERED
 
     def toggle_notify_msg_handler(self, c: CallbackQuery) -> Any:
@@ -348,12 +362,13 @@ class HubController:
 
         enabled = updated.get("notify_updates", True)
         self._alert(c, "Уведомления включены" if enabled else "Уведомления выключены", show_alert=False)
-        rebuilt = rebuild_notification_toggle_markup(c.message.reply_markup, enabled)
-        if rebuilt is not None:
+        msg = c.message
+        rebuilt = rebuild_notification_toggle_markup(getattr(msg, "reply_markup", None), enabled)
+        if msg is not None and rebuilt is not None:
             try:
                 _call_tg_html(
                     lambda _text, markup: self.bot.edit_message_reply_markup(
-                        c.message.chat.id, c.message.id, reply_markup=markup),
+                        msg.chat.id, msg.id, reply_markup=markup),
                     "", reply_markup=rebuilt, ignore_not_modified=True,
                 )
             except Exception:
