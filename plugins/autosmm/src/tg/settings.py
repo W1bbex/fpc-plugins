@@ -38,6 +38,7 @@ from .common import (
     _edit_html_screen,
     _edit_screen_if_revision_matches,
     _encode_callback_value,
+    _extract_call_ids,
     _get_ui_input_state,
     _inline_kb,
     _is_delete_confirm_grace_active,
@@ -232,7 +233,11 @@ def _update_config_value(key: str, value: Any) -> Dict[str, Any]:
 
 
 def use_current_chat_for_notifications(call: types.CallbackQuery) -> None:
-    _update_config_value("notification_chat_id", call.message.chat.id)
+    chat_id, _, _ = _extract_call_ids(call)
+    if chat_id is None:
+        _safe_answer_callback(call)
+        return
+    _update_config_value("notification_chat_id", chat_id)
     _safe_answer_callback(call, "Чат уведомлений установлен")
     seller_notifications_settings(call)
 
@@ -347,8 +352,11 @@ def toggle_confirm_link(call: types.CallbackQuery) -> None:
 
 def links_menu(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
-    _clear_step_handler(call.message.chat.id)
-    _clear_navigation_states(call.message.chat.id)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _clear_step_handler(chat_id)
+    _clear_navigation_states(chat_id)
 
     txt_ = "📚 <b>Полезные ресурсы</b>\n\nПолезные ссылки по AutoSMM и SMM-панелям."
     kb_ = InlineKeyboardMarkup(row_width=2)
@@ -365,7 +373,8 @@ def links_menu(call: types.CallbackQuery) -> None:
         InlineKeyboardButton("❓ FAQ", url="https://teletype.in/@w1bbex/FAQ-AutoSMM"),
     )
     kb_.add(InlineKeyboardButton("◀️ Назад", callback_data="asmm:return_to_settings"))
-    _safe_edit_message_text(txt_, call.message.chat.id, call.message.message_id, parse_mode="HTML", reply_markup=kb_)
+    if message_id is not None:
+        _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
 
 
 # =========================================================
@@ -413,12 +422,15 @@ def manage_websites(call: types.CallbackQuery) -> None:
 
 def reset_valid_links_prompt(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None or message_id is None:
+        return
     kb_ = _inline_kb(("✅ Сбросить", "asmm:reset_valid_links_confirm"), ("◀️ Назад", "asmm:manage_websites"))
     txt_ = """Список разрешённых сайтов будет заменён на стандартный набор AutoSMM.
 Ваши добавленные вручную домены будут удалены.
 
 Продолжить?"""
-    _safe_edit_message_text(txt_, call.message.chat.id, call.message.message_id, reply_markup=kb_)
+    _safe_edit_message_text(txt_, chat_id, message_id, reply_markup=kb_)
 
 
 def reset_valid_links_confirm(call: types.CallbackQuery) -> None:
@@ -437,12 +449,15 @@ def show_allowed_websites_list(
     preserve_page: bool = False,
 ) -> None:
     _safe_answer_callback(call)
+    raw_chat_id, _, _ = _extract_call_ids(call)
+    if raw_chat_id is None:
+        return
     _clear_screen_state(call)
 
     valid_links = load_valid_links()
     per_page = 8
     total_pages = max(1, ((len(valid_links) - 1) // per_page) + 1) if valid_links else 1
-    chat_id = int(call.message.chat.id)
+    chat_id = int(raw_chat_id)
     if page is None:
         raw_page = int(rt.WEBSITE_PAGE_CONTEXT.get(chat_id, 0) or 0) if preserve_page else 0
     else:
@@ -509,10 +524,11 @@ def _nav_sites_page(call: types.CallbackQuery, target: str) -> None:
     if str(target or "").endswith("_curr"):
         _safe_answer_callback(call)
         return
+    chat_id, _, _ = _extract_call_ids(call)
     try:
         page = int(str(target or "").rsplit("_", 1)[-1])
     except ValueError:
-        page = int(rt.WEBSITE_PAGE_CONTEXT.get(call.message.chat.id, 0) or 0)
+        page = int(rt.WEBSITE_PAGE_CONTEXT.get(chat_id, 0) or 0) if chat_id is not None else 0
     show_allowed_websites_list(call, page=page)
 
 
@@ -560,6 +576,10 @@ def _delete_allowed_website_and_refresh(call: types.CallbackQuery, domain: str) 
 
 
 def remove_website_prompt(call: types.CallbackQuery) -> None:
+    chat_id, _, _ = _extract_call_ids(call)
+    if chat_id is None:
+        _safe_answer_callback(call)
+        return
     data = str(getattr(call, "data", "") or "")
     raw_arg = data.split("asmm:delete_website_", 1)[1] if "asmm:delete_website_" in data else ""
     site_to_remove = _normalize_allowed_domain(_decode_callback_value(raw_arg))
@@ -567,11 +587,11 @@ def remove_website_prompt(call: types.CallbackQuery) -> None:
         _safe_answer_callback(call)
         show_allowed_websites_list(call, preserve_page=True)
         return
-    if _is_delete_confirm_grace_active(call.message.chat.id):
+    if _is_delete_confirm_grace_active(chat_id):
         _delete_allowed_website_and_refresh(call, site_to_remove)
         return
     _safe_answer_callback(call)
-    back_page = max(0, int(rt.WEBSITE_PAGE_CONTEXT.get(call.message.chat.id, 0) or 0))
+    back_page = max(0, int(rt.WEBSITE_PAGE_CONTEXT.get(chat_id, 0) or 0))
     kb_ = _inline_kb(
         ("✅ Удалить", _encode_callback_value("asmm:confirm_delete_website_", site_to_remove)),
         ("◀️ Назад", f"asmm:sites_page_{back_page}"),
@@ -588,10 +608,14 @@ def remove_website_prompt(call: types.CallbackQuery) -> None:
 
 
 def confirm_delete_website_callback(call: types.CallbackQuery) -> None:
+    chat_id, _, _ = _extract_call_ids(call)
+    if chat_id is None:
+        _safe_answer_callback(call)
+        return
     data = str(getattr(call, "data", "") or "")
     raw_arg = data.split("asmm:confirm_delete_website_", 1)[1] if "asmm:confirm_delete_website_" in data else ""
     domain = _decode_callback_value(raw_arg)
-    _set_delete_confirm_grace(call.message.chat.id, 30)
+    _set_delete_confirm_grace(chat_id, 30)
     _delete_allowed_website_and_refresh(call, domain)
 
 
@@ -602,9 +626,12 @@ def confirm_delete_website_callback(call: types.CallbackQuery) -> None:
 
 def return_to_settings(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
-    rt.SEARCH_RESULT_CONTEXT.pop(int(call.message.chat.id), None)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    rt.SEARCH_RESULT_CONTEXT.pop(int(chat_id), None)
     _clear_screen_state(call)
-    _open_main_settings_menu(call.message.chat.id, message_id=call.message.message_id)
+    _open_main_settings_menu(chat_id, message_id=message_id)
 
 
 def set_notification_chat_id(call: types.CallbackQuery) -> None:

@@ -70,8 +70,8 @@ def files_menu_callback(call: types.CallbackQuery) -> None:
     files_menu(call)
 
 
-def auto_smm_delete(message: types.Message) -> None:
-    """Полная очистка данных AutoSMM после аварийного бэкапа."""
+def _delete_autosmm_data_for_chat(chat_id: int) -> None:
+    """Полная очистка данных AutoSMM для указанного чата после аварийного бэкапа."""
     prev_running = rt.RUNNING
     rt.RUNNING = False
 
@@ -83,7 +83,7 @@ def auto_smm_delete(message: types.Message) -> None:
     if not backup_path:
         rt.RUNNING = prev_running
         rt.bot.send_message(
-            message.chat.id,
+            chat_id,
             "❌ Не удалось создать аварийный бэкап. Очистка отменена.",
             reply_markup=_files_back_kb(),
             parse_mode="HTML",
@@ -92,7 +92,7 @@ def auto_smm_delete(message: types.Message) -> None:
 
     try:
         with open(backup_path, "rb") as backup_file:
-            rt.bot.send_document(message.chat.id, backup_file, caption="Аварийный бэкап AutoSMM перед очисткой")
+            rt.bot.send_document(chat_id, backup_file, caption="Аварийный бэкап AutoSMM перед очисткой")
     except Exception as ex:
         rt.logger.warning(f"Не удалось отправить аварийный бэкап пользователю: {ex}")
 
@@ -111,7 +111,12 @@ def auto_smm_delete(message: types.Message) -> None:
         txt = f"✅ Данные AutoSMM очищены.\n\nПеред очисткой создан аварийный бэкап:\n<code>{h(filename)}</code>\n\nРекомендуется перезапустить Cardinal."
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("◀️ В меню", callback_data="asmm:return_to_settings"))
-    rt.bot.send_message(message.chat.id, txt, reply_markup=kb, parse_mode="HTML")
+    rt.bot.send_message(chat_id, txt, reply_markup=kb, parse_mode="HTML")
+
+
+def auto_smm_delete(message: types.Message) -> None:
+    """Полная очистка данных AutoSMM после аварийного бэкапа."""
+    _delete_autosmm_data_for_chat(message.chat.id)
 
 
 def full_backup_prompt(call: types.CallbackQuery) -> None:
@@ -251,10 +256,7 @@ def full_autosmm_delete_confirm(call: types.CallbackQuery) -> None:
         except Exception as exc:
             rt.logger.debug(f"Could not clear cleanup confirmation keyboard: {exc}")
 
-    class _Msg:
-        chat = call.message.chat
-
-    auto_smm_delete(_Msg())
+    _delete_autosmm_data_for_chat(chat_id)
 
 
 def _send_log_file_async(chat_id: int, caption_prefix: str, on_empty_text: str = "Логи пока не найдены.") -> None:

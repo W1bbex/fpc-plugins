@@ -318,9 +318,12 @@ def _open_api_service_card(
 
 def api_settings_menu(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
-    _clear_step_handler(call.message.chat.id)
-    _clear_navigation_states(call.message.chat.id)
-    _open_api_menu(call.message.chat.id, message_id=call.message.message_id)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _clear_step_handler(chat_id)
+    _clear_navigation_states(chat_id)
+    _open_api_menu(chat_id, message_id=message_id)
 
 
 def _panels_back_kb() -> InlineKeyboardMarkup:
@@ -491,21 +494,27 @@ def process_apinum_change(message: types.Message, service_idx: int) -> None:
 
 def check_balance_func(call: types.CallbackQuery, service_idx: int) -> None:
     _safe_answer_callback(call, "🔄 Обновляю баланс...")
-    _clear_step_handler(call.message.chat.id)
-    _clear_navigation_states(call.message.chat.id)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _clear_step_handler(chat_id)
+    _clear_navigation_states(chat_id)
     _open_api_service_card(
-        call.message.chat.id,
+        chat_id,
         service_idx,
-        message_id=call.message.message_id,
+        message_id=message_id,
         force_refresh=True,
     )
 
 
 def refresh_api_balances_callback(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call, "🔄 Обновляю балансы...")
-    _clear_step_handler(call.message.chat.id)
-    _clear_navigation_states(call.message.chat.id)
-    _open_api_menu(call.message.chat.id, message_id=call.message.message_id, force_refresh=True)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _clear_step_handler(chat_id)
+    _clear_navigation_states(chat_id)
+    _open_api_menu(chat_id, message_id=message_id, force_refresh=True)
 
 
 def api_settings_callback(call: types.CallbackQuery) -> None:
@@ -516,10 +525,14 @@ def api_service_callback(call: types.CallbackQuery) -> None:
     idx_ = _parse_service_idx(call)
     if idx_ is None:
         return
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        _safe_answer_callback(call)
+        return
     _safe_answer_callback(call)
-    _clear_step_handler(call.message.chat.id)
-    _clear_navigation_states(call.message.chat.id)
-    _open_api_service_card(call.message.chat.id, idx_, message_id=call.message.message_id)
+    _clear_step_handler(chat_id)
+    _clear_navigation_states(chat_id)
+    _open_api_service_card(chat_id, idx_, message_id=message_id)
 
 
 def edit_apiurl(call: types.CallbackQuery) -> None:

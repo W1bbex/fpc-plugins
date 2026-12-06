@@ -337,21 +337,22 @@ def _register_telegram_callbacks(c_: Cardinal) -> None:
     for prefix, handler in _PREFIX_CALLBACK_ROUTES:
         _add_cb(handler, func=_make_prefix_cb_filter(prefix))
 
-    _add_cb(
-        edit_lot_callback,
-        func=lambda call: (
-            isinstance(getattr(call, "data", None), str)
-            and call.data.startswith("asmm:edit_lot_")
-            and not call.data.startswith("asmm:edit_lot_search_")
-        ),
-    )
-    _add_cb(
-        page_navigation,
-        func=lambda call: (
-            isinstance(getattr(call, "data", None), str)
-            and (call.data.startswith("asmm:prev_page_") or call.data.startswith("asmm:next_page_"))
-        ),
-    )
+    def _is_edit_lot_cb(call: types.CallbackQuery) -> bool:
+        data = call.data
+        return (
+            isinstance(data, str)
+            and data.startswith("asmm:edit_lot_")
+            and not data.startswith("asmm:edit_lot_search_")
+        )
+
+    def _is_page_nav_cb(call: types.CallbackQuery) -> bool:
+        data = call.data
+        return isinstance(data, str) and (
+            data.startswith("asmm:prev_page_") or data.startswith("asmm:next_page_")
+        )
+
+    _add_cb(edit_lot_callback, func=_is_edit_lot_cb)
+    _add_cb(page_navigation, func=_is_page_nav_cb)
 
     c_.telegram.msg_handler(auto_smm_settings, commands=["autosmm"])
     c_.telegram.msg_handler(send_chat_id, commands=["chatid"])

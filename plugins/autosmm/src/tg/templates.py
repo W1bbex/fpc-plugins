@@ -111,8 +111,11 @@ TEMPLATE_EDITOR_DEFS = {
 
 def edit_messages_menu(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
-    _clear_step_handler(call.message.chat.id)
-    _clear_navigation_states(call.message.chat.id)
+    chat_id, _, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _clear_step_handler(chat_id)
+    _clear_navigation_states(chat_id)
     text_ = """💬 <b>Тексты сообщений</b>
 
 Здесь настраиваются сообщения, которые видит покупатель.
@@ -200,7 +203,11 @@ def _show_template_editor_screen(chat_id: int, message_id: Optional[int], templa
 
 
 def _extract_template_meta(call: types.CallbackQuery, prefix: str) -> Tuple[str, Optional[Dict[str, Any]]]:
-    template_key = call.data.split(prefix, 1)[1]
+    data = call.data or ""
+    if prefix not in data:
+        edit_messages_menu(call)
+        return "", None
+    template_key = data.split(prefix, 1)[1]
     meta = _get_template_editor_def(template_key)
     if not meta:
         edit_messages_menu(call)
@@ -209,10 +216,13 @@ def _extract_template_meta(call: types.CallbackQuery, prefix: str) -> Tuple[str,
 
 def template_view_callback(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
     template_key, meta = _extract_template_meta(call, "asmm:template_view_")
     if not meta:
         return
-    _show_template_editor_screen(call.message.chat.id, call.message.message_id, template_key)
+    _show_template_editor_screen(chat_id, message_id, template_key)
 
 
 def template_edit_callback(call: types.CallbackQuery) -> None:
@@ -231,6 +241,9 @@ def template_edit_callback(call: types.CallbackQuery) -> None:
 
 def template_reset_prompt_callback(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None or message_id is None:
+        return
     template_key, meta = _extract_template_meta(call, "asmm:template_reset_prompt_")
     if not meta:
         return
@@ -240,8 +253,8 @@ def template_reset_prompt_callback(call: types.CallbackQuery) -> None:
     )
     _safe_edit_message_text(
         f"Сбросить стандартный текст?\n\n{meta.get('title')}",
-        call.message.chat.id,
-        call.message.message_id,
+        chat_id,
+        message_id,
         reply_markup=kb,
     )
 
@@ -255,7 +268,9 @@ def template_reset_confirm_callback(call: types.CallbackQuery) -> None:
         cfg.setdefault("messages", {})[template_key] = meta.get("default") or ""
         save_config(cfg)
     _safe_answer_callback(call, "Текст сброшен")
-    _show_template_editor_screen(call.message.chat.id, call.message.message_id, template_key)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is not None:
+        _show_template_editor_screen(chat_id, message_id, template_key)
 
 
 def process_template_text_change(message: types.Message, template_key: str) -> None:
@@ -278,28 +293,43 @@ def process_template_text_change(message: types.Message, template_key: str) -> N
 
 def edit_msg_payment(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
-    _show_template_editor_screen(call.message.chat.id, call.message.message_id, "after_payment")
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _show_template_editor_screen(chat_id, message_id, "after_payment")
 
 
 def edit_msg_confirmation(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
-    _show_template_editor_screen(call.message.chat.id, call.message.message_id, "after_confirmation")
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _show_template_editor_screen(chat_id, message_id, "after_confirmation")
 
 
 def edit_msg_link_confirm(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
-    _show_template_editor_screen(call.message.chat.id, call.message.message_id, "buyer_link_received_confirm")
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _show_template_editor_screen(chat_id, message_id, "buyer_link_received_confirm")
 
 
 def edit_msg_completion(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
-    _show_template_editor_screen(call.message.chat.id, call.message.message_id, "after_completed")
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None:
+        return
+    _show_template_editor_screen(chat_id, message_id, "after_completed")
 
 
 def reset_message_texts_prompt(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
+    chat_id, message_id, _ = _extract_call_ids(call)
+    if chat_id is None or message_id is None:
+        return
     kb = _inline_kb(("✅ Сбросить тексты", "asmm:reset_message_texts_confirm"), ("◀️ Назад", "asmm:edit_messages"))
-    _safe_edit_message_text("Сбросить стандартные тексты AutoSMM?", call.message.chat.id, call.message.message_id, reply_markup=kb)
+    _safe_edit_message_text("Сбросить стандартные тексты AutoSMM?", chat_id, message_id, reply_markup=kb)
 
 
 def reset_message_texts_confirm(call: types.CallbackQuery) -> None:

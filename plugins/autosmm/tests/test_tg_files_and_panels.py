@@ -1220,6 +1220,29 @@ class TgUiHardeningTests(unittest.TestCase):
         finally:
             rt.bot = orig_bot
 
+    def test_callback_handlers_tolerate_missing_message_or_data(self):
+        from src.tg import lots as tg_lots
+
+        fake_bot, calls = _make_fake_bot()
+        null_call = types.SimpleNamespace(id="cb-none", message=None, from_user=None, data=None)
+        orig_bot = rt.bot
+        try:
+            rt.bot = fake_bot
+            templates.edit_messages_menu(null_call)
+            templates.template_view_callback(null_call)
+            tg_lots.page_navigation(null_call)
+            files.full_autosmm_delete_confirm(null_call)
+            panels.api_settings_menu(null_call)
+            with mock.patch.object(settings, "_update_config_value") as update_mock:
+                settings.use_current_chat_for_notifications(null_call)
+                update_mock.assert_not_called()
+
+            self.assertEqual(calls["messages"], [])
+            self.assertEqual(calls["edits"], [])
+            self.assertGreaterEqual(len(calls["answers"]), 5)
+        finally:
+            rt.bot = orig_bot
+
 
 if __name__ == "__main__":
     unittest.main()
