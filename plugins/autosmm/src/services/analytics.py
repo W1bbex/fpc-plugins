@@ -518,7 +518,7 @@ def _analytics_update_order_charge_and_net(
     load_od = order_store.load_orders_data if order_store is not None else load_orders_data
     save_od = order_store.save_orders_data if order_store is not None else save_orders_data
     log_loader = load_log if load_log is not None else load_orders_log
-    orders_path = getattr(order_store, "ORDERS_PATH", rt.ORDERS_PATH) if order_store is not None else rt.ORDERS_PATH
+    orders_path = getattr(order_store, "ORDERS_PATH", rt.PATHS.orders_path) if order_store is not None else rt.PATHS.orders_path
 
     with lock:
         orders_data = load_od()
@@ -564,20 +564,33 @@ def _analytics_view_key(chat_id: Any, message_id: Any) -> Tuple[int, int]:
     return c_id, m_id
 
 
-def _set_analytics_view_mode(chat_id: Any, message_id: Any, mode: str) -> None:
+def _set_analytics_view_mode(
+    chat_id: Any,
+    message_id: Any,
+    mode: str,
+    *,
+    ui: Optional[rt.UiCache] = None,
+) -> None:
     normalized = "more" if str(mode or "").strip().lower() == "more" else "main"
     key = _analytics_view_key(chat_id, message_id)
-    with rt.CONTEXT_LOCK:
-        rt.ANALYTICS_VIEW_MODES[key] = {
+    target_ui = ui if ui is not None else rt.UI
+    with target_ui.context_lock:
+        target_ui.analytics_view_modes[key] = {
             "mode": normalized,
             "created_ts": time.time(),
         }
 
 
-def _get_analytics_view_mode(chat_id: Any, message_id: Any) -> str:
+def _get_analytics_view_mode(
+    chat_id: Any,
+    message_id: Any,
+    *,
+    ui: Optional[rt.UiCache] = None,
+) -> str:
     key = _analytics_view_key(chat_id, message_id)
-    with rt.CONTEXT_LOCK:
-        entry = rt.ANALYTICS_VIEW_MODES.get(key)
+    target_ui = ui if ui is not None else rt.UI
+    with target_ui.context_lock:
+        entry = target_ui.analytics_view_modes.get(key)
         if isinstance(entry, dict):
             entry = dict(entry)
     if isinstance(entry, dict):

@@ -66,7 +66,7 @@ def _show_lot_card(
         if message_id is not None:
             _safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_missing)
         else:
-            rt.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb_missing)
+            rt.STATE.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb_missing)
         return
 
     if not back_callback:
@@ -130,7 +130,7 @@ def _show_lot_card(
     if message_id is not None:
         _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
     else:
-        rt.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
+        rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
 
 
 def cycle_link_fmt_callback(call: types.CallbackQuery) -> None:
@@ -156,7 +156,7 @@ def cycle_link_fmt_callback(call: types.CallbackQuery) -> None:
             new_fmt = order_formats[next_idx]
             lot_map[lot_key]["link_format"] = new_fmt
             cfg["lot_mapping"] = lot_map
-            save_config(cfg)
+            save_config(cfg, state=rt.STATE)
 
     if new_fmt is None:
         _safe_answer_callback(call, "❌ Лот не найден")
@@ -189,7 +189,7 @@ def _start_lot_edit_flow(call: types.CallbackQuery, lot_key: str, mode: str, pro
             reply_markup=_build_lot_input_keyboard(),
         ) or call.message
     else:
-        msg_ = rt.bot.send_message(
+        msg_ = rt.STATE.bot.send_message(
             chat_id,
             prompt_text,
             parse_mode="HTML",
@@ -229,7 +229,7 @@ def _finish_lot_edit(message: types.Message, lot_key: str, success_text: str) ->
     )
     state = _get_lot_input_state(message.chat.id) or {}
     _clear_lot_input_state(message.chat.id)
-    rt.bot.send_message(message.chat.id, success_text, parse_mode="HTML")
+    rt.STATE.bot.send_message(message.chat.id, success_text, parse_mode="HTML")
     _show_lot_card(
         message.chat.id,
         lot_key,
@@ -244,7 +244,7 @@ def _repeat_lot_edit_flow(chat_id: int, error_text: str = "") -> None:
     if not state:
         return
     text_ = f"{error_text}\n\n{state['prompt_text']}" if error_text else state["prompt_text"]
-    msg_ = rt.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=_build_lot_input_keyboard())
+    msg_ = rt.STATE.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=_build_lot_input_keyboard())
     _register_guarded_step_handler(
         msg_,
         state["next_handler"],
@@ -275,7 +275,7 @@ def _apply_lot_field_update(
                 target_lot = lot_map[lot_key]
                 target_lot[field_name] = value
                 cfg["lot_mapping"] = lot_map
-                reindex_lots(cfg)
+                reindex_lots(cfg, state=rt.STATE)
                 updated_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is target_lot), lot_key)
 
     if error_action is not None:
@@ -284,7 +284,7 @@ def _apply_lot_field_update(
             _repeat_lot_edit_flow(message.chat.id, msg_text)
         else:
             _clear_lot_input_state(message.chat.id)
-            rt.bot.send_message(
+            rt.STATE.bot.send_message(
                 message.chat.id,
                 msg_text,
                 parse_mode="HTML",
@@ -355,11 +355,11 @@ def process_fallback_snum_change(message: types.Message, lot_key: str) -> None:
                 target_lot["fallback_service_number"] = None
                 target_lot["fallback_service_id"] = None
                 cfg["lot_mapping"] = lot_map
-                reindex_lots(cfg)
+                reindex_lots(cfg, state=rt.STATE)
                 updated_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is target_lot), lot_key)
         if not lot_found:
             _clear_lot_input_state(message.chat.id)
-            rt.bot.send_message(
+            rt.STATE.bot.send_message(
                 message.chat.id,
                 f"❌ Лот {h(lot_key)} не найден.",
                 parse_mode="HTML",
@@ -394,11 +394,11 @@ def process_fallback_id_change(message: types.Message, lot_key: str) -> None:
                 target_lot = lot_map[lot_key]
                 target_lot["fallback_service_id"] = None
                 cfg["lot_mapping"] = lot_map
-                reindex_lots(cfg)
+                reindex_lots(cfg, state=rt.STATE)
                 updated_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is target_lot), lot_key)
         if not lot_found:
             _clear_lot_input_state(message.chat.id)
-            rt.bot.send_message(
+            rt.STATE.bot.send_message(
                 message.chat.id,
                 f"❌ Лот {h(lot_key)} не найден.",
                 parse_mode="HTML",
@@ -428,7 +428,7 @@ def process_new_lot_id_step(message: types.Message) -> None:
         return
 
     try:
-        lot_fields = rt.cardinal_instance.account.get_lot_fields(lot_id)
+        lot_fields = rt.STATE.cardinal_instance.account.get_lot_fields(lot_id)
         name = lot_fields.fields.get("fields[summary][ru]", "Без названия")
     except Exception as e:
         _repeat_ui_input_flow(message.chat.id, f"❌ Не удалось получить данные лота: {h(e)}")
@@ -457,12 +457,12 @@ def process_new_lot_id_step(message: types.Message) -> None:
         }
         lot_map[new_lot_key] = new_lot_entry
         cfg["lot_mapping"] = lot_map
-        reindex_lots(cfg)
+        reindex_lots(cfg, state=rt.STATE)
         final_lot_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is new_lot_entry), new_lot_key)
         page_ = max(0, ((len(cfg.get("lot_mapping") or lot_map) - 1) // 10))
     _clear_ui_input_state(message.chat.id)
     _set_lot_page_context(message.chat.id, page_)
-    rt.bot.send_message(message.chat.id, f"✅ Добавлен новый лот {h(final_lot_key)} с названием: {h(name)}", parse_mode="HTML")
+    rt.STATE.bot.send_message(message.chat.id, f"✅ Добавлен новый лот {h(final_lot_key)} с названием: {h(name)}", parse_mode="HTML")
     _show_lot_card(
         message.chat.id,
         final_lot_key,
@@ -544,7 +544,7 @@ def clear_fallback_callback(call: types.CallbackQuery) -> None:
         target_lot["fallback_service_number"] = None
         target_lot["fallback_service_id"] = None
         cfg["lot_mapping"] = lot_map
-        reindex_lots(cfg)
+        reindex_lots(cfg, state=rt.STATE)
         updated_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is target_lot), lot_key)
 
     card_ctx = _get_lot_card_context(chat_id) or {}

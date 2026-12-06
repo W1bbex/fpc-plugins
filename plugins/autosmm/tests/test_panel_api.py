@@ -166,3 +166,165 @@ class PanelApiHardeningTests(unittest.TestCase):
         )
         self.assertNotIn(secret, sanitized)
 
+    def test_panel_api_status_normalization_and_unknown_error_classification(self):
+        self.assertEqual(panel_status_parser._normalize_runtime_status("Partially Completed"), "partial")
+        self.assertEqual(panel_status_parser._normalize_runtime_status("Completed"), "completed")
+
+        err_status = panel_errors._classify_panel_api_result(
+            action="status",
+            payload={"error": "Unexpected panel error"},
+            raw_text='{"error":"Unexpected panel error"}',
+        )
+        self.assertEqual(err_status["error"], "unknown")
+        self.assertEqual(err_status["error_class"], "UNKNOWN_ERROR")
+
+    def test_panel_api_rate_limit_classification_on_429_and_text(self):
+        rate_429 = panel_errors._classify_panel_api_result(
+            action="status",
+            response=SimpleNamespace(status_code=429),
+            payload={"error": "Too many requests"},
+            raw_text='{"error":"Too many requests"}',
+        )
+        self.assertEqual(rate_429["error"], "rate_limited")
+        self.assertEqual(rate_429["error_class"], "TRANSPORT_ERROR")
+
+        rate_txt = panel_errors._classify_panel_api_result(
+            action="add",
+            response=SimpleNamespace(status_code=200),
+            payload={"error": "Rate limit exceeded"},
+            raw_text='{"error":"Rate limit exceeded"}',
+        )
+        self.assertEqual(rate_txt["error"], "rate_limited")
+
+    def test_panel_http_redacts_api_key_in_debug_logs(self):
+        import logging
+
+        secret = "SUPER_SECRET_KEY_VALUE_123456"
+        records = []
+
+        class _MemHandler(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        logger = logging.getLogger("FPC.autosmm")
+        orig_level = logger.level
+        handler = _MemHandler()
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
+        fake_resp = SimpleNamespace(
+            status_code=200,
+            text=f'{{"error":"bad key={secret} token {secret}"}}',
+            json=lambda: {"error": f"bad key={secret}"},
+        )
+        try:
+            with patch("src.core.panel_http.requests.post", return_value=fake_resp):
+                panel_http._panel_api_json(
+                    f"https://panel.example/api/v2?key={secret}",
+                    {"key": secret, "action": "status", "order": 1},
+                    timeout=5,
+                )
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(orig_level)
+        joined_logs = "\n".join(records)
+        self.assertNotIn(secret, joined_logs)
+
+    def test_transport_error_balance_note_handles_nan_balance(self):
+        _note, risk_status = panel_errors._build_transport_error_balance_note(
+            {"ok": True, "balance": float("nan"), "currency": "RUB"},
+            {"ok": True, "balance": 10.0, "currency": "RUB"},
+        )
+        self.assertEqual(risk_status, "manual_check_balance_unavailable")
+
+    def test_extract_service_credentials_rejects_ftp_scheme(self):
+        bad_url, bad_key, bad_err = panel_api._extract_service_credentials(
+            {"services": {"1": {"api_url": "ftp://panel.example/api/v2", "api_key": "REALKEY12345"}}},
+            1,
+        )
+        self.assertIsNone(bad_url)
+        self.assertEqual(bad_key, "")
+        self.assertTrue(bool(bad_err))
+
+    def test_panel_api_request_rejects_url_with_userinfo(self):
+        with patch("src.core.panel_http.requests.post") as post_mock:
+            with self.assertRaises(ValueError):
+                panel_http._panel_api_request("https://user@panel.example/api/v2", {"action": "balance"})
+            post_mock.assert_not_called()
+
+    def test_normalize_runtime_status_maps_refunded_to_canceled(self):
+        self.assertEqual(panel_status_parser._normalize_runtime_status("Refunded"), "canceled")
+        self.assertEqual(panel_status_parser._normalize_runtime_status("partially refunded"), "partial")
+        self.assertEqual(panel_status_parser._normalize_runtime_status("order refunded"), "canceled")
+
+    def test_finalize_created_order_normalizes_prefixed_api_key(self):
+        from src.core import panel_submission_outcomes
+
+        with (
+            patch.object(panel_submission_outcomes, "persist_created_order_records"),
+            patch.object(panel_submission_outcomes, "schedule_single_panel_balance_refresh"),
+            patch.object(panel_submission_outcomes, "get_order_data", return_value={"order_id": "FP-KEY"}),
+            patch.object(panel_submission_outcomes, "_is_order_refundedish", return_value=False),
+            patch.object(panel_submission_outcomes, "check_order_status"),
+            patch.object(panel_submission_outcomes, "send_buyer_order_confirmation"),
+            patch.object(panel_submission_outcomes, "send_order_started_notification") as notify_mock,
+        ):
+            panel_submission_outcomes.finalize_created_order(
+                c=SimpleNamespace(),
+                cfg={"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "api_key=CLEANKEY123"}}},
+                order_id_funpay="FP-KEY",
+                buyer_chat_id=100,
+                panel_order_id=999,
+                link_="https://t.me/test",
+                lot_price=10.0,
+                real_amount=100,
+                service_number=1,
+            )
+        notify_mock.assert_called_once()
+        self.assertEqual(notify_mock.call_args.args[4], "CLEANKEY123")
+
+    def test_panel_service_config_and_smm_order_dto_contracts(self):
+        from src.models import OrderRecord, PanelServiceConfig, SmmOrderDTO
+
+        panel_cfg = PanelServiceConfig.from_dict(
+            {
+                "api_url": "https://panel.example.com/api/v2",
+                "api_key": "secret123",
+                "name": "Main Panel",
+                "currency": "rub",
+            }
+        )
+        self.assertEqual(panel_cfg.api_url, "https://panel.example.com/api/v2")
+        self.assertEqual(panel_cfg["api_key"], "secret123")
+        self.assertEqual(panel_cfg.get("currency"), "RUB")
+        self.assertEqual(panel_cfg.to_dict()["name"], "Main Panel")
+
+        app_cfg = {"services": {"1": panel_cfg}}
+        url, key, err = panel_api._extract_service_credentials(app_cfg, 1)
+        self.assertIsNone(err)
+        self.assertEqual(url, "https://panel.example.com/api/v2")
+        self.assertEqual(key, "secret123")
+
+        order_rec = OrderRecord(
+            order_id="ORD-99",
+            buyer_username="customer1",
+            lot_title="Followers",
+            service_number=1,
+            panel_order_id=5555,
+            status="processing",
+            quantity=100,
+            total_quantity=100,
+            done_quantity=60,
+            left_quantity=40,
+            progress_percent=60,
+        )
+        dto = order_rec.to_dto()
+        self.assertIsInstance(dto, SmmOrderDTO)
+        self.assertEqual(dto.order_id, "ORD-99")
+        self.assertEqual(dto["panel_order_id"], 5555)
+        self.assertEqual(dto.get("buyer_username"), "customer1")
+        self.assertEqual(dto.done_quantity, 60)
+        self.assertEqual(dto.progress_percent, 60)
+        serialized = dto.to_dict()
+        self.assertEqual(serialized["order_id"], "ORD-99")
+        self.assertEqual(serialized["quantity"], 100)
+

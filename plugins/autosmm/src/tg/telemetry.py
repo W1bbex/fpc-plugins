@@ -37,7 +37,7 @@ from .common import (
 
 def _build_telemetry_consent_text(c: Optional[Cardinal] = None) -> str:
     try:
-        anonymous_install_id = _get_anonymous_install_id(c or rt.cardinal_instance)
+        anonymous_install_id = _get_anonymous_install_id(c or rt.STATE.cardinal_instance)
     except ValueError:
         anonymous_install_id = "будет сформирован после получения FunPay username и FunPay ID"
 
@@ -133,9 +133,9 @@ def _show_telemetry_gate(chat_id: int, message_id: Optional[int] = None) -> None
     if _get_telemetry_consent_state() is False:
         text_value, kb = _build_telemetry_refuse_text(), _build_telemetry_refuse_keyboard()
     else:
-        text_value, kb = _build_telemetry_consent_text(rt.cardinal_instance), _build_telemetry_consent_keyboard()
+        text_value, kb = _build_telemetry_consent_text(rt.STATE.cardinal_instance), _build_telemetry_consent_keyboard()
     if message_id is None:
-        rt.bot.send_message(chat_id, clean_tg_text(text_value), parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+        rt.STATE.bot.send_message(chat_id, clean_tg_text(text_value), parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
     else:
         _safe_edit_message_text(clean_tg_text(text_value), chat_id, message_id, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
 
@@ -145,7 +145,7 @@ def telemetry_accept_callback(call: types.CallbackQuery) -> None:
     _safe_answer_callback(call)
     _set_telemetry_consent(True)
     _dispatch_navigation_callback(call, "asmm:return_to_settings")
-    _maybe_send_telemetry_ping(rt.cardinal_instance, force=True)
+    _maybe_send_telemetry_ping(rt.STATE.cardinal_instance, force=True)
 
 
 def telemetry_refuse_callback(call: types.CallbackQuery) -> None:

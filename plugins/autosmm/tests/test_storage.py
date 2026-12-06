@@ -19,12 +19,12 @@ class RuntimeStorageTests(unittest.TestCase):
             base = Path(directory)
             cfg_path = base / "auto_lots.json"
             bak_path = base / "auto_lots.json.bak"
-            orig_config = dict(rt.config)
-            orig_lot_mapping = dict(rt.lot_mapping)
+            orig_config = dict(rt.STATE.config)
+            orig_lot_mapping = dict(rt.STATE.lot_mapping)
             try:
                 with (
-                    mock.patch.object(rt, "CONFIG_PATH", str(cfg_path)),
-                    mock.patch.object(rt, "CONFIG_BAK_PATH", str(bak_path)),
+                    mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                    mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
                 ):
                     config = storage.load_config()
                     config["lot_mapping"]["lot_1"] = {"service_id": 7}
@@ -36,10 +36,10 @@ class RuntimeStorageTests(unittest.TestCase):
                     self.assertEqual(recovered["lot_mapping"]["lot_1"]["service_id"], 7)
                     self.assertTrue(bak_path.exists())
             finally:
-                rt.config.clear()
-                rt.config.update(orig_config)
-                rt.lot_mapping.clear()
-                rt.lot_mapping.update(orig_lot_mapping)
+                rt.STATE.config.clear()
+                rt.STATE.config.update(orig_config)
+                rt.STATE.lot_mapping.clear()
+                rt.STATE.lot_mapping.update(orig_lot_mapping)
 
     def test_legacy_json_to_sqlite_migration_merges_orders_runtime_log_and_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -146,7 +146,7 @@ class RuntimeStorageTests(unittest.TestCase):
     def test_order_upsert_partial_update_and_model_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage.upsert_order_data(
                     10,
                     "order-1",
@@ -198,7 +198,7 @@ class RuntimeStorageTests(unittest.TestCase):
     def test_concurrent_order_upserts_and_updates_preserve_all_records(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 errors = []
                 barrier = threading.Barrier(8)
 
@@ -244,7 +244,7 @@ class RuntimeStorageTests(unittest.TestCase):
     def test_delete_orders_preserves_kv_state(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage.update_state_fields(telemetry_consent=True, custom_flag="keep")
                 storage.upsert_order_data(1, "FP-1", 101, "pending", 10.0, "https://t.me/a", 10, 1)
                 deleted = storage.delete_orders_data()
@@ -261,15 +261,15 @@ class RuntimeStorageTests(unittest.TestCase):
             bak_path = base / "auto_lots.json.bak"
             links_path = base / "valid_link.json"
             backups_dir = base / "backups"
-            orig_config = dict(rt.config)
-            orig_lot_mapping = dict(rt.lot_mapping)
+            orig_config = dict(rt.STATE.config)
+            orig_lot_mapping = dict(rt.STATE.lot_mapping)
             try:
                 with (
-                    mock.patch.object(rt, "DB_PATH", str(db_path)),
-                    mock.patch.object(rt, "CONFIG_PATH", str(cfg_path)),
-                    mock.patch.object(rt, "CONFIG_BAK_PATH", str(bak_path)),
-                    mock.patch.object(rt, "VALID_LINKS_PATH", str(links_path)),
-                    mock.patch.object(rt, "AUTOSMM_BACKUPS_DIR", str(backups_dir)),
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                    mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                    mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+                    mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
                 ):
                     cfg_path.write_text(json.dumps({"lot_mapping": {"lot_1": {"name": "VIP"}}, "services": {}}), encoding="utf-8")
                     links_path.write_text(json.dumps(["t.me"]), encoding="utf-8")
@@ -306,10 +306,10 @@ class RuntimeStorageTests(unittest.TestCase):
                     self.assertEqual(restored_v1["refund_source"], "v1_backup")
                     self.assertFalse(storage._load_autosmm_state()["telemetry_consent"])
             finally:
-                rt.config.clear()
-                rt.config.update(orig_config)
-                rt.lot_mapping.clear()
-                rt.lot_mapping.update(orig_lot_mapping)
+                rt.STATE.config.clear()
+                rt.STATE.config.update(orig_config)
+                rt.STATE.lot_mapping.clear()
+                rt.STATE.lot_mapping.update(orig_lot_mapping)
 
     def test_safe_write_json_concurrent_writes_and_error_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -404,7 +404,7 @@ class RuntimeStorageTests(unittest.TestCase):
             conn.commit()
             conn.close()
 
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 db.init_db(str(db_path))
                 check_conn = sqlite3.connect(str(db_path))
                 cols = {row[1] for row in check_conn.execute("PRAGMA table_info(orders)").fetchall()}
@@ -442,15 +442,15 @@ class RuntimeStorageTests(unittest.TestCase):
             bak_path = base / "auto_lots.json.bak"
             links_path = base / "valid_link.json"
             backups_dir = base / "backups"
-            orig_config = dict(rt.config)
-            orig_lot_mapping = dict(rt.lot_mapping)
+            orig_config = dict(rt.STATE.config)
+            orig_lot_mapping = dict(rt.STATE.lot_mapping)
             try:
                 with (
-                    mock.patch.object(rt, "DB_PATH", str(db_path)),
-                    mock.patch.object(rt, "CONFIG_PATH", str(cfg_path)),
-                    mock.patch.object(rt, "CONFIG_BAK_PATH", str(bak_path)),
-                    mock.patch.object(rt, "VALID_LINKS_PATH", str(links_path)),
-                    mock.patch.object(rt, "AUTOSMM_BACKUPS_DIR", str(backups_dir)),
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                    mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                    mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+                    mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
                 ):
                     cfg_path.write_text(json.dumps({"marker": "old_cfg", "services": {}, "lot_mapping": {}}), encoding="utf-8")
                     links_path.write_text(json.dumps(["t.me"]), encoding="utf-8")
@@ -476,10 +476,10 @@ class RuntimeStorageTests(unittest.TestCase):
                     self.assertIsNotNone(storage.get_order_data("FP-OLD"))
                     self.assertIsNone(storage.get_order_data("FP-NEW"))
             finally:
-                rt.config.clear()
-                rt.config.update(orig_config)
-                rt.lot_mapping.clear()
-                rt.lot_mapping.update(orig_lot_mapping)
+                rt.STATE.config.clear()
+                rt.STATE.config.update(orig_config)
+                rt.STATE.lot_mapping.clear()
+                rt.STATE.lot_mapping.update(orig_lot_mapping)
 
 
 
@@ -490,20 +490,20 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import db, storage
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 db1 = str(Path(tmp) / "one.db")
                 db2 = str(Path(tmp) / "two.db")
                 self.assertIsNot(db.get_db_lock(db1), db.get_db_lock(db2))
 
-                rt.DB_PATH = db1
+                rt.PATHS.db_path = db1
                 with storage.ORDERS_LOCK:
                     self.assertTrue(storage.ORDERS_LOCK._is_owned())
-                    rt.DB_PATH = db2
+                    rt.PATHS.db_path = db2
                 self.assertFalse(storage.ORDERS_LOCK._is_owned())
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_legacy_migration_flag_prevents_resurrection_of_deleted_orders(self):
         import json
@@ -513,12 +513,12 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import db, db_orders, db_state, storage
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
                 db_path = str(tmp_path / "autosmm.db")
-                rt.DB_PATH = db_path
+                rt.PATHS.db_path = db_path
                 db.init_db(db_path)
                 db_state.update_state_fields(legacy_json_migrated_at="1000.0")
 
@@ -529,28 +529,28 @@ class StorageResilienceTests(unittest.TestCase):
                 )
                 unused = str(tmp_path / "unused.json")
                 with (
-                    mock.patch.object(rt, "BASE_STORAGE_DIR", tmp_path),
-                    mock.patch.object(rt, "CONFIG_PATH", str(tmp_path / "auto_lots.json")),
-                    mock.patch.object(rt, "VALID_LINKS_PATH", str(tmp_path / "valid_link.json")),
-                    mock.patch.object(rt, "ORDERS_PATH", str(tmp_path / "auto_smm_orders.json")),
-                    mock.patch.object(rt, "ORDERS_DATA_PATH", str(tmp_path / "orders_data.json")),
-                    mock.patch.object(rt, "ORDERS_RUNTIME_PATH", str(tmp_path / "orders_runtime.json")),
-                    mock.patch.object(rt, "AUTOSMM_STATE_PATH", str(tmp_path / "auto_smm_state.json")),
-                    mock.patch.object(rt, "LEGACY_CONFIG_PATH", unused),
-                    mock.patch.object(rt, "LEGACY_VALID_LINKS_PATH", unused),
-                    mock.patch.object(rt, "LEGACY_ORDERS_PATH", str(legacy_orders)),
-                    mock.patch.object(rt, "LEGACY_ORDERS_DATA_PATH", unused),
-                    mock.patch.object(rt, "LEGACY_ORDERS_RUNTIME_PATH", unused),
-                    mock.patch.object(rt, "LEGACY_AUTOSMM_STATE_PATH", unused),
-                    mock.patch.object(rt, "LOGS_DIR", str(tmp_path / "logs")),
-                    mock.patch.object(rt, "BACKUPS_DIR", str(tmp_path / "backups")),
+                    mock.patch.object(rt.PATHS, "base_storage_dir", tmp_path),
+                    mock.patch.object(rt.PATHS, "config_path", str(tmp_path / "auto_lots.json")),
+                    mock.patch.object(rt.PATHS, "valid_links_path", str(tmp_path / "valid_link.json")),
+                    mock.patch.object(rt.PATHS, "orders_path", str(tmp_path / "auto_smm_orders.json")),
+                    mock.patch.object(rt.PATHS, "orders_data_path", str(tmp_path / "orders_data.json")),
+                    mock.patch.object(rt.PATHS, "orders_runtime_path", str(tmp_path / "orders_runtime.json")),
+                    mock.patch.object(rt.PATHS, "autosmm_state_path", str(tmp_path / "auto_smm_state.json")),
+                    mock.patch.object(rt.PATHS, "legacy_config_path", unused),
+                    mock.patch.object(rt.PATHS, "legacy_valid_links_path", unused),
+                    mock.patch.object(rt.PATHS, "legacy_orders_path", str(legacy_orders)),
+                    mock.patch.object(rt.PATHS, "legacy_orders_data_path", unused),
+                    mock.patch.object(rt.PATHS, "legacy_orders_runtime_path", unused),
+                    mock.patch.object(rt.PATHS, "legacy_autosmm_state_path", unused),
+                    mock.patch.object(rt.PATHS, "logs_dir", str(tmp_path / "logs")),
+                    mock.patch.object(rt.PATHS, "backups_dir", str(tmp_path / "backups")),
                 ):
                     storage.migrate_autosmm_files_from_legacy_if_needed()
 
                 self.assertIsNone(db_orders.get_order("FP-GHOST"))
                 self.assertFalse(legacy_orders.exists())
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_backup_validation_uniqueness_and_config_bak_rollback(self):
         import json
@@ -561,30 +561,30 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import backups, db
 
-        orig_db = rt.DB_PATH
-        orig_cfg = rt.CONFIG_PATH
-        orig_bak = rt.CONFIG_BAK_PATH
-        orig_links = rt.VALID_LINKS_PATH
-        orig_baks_dir = rt.BACKUPS_DIR
+        orig_db = rt.PATHS.db_path
+        orig_cfg = rt.PATHS.config_path
+        orig_bak = rt.PATHS.config_bak_path
+        orig_links = rt.PATHS.valid_links_path
+        orig_baks_dir = rt.PATHS.backups_dir
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
-                rt.DB_PATH = str(tmp_path / "autosmm.db")
-                rt.CONFIG_PATH = str(tmp_path / "config.json")
-                rt.CONFIG_BAK_PATH = str(tmp_path / "config.json.bak")
-                rt.VALID_LINKS_PATH = str(tmp_path / "valid_link.json")
-                rt.BACKUPS_DIR = str(tmp_path / "backups")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(tmp_path / "autosmm.db")
+                rt.PATHS.config_path = str(tmp_path / "config.json")
+                rt.PATHS.config_bak_path = str(tmp_path / "config.json.bak")
+                rt.PATHS.valid_links_path = str(tmp_path / "valid_link.json")
+                rt.PATHS.backups_dir = str(tmp_path / "backups")
+                db.init_db(rt.PATHS.db_path)
 
-                Path(rt.CONFIG_PATH).write_text(
+                Path(rt.PATHS.config_path).write_text(
                     json.dumps({"services": {"1": {"api_key": "old"}}, "lot_mapping": {}}),
                     encoding="utf-8",
                 )
-                Path(rt.CONFIG_BAK_PATH).write_text(
+                Path(rt.PATHS.config_bak_path).write_text(
                     json.dumps({"services": {"1": {"api_key": "orig_bak"}}, "lot_mapping": {}}),
                     encoding="utf-8",
                 )
-                Path(rt.VALID_LINKS_PATH).write_text(json.dumps(["t.me"]), encoding="utf-8")
+                Path(rt.PATHS.valid_links_path).write_text(json.dumps(["t.me"]), encoding="utf-8")
 
                 bad_wrapper = {
                     "autosmm_backup_version": 2,
@@ -601,7 +601,7 @@ class StorageResilienceTests(unittest.TestCase):
                 real_replace = os.replace
 
                 def _fail_bak_replace(src, dst):
-                    if os.path.abspath(dst) == os.path.abspath(rt.CONFIG_BAK_PATH):
+                    if os.path.abspath(dst) == os.path.abspath(rt.PATHS.config_bak_path):
                         raise OSError("disk full on bak")
                     return real_replace(src, dst)
 
@@ -617,14 +617,14 @@ class StorageResilienceTests(unittest.TestCase):
                 with mock.patch.object(os, "replace", side_effect=_fail_bak_replace):
                     ok_restore, _msg_restore = backups._restore_backup_wrapper(valid_wrapper)
                 self.assertFalse(ok_restore)
-                self.assertIn("orig_bak", Path(rt.CONFIG_BAK_PATH).read_text(encoding="utf-8"))
-                self.assertIn("old", Path(rt.CONFIG_PATH).read_text(encoding="utf-8"))
+                self.assertIn("orig_bak", Path(rt.PATHS.config_bak_path).read_text(encoding="utf-8"))
+                self.assertIn("old", Path(rt.PATHS.config_path).read_text(encoding="utf-8"))
         finally:
-            rt.DB_PATH = orig_db
-            rt.CONFIG_PATH = orig_cfg
-            rt.CONFIG_BAK_PATH = orig_bak
-            rt.VALID_LINKS_PATH = orig_links
-            rt.BACKUPS_DIR = orig_baks_dir
+            rt.PATHS.db_path = orig_db
+            rt.PATHS.config_path = orig_cfg
+            rt.PATHS.config_bak_path = orig_bak
+            rt.PATHS.valid_links_path = orig_links
+            rt.PATHS.backups_dir = orig_baks_dir
 
     def test_db_uses_normal_synchronous_and_readonly_schema_check(self):
         import sqlite3
@@ -633,11 +633,11 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import db
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 db_path = str(Path(tmp) / "autosmm.db")
-                rt.DB_PATH = db_path
+                rt.PATHS.db_path = db_path
                 db.init_db(db_path)
 
                 with db._connect(db_path) as conn:
@@ -650,7 +650,7 @@ class StorageResilienceTests(unittest.TestCase):
                 finally:
                     ro_conn.close()
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_save_orders_log_preserves_fields_and_returns_bool_on_error(self):
         import sqlite3
@@ -660,11 +660,11 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import db, db_orders, storage
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(
                     100,
                     "FP-KEEP-1",
@@ -694,7 +694,7 @@ class StorageResilienceTests(unittest.TestCase):
                 ):
                     self.assertIs(storage.save_orders_log([{"order_id": "FP-KEEP-1", "status": "x"}]), False)
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_reset_valid_links_skips_migrated_flag_when_persistence_fails(self):
         import tempfile
@@ -703,17 +703,17 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import db, storage
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 with mock.patch.object(storage, "save_valid_links", return_value=False):
                     links = storage.reset_valid_links_to_defaults()
                 self.assertIsInstance(links, list)
                 self.assertFalse(storage._valid_links_defaults_migrated())
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_migrations_merge_handles_broken_float_values(self):
         from src.storage import migrations
@@ -735,17 +735,17 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import db, db_orders, db_state, storage
 
-        orig_db = rt.DB_PATH
-        orig_cfg = dict(rt.config)
-        orig_lots = dict(rt.lot_mapping)
+        orig_db = rt.PATHS.db_path
+        orig_cfg = dict(rt.STATE.config)
+        orig_lots = dict(rt.STATE.lot_mapping)
         try:
-            rt.config["stale_unused_key"] = "old_val"
+            rt.STATE.config["stale_unused_key"] = "old_val"
             storage._sync_runtime_config_refs({"services": {}, "lot_mapping": {}})
-            self.assertNotIn("stale_unused_key", rt.config)
+            self.assertNotIn("stale_unused_key", rt.STATE.config)
 
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 inserted = db_state.import_legacy_snapshot(
                     [
                         "corrupted_string",
@@ -758,11 +758,11 @@ class StorageResilienceTests(unittest.TestCase):
                 self.assertEqual(inserted, 1)
                 self.assertIsNotNone(db_orders.get_order("FP-VALID-SNAP"))
         finally:
-            rt.DB_PATH = orig_db
-            rt.config.clear()
-            rt.config.update(orig_cfg)
-            rt.lot_mapping.clear()
-            rt.lot_mapping.update(orig_lots)
+            rt.PATHS.db_path = orig_db
+            rt.STATE.config.clear()
+            rt.STATE.config.update(orig_cfg)
+            rt.STATE.lot_mapping.clear()
+            rt.STATE.lot_mapping.update(orig_lots)
 
     def test_wal_read_only_queries_do_not_acquire_db_lock_or_run_ddl(self):
         import sqlite3
@@ -773,15 +773,15 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import db, db_orders, db_state
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(101, "FP-RO-1", 555, "pending", 90.0, "https://t.me/a", 100, 1)
                 db_state.save_state({"custom_flag": "ok"})
 
-                lock = db.get_db_lock(rt.DB_PATH)
+                lock = db.get_db_lock(rt.PATHS.db_path)
                 read_results = {}
                 read_errors = []
 
@@ -805,14 +805,14 @@ class StorageResilienceTests(unittest.TestCase):
                 self.assertEqual(len(read_results["orders"]), 1)
                 self.assertEqual(read_results["state"]["custom_flag"], "ok")
 
-                with db._connect(rt.DB_PATH, read_only=True) as ro_conn:
+                with db._connect(rt.PATHS.db_path, read_only=True) as ro_conn:
                     with self.assertRaises(sqlite3.OperationalError):
                         ro_conn.execute("DELETE FROM orders WHERE order_id = ?", ("FP-RO-1",))
 
-                db.invalidate_schema_cache(rt.DB_PATH)
-                self.assertFalse(db._is_db_schema_cached(rt.DB_PATH))
+                db.invalidate_schema_cache(rt.PATHS.db_path)
+                self.assertFalse(db._is_db_schema_cached(rt.PATHS.db_path))
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_read_log_export_bytes_missing_file_raises_filenotfound(self):
         import tempfile
@@ -820,14 +820,14 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import storage
 
-        orig_log = rt.LOG_PATH
+        orig_log = rt.PATHS.log_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.LOG_PATH = str(Path(tmp) / "missing.log")
+                rt.PATHS.log_path = str(Path(tmp) / "missing.log")
                 with self.assertRaises(FileNotFoundError):
                     storage.read_log_export_bytes()
         finally:
-            rt.LOG_PATH = orig_log
+            rt.PATHS.log_path = orig_log
 
     def test_load_config_preserves_live_file_on_transient_oserror(self):
         import builtins
@@ -838,10 +838,10 @@ class StorageResilienceTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import config_storage
 
-        orig_cfg_path = rt.CONFIG_PATH
-        orig_bak_path = rt.CONFIG_BAK_PATH
-        orig_config = dict(rt.config)
-        orig_lots = dict(rt.lot_mapping)
+        orig_cfg_path = rt.PATHS.config_path
+        orig_bak_path = rt.PATHS.config_bak_path
+        orig_config = dict(rt.STATE.config)
+        orig_lots = dict(rt.STATE.lot_mapping)
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 cfg_path = Path(tmp) / "auto_lots.json"
@@ -852,10 +852,10 @@ class StorageResilienceTests(unittest.TestCase):
                 }
                 cfg_path.write_text(json.dumps(live_payload), encoding="utf-8")
 
-                rt.CONFIG_PATH = str(cfg_path)
-                rt.CONFIG_BAK_PATH = str(bak_path)
-                rt.config.clear()
-                rt.lot_mapping.clear()
+                rt.PATHS.config_path = str(cfg_path)
+                rt.PATHS.config_bak_path = str(bak_path)
+                rt.STATE.config.clear()
+                rt.STATE.lot_mapping.clear()
 
                 real_open = builtins.open
 
@@ -874,9 +874,206 @@ class StorageResilienceTests(unittest.TestCase):
                 reloaded = config_storage.load_config()
                 self.assertEqual(reloaded["lot_mapping"]["lot_1"]["service_id"], 77)
         finally:
-            rt.CONFIG_PATH = orig_cfg_path
-            rt.CONFIG_BAK_PATH = orig_bak_path
-            rt.config.clear()
-            rt.config.update(orig_config)
-            rt.lot_mapping.clear()
-            rt.lot_mapping.update(orig_lots)
+            rt.PATHS.config_path = orig_cfg_path
+            rt.PATHS.config_bak_path = orig_bak_path
+            rt.STATE.config.clear()
+            rt.STATE.config.update(orig_config)
+            rt.STATE.lot_mapping.clear()
+            rt.STATE.lot_mapping.update(orig_lots)
+
+    def test_claim_preserves_zero_chat_id_and_zero_summa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                db.init_db(str(db_path))
+                ok_claim, reason, _row = db_orders.claim_order_for_panel_submission(
+                    "FP-ZERO-CHAT",
+                    saved_link="https://t.me/ch",
+                    service_number=1,
+                    seed_fields={"buyer_id": 9, "chat_id": 0, "quantity": 100, "service_id": 5, "price": 0.0},
+                )
+                self.assertTrue(ok_claim, reason)
+                claimed = db_orders.get_order("FP-ZERO-CHAT")
+                self.assertEqual(claimed["chat_id"], 0)
+                self.assertEqual(claimed["summa"], 0.0)
+
+                db_orders.upsert_order_dict(
+                    {
+                        "order_id": "FP-ZERO-SUMMA",
+                        "summa": 0.0,
+                        "order_price": 120.0,
+                        "quantity": 100,
+                        "service_id": 5,
+                        "service_number": 1,
+                    }
+                )
+                zero_summa = db_orders.get_order("FP-ZERO-SUMMA")
+                self.assertEqual(zero_summa["summa"], 0.0)
+
+    def test_validate_backup_wrapper_rejects_invalid_api_url_scheme(self):
+        ok_backup, backup_msg = backups._validate_backup_wrapper(
+            {
+                "autosmm_backup_version": 2,
+                "files": {
+                    "auto_lots.json": {
+                        "services": {"1": {"api_url": "ftp://panel.example/api/v2", "api_key": "K123"}}
+                    }
+                },
+                "orders": [],
+                "state": {},
+            }
+        )
+        self.assertFalse(ok_backup)
+        self.assertIn("api_url", backup_msg)
+
+    def test_repo_root_has_no_runtime_storage_directory(self):
+        repo_storage_dir = Path(__file__).resolve().parent.parent / "storage"
+        self.assertFalse(repo_storage_dir.exists())
+
+    def test_db_stat_signature_supports_zero_inode_filesystems(self):
+        import os
+
+        with tempfile.NamedTemporaryFile() as tmp:
+            sig = db._stat_signature(tmp.name)
+            self.assertIsNotNone(sig)
+            self.assertIsInstance(sig, tuple)
+            self.assertEqual(len(sig), 3)
+
+            fake_stat = os.stat_result((33188, 0, 2, 1, 1000, 1000, 42, 100, 200, 300))
+            with mock.patch("os.stat", return_value=fake_stat):
+                sig_no_ino = db._stat_signature("dummy_path")
+                self.assertIsNotNone(sig_no_ino)
+                self.assertEqual(len(sig_no_ino), 3)
+
+    def test_load_config_recovers_from_bak_when_primary_missing(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = os.path.join(tmp_dir, "auto_lots.json")
+            bak_path = os.path.join(tmp_dir, "auto_lots.json.bak")
+            bak_data = {
+                "services": {"1": {"name": "RecoveredService"}},
+                "lot_mapping": {"lot_1": {"name": "RecoveredLot"}},
+            }
+            with open(bak_path, "w", encoding="utf-8") as fh:
+                json.dump(bak_data, fh)
+            self.assertFalse(os.path.exists(cfg_path))
+
+            with (
+                mock.patch.object(rt.PATHS, "config_path", cfg_path),
+                mock.patch.object(rt.PATHS, "config_bak_path", bak_path),
+            ):
+                cfg = storage.load_config()
+                self.assertIn("1", cfg.get("services", {}))
+                self.assertEqual(cfg["services"]["1"]["name"], "RecoveredService")
+                self.assertTrue(os.path.exists(cfg_path))
+                with open(bak_path, "r", encoding="utf-8") as fh:
+                    cur_bak = json.load(fh)
+                self.assertEqual(cur_bak["services"]["1"]["name"], "RecoveredService")
+
+    def test_wipe_all_autosmm_data_clears_memory_contexts_and_config(self):
+        import os
+
+        orig_config = dict(rt.STATE.config)
+        orig_lot_mapping = dict(rt.STATE.lot_mapping)
+        orig_waiting = dict(rt.STATE.waiting_for_link)
+        rt.STATE.config["test_key"] = "test_val"
+        rt.STATE.lot_mapping["lot_a"] = {"name": "A"}
+        with rt.STATE.context_lock:
+            rt.STATE.waiting_for_link["123"] = {"order": 1}
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                test_db = os.path.join(tmp_dir, "autosmm.db")
+                with open(test_db, "w", encoding="utf-8") as fh:
+                    fh.write("db")
+                with (
+                    mock.patch.object(rt.PATHS, "db_path", test_db),
+                    mock.patch.object(rt.PATHS, "config_path", os.path.join(tmp_dir, "nonexistent.json")),
+                ):
+                    _removed, failed = storage.wipe_all_autosmm_data()
+                    self.assertEqual(len(rt.STATE.config), 0)
+                    self.assertEqual(len(rt.STATE.lot_mapping), 0)
+                    with rt.STATE.context_lock:
+                        self.assertEqual(len(rt.STATE.waiting_for_link), 0)
+                    self.assertEqual(len(failed), 0)
+        finally:
+            rt.STATE.config.clear()
+            rt.STATE.config.update(orig_config)
+            rt.STATE.lot_mapping.clear()
+            rt.STATE.lot_mapping.update(orig_lot_mapping)
+            rt.STATE.waiting_for_link.clear()
+            rt.STATE.waiting_for_link.update(orig_waiting)
+
+    def test_corrupt_v2_backup_rejected_by_validation_and_does_not_wipe_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {
+                            "order_id": "EXISTING1",
+                            "chat_id": 111,
+                            "status": "pending",
+                            "funpay_status": "open",
+                        }
+                    ]
+                )
+                corrupt_payload = {
+                    "autosmm_backup_version": 2,
+                    "orders": [None, {"status": "pending"}],
+                    "state": {},
+                    "files": {},
+                }
+
+                ok, err = backups._validate_backup_wrapper(corrupt_payload)
+                self.assertFalse(ok)
+                self.assertIn("некорректная запись заказа", err)
+
+                with self.assertRaises(ValueError):
+                    db_state.restore_snapshot(
+                        orders=[None, {"status": "pending"}],
+                        state={},
+                        db_path=str(db_path),
+                    )
+
+                remaining = storage.load_orders_data()
+                self.assertEqual(len(remaining), 1)
+                self.assertEqual(remaining[0]["order_id"], "EXISTING1")
+
+    def test_storage_typed_order_records_and_dto_mapping(self):
+        from src import models
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {
+                            "order_id": "REC1",
+                            "buyer_username": "buyer_rec",
+                            "service_number": 2,
+                            "quantity": 250,
+                            "status": "in_progress",
+                            "panel_order_id": 7777,
+                        }
+                    ]
+                )
+
+                rec = storage.get_order_record("REC1")
+                self.assertIsNotNone(rec)
+                self.assertIsInstance(rec, models.OrderRecord)
+                self.assertEqual(rec.order_id, "REC1")
+                self.assertEqual(rec.service_number, 2)
+                self.assertEqual(rec.quantity, 250)
+                self.assertEqual(rec.panel_order_id, 7777)
+
+                dto = rec.to_dto()
+                self.assertIsInstance(dto, models.SmmOrderDTO)
+                self.assertEqual(dto.order_id, "REC1")
+                self.assertEqual(dto.quantity, 250)
+                self.assertEqual(dto.panel_order_id, 7777)
+
+                records = storage.list_order_records()
+                self.assertEqual(len(records), 1)
+                self.assertIsInstance(records[0], models.OrderRecord)

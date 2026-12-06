@@ -1,4 +1,4 @@
-"""Shared paths and mutable runtime state for the AutoSMM plugin."""
+"""Shared paths, typed runtime containers, and lifecycle helpers for AutoSMM."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import weakref
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -21,44 +22,6 @@ SETTINGS_PAGE = False
 
 LOGGER_PREFIX = "[AUTO autosmm]"
 logger = logging.getLogger("FPC.autosmm")
-
-PLUGIN_FILE_PATH = Path(__file__).resolve()
-PLUGIN_DIR = PLUGIN_FILE_PATH.parent
-CARDINAL_ROOT = Path.cwd()
-BASE_STORAGE_DIR = CARDINAL_ROOT / "storage" / "w1bbex" / "AutoSMM"
-AUTOSMM_DATA_DIR = str(BASE_STORAGE_DIR)
-DB_PATH = str(BASE_STORAGE_DIR / "autosmm.db")
-CONFIG_PATH = str(BASE_STORAGE_DIR / "auto_lots.json")
-CONFIG_BAK_PATH = str(BASE_STORAGE_DIR / "auto_lots.json.bak")
-VALID_LINKS_PATH = str(BASE_STORAGE_DIR / "valid_link.json")
-ORDERS_PATH = str(BASE_STORAGE_DIR / "auto_smm_orders.json")
-ORDERS_DATA_PATH = str(BASE_STORAGE_DIR / "orders_data.json")
-ORDERS_RUNTIME_PATH = str(BASE_STORAGE_DIR / "orders_runtime.json")
-AUTOSMM_STATE_PATH = str(BASE_STORAGE_DIR / "auto_smm_state.json")
-LOGS_DIR = str(BASE_STORAGE_DIR / "logs")
-BACKUPS_DIR = str(BASE_STORAGE_DIR / "backups")
-LOG_DIR = LOGS_DIR
-AUTOSMM_BACKUPS_DIR = BACKUPS_DIR
-LOG_PATH = str(Path(LOGS_DIR) / "auto_smm.log")
-
-LEGACY_CACHE_DIR = CARDINAL_ROOT / "storage" / "cache"
-LEGACY_LOGS_DIR = CARDINAL_ROOT / "storage" / "logs"
-LEGACY_CONFIG_PATH = str(LEGACY_CACHE_DIR / "auto_lots.json")
-LEGACY_ORDERS_PATH = str(LEGACY_CACHE_DIR / "auto_smm_orders.json")
-LEGACY_ORDERS_DATA_PATH = str(LEGACY_CACHE_DIR / "orders_data.json")
-LEGACY_ORDERS_RUNTIME_PATH = str(LEGACY_CACHE_DIR / "orders_runtime.json")
-LEGACY_VALID_LINKS_PATH = str(LEGACY_CACHE_DIR / "valid_link.json")
-LEGACY_AUTOSMM_STATE_PATH = str(LEGACY_CACHE_DIR / "auto_smm_state.json")
-LEGACY_AUTOSMM_BACKUPS_DIR = str(LEGACY_CACHE_DIR / "autosmm_backups")
-LEGACY_LOG_PATH = str(LEGACY_LOGS_DIR / "auto_smm.log")
-
-RUNNING = False
-STOP_EVENT = threading.Event()
-ORDER_CHECK_THREAD: Optional[threading.Thread] = None
-_BACKGROUND_THREADS_LOCK = threading.Lock()
-_BACKGROUND_THREADS: List[threading.Thread] = []
-_ORDER_LOCKS_GUARD = threading.Lock()
-_ORDER_LOCKS: "weakref.WeakValueDictionary[str, _OrderLock]" = weakref.WeakValueDictionary()
 
 
 class _OrderLock:
@@ -81,84 +44,97 @@ class _OrderLock:
         self._lock.release()
 
 
-def get_order_lock(order_id: Any) -> _OrderLock:
-    """Return a reentrant lock scoped to a single normalized FunPay order ID."""
-    key = str(order_id or "").strip().lstrip("#").upper() or "__default__"
-    with _ORDER_LOCKS_GUARD:
-        lock = _ORDER_LOCKS.get(key)
-        if lock is None:
-            lock = _OrderLock()
-            _ORDER_LOCKS[key] = lock
-        return lock
+def _default_panel_balance_cache() -> Dict[str, Any]:
+    return {
+        "timestamp": 0.0,
+        "text": "недоступно",
+        "services": {},
+        "generation": 0,
+        "inflight": {},
+    }
 
 
-def register_background_thread(thread: Optional[threading.Thread]) -> None:
-    """Track a daemon worker thread so stop_runtime() can join it before closing logs."""
-    if thread is None:
-        return
-    with _BACKGROUND_THREADS_LOCK:
-        _BACKGROUND_THREADS[:] = [t for t in _BACKGROUND_THREADS if t.is_alive()]
-        if thread not in _BACKGROUND_THREADS:
-            _BACKGROUND_THREADS.append(thread)
+@dataclass
+class AutoSMMPaths:
+    """Mutable container holding dynamically anchored AutoSMM storage and legacy paths."""
+
+    plugin_file_path: Path
+    plugin_dir: Path
+    cardinal_root: Path
+    base_storage_dir: Path
+    autosmm_data_dir: str
+    db_path: str
+    config_path: str
+    config_bak_path: str
+    valid_links_path: str
+    orders_path: str
+    orders_data_path: str
+    orders_runtime_path: str
+    autosmm_state_path: str
+    logs_dir: str
+    backups_dir: str
+    log_path: str
+    legacy_cache_dir: Path
+    legacy_logs_dir: Path
+    legacy_config_path: str
+    legacy_orders_path: str
+    legacy_orders_data_path: str
+    legacy_orders_runtime_path: str
+    legacy_valid_links_path: str
+    legacy_autosmm_state_path: str
+    legacy_autosmm_backups_dir: str
+    legacy_log_path: str
 
 
-def join_background_threads(timeout: float = 5.0) -> None:
-    """Wait up to `timeout` seconds total for registered background worker threads to finish."""
-    deadline = time.monotonic() + max(0.0, float(timeout))
-    with _BACKGROUND_THREADS_LOCK:
-        candidates = list(_BACKGROUND_THREADS)
-        _BACKGROUND_THREADS.clear()
-    current = threading.current_thread()
-    for thread in candidates:
-        is_alive_fn = getattr(thread, "is_alive", None)
-        if thread is current or (callable(is_alive_fn) and not is_alive_fn()) or is_alive_fn is None:
-            continue
-        remaining = max(0.05, deadline - time.monotonic())
-        if deadline - time.monotonic() <= 0:
-            break
-        join_fn = getattr(thread, "join", None)
-        if callable(join_fn):
-            join_fn(timeout=remaining)
+@dataclass
+class AppState:
+    """Mutable runtime lifecycle flags, Cardinal handles, config mirror, and buyer-flow state."""
+
+    running: bool = False
+    stop_event: threading.Event = field(default_factory=threading.Event)
+    order_check_thread: Optional[threading.Thread] = None
+    background_threads_lock: threading.Lock = field(default_factory=threading.Lock)
+    background_threads: List[threading.Thread] = field(default_factory=list)
+    order_locks_guard: threading.Lock = field(default_factory=threading.Lock)
+    order_locks: "weakref.WeakValueDictionary[str, _OrderLock]" = field(
+        default_factory=weakref.WeakValueDictionary
+    )
+    context_lock: threading.RLock = field(default_factory=threading.RLock)
+    bot: Any = None
+    cardinal_instance: Any = None
+    config: Dict[str, Any] = field(default_factory=dict)
+    lot_mapping: Dict[str, Any] = field(default_factory=dict)
+    waiting_for_link: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    buyer_order_selection: Dict[str, str] = field(default_factory=dict)
 
 
-def wait_with_stop(seconds: float, step: float = 0.25) -> bool:
-    """Sleep up to `seconds`, returning False immediately when shutdown is signaled."""
-    deadline = time.monotonic() + max(0.0, float(seconds))
-    while True:
-        if not RUNNING or STOP_EVENT.is_set():
-            return False
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return RUNNING and not STOP_EVENT.is_set()
-        STOP_EVENT.wait(timeout=min(max(0.01, float(step)), remaining))
+@dataclass
+class UiCache:
+    """Ephemeral Telegram UI contexts, screen revisions, callback tokens, and panel balance cache."""
 
-bot: Any = None
-cardinal_instance: Any = None
-config: Dict[str, Any] = {}
-lot_mapping: Dict[str, Any] = {}
+    context_lock: threading.RLock = field(default_factory=threading.RLock)
+    lot_page_context: Dict[int, int] = field(default_factory=dict)
+    website_page_context: Dict[int, int] = field(default_factory=dict)
+    lot_input_states: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    lot_card_context: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    ui_input_states: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    search_result_context: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    analytics_view_modes: Dict[Tuple[int, int], Any] = field(default_factory=dict)
+    delete_confirm_grace_until: Dict[int, float] = field(default_factory=dict)
+    callback_tokens: Dict[str, str] = field(default_factory=dict)
+    panel_balance_cache_lock: threading.RLock = field(default_factory=threading.RLock)
+    panel_balance_cache: Dict[str, Any] = field(default_factory=_default_panel_balance_cache)
+    screen_revision_lock: threading.RLock = field(default_factory=threading.RLock)
+    screen_revision: Dict[Tuple[int, int], int] = field(default_factory=dict)
 
-waiting_for_link: Dict[str, Dict] = {}
-BUYER_ORDER_SELECTION: Dict[str, str] = {}
-LOT_PAGE_CONTEXT: Dict[int, int] = {}
-WEBSITE_PAGE_CONTEXT: Dict[int, int] = {}
-LOT_INPUT_STATES: Dict[int, Dict[str, Any]] = {}
-LOT_CARD_CONTEXT: Dict[int, Dict[str, Any]] = {}
-UI_INPUT_STATES: Dict[int, Dict[str, Any]] = {}
-SEARCH_RESULT_CONTEXT: Dict[int, Dict[str, Any]] = {}
-ANALYTICS_VIEW_MODES: Dict[Tuple[int, int], Any] = {}
-DELETE_CONFIRM_GRACE_UNTIL: Dict[int, float] = {}
-CALLBACK_TOKENS: Dict[str, str] = {}
-PANEL_BALANCE_CACHE_LOCK = threading.RLock()
-PANEL_BALANCE_CACHE: Dict[str, Any] = {
-    "timestamp": 0.0,
-    "text": "недоступно",
-    "services": {},
-    "generation": 0,
-    "inflight": {},
-}
-CONTEXT_LOCK = threading.RLock()
-SCREEN_REVISION_LOCK = threading.RLock()
-SCREEN_REVISION: Dict[Tuple[int, int], int] = {}
+
+@dataclass
+class RuntimeContext:
+    """Aggregate runtime dependency container bundling paths, app state, and UI caches."""
+
+    paths: AutoSMMPaths
+    state: AppState
+    ui: UiCache
 
 
 def _resolve_cardinal_root(entry: Path) -> Path:
@@ -173,68 +149,158 @@ def _resolve_cardinal_root(entry: Path) -> Path:
     return Path.cwd()
 
 
-def configure_paths(anchor_file: Optional[Path] = None) -> None:
-    """Resolve storage, log, backup, and legacy paths from plugin entry file."""
+def resolve_paths(
+    anchor_file: Optional[str | Path] = None,
+    cardinal_root: Optional[str | Path] = None,
+) -> AutoSMMPaths:
+    """Compute portable AutoSMM storage, log, backup, and legacy paths from plugin entry file."""
     entry = Path(anchor_file or __file__).resolve()
     plugin_dir = entry.parent
-    cardinal_root = _resolve_cardinal_root(entry)
-    base_storage_dir = cardinal_root / "storage" / "w1bbex" / "AutoSMM"
+    root_path = Path(cardinal_root).resolve() if cardinal_root is not None else _resolve_cardinal_root(entry)
+    base_storage_dir = root_path / "storage" / "w1bbex" / "AutoSMM"
     logs_dir = str(base_storage_dir / "logs")
     backups_dir = str(base_storage_dir / "backups")
-    legacy_cache_dir = cardinal_root / "storage" / "cache"
-    legacy_logs_dir = cardinal_root / "storage" / "logs"
-
-    globals().update(
-        PLUGIN_FILE_PATH=entry,
-        PLUGIN_DIR=plugin_dir,
-        CARDINAL_ROOT=cardinal_root,
-        BASE_STORAGE_DIR=base_storage_dir,
-        AUTOSMM_DATA_DIR=str(base_storage_dir),
-        DB_PATH=str(base_storage_dir / "autosmm.db"),
-        CONFIG_PATH=str(base_storage_dir / "auto_lots.json"),
-        CONFIG_BAK_PATH=str(base_storage_dir / "auto_lots.json.bak"),
-        VALID_LINKS_PATH=str(base_storage_dir / "valid_link.json"),
-        ORDERS_PATH=str(base_storage_dir / "auto_smm_orders.json"),
-        ORDERS_DATA_PATH=str(base_storage_dir / "orders_data.json"),
-        ORDERS_RUNTIME_PATH=str(base_storage_dir / "orders_runtime.json"),
-        AUTOSMM_STATE_PATH=str(base_storage_dir / "auto_smm_state.json"),
-        LOGS_DIR=logs_dir,
-        BACKUPS_DIR=backups_dir,
-        LOG_DIR=logs_dir,
-        AUTOSMM_BACKUPS_DIR=backups_dir,
-        LOG_PATH=str(Path(logs_dir) / "auto_smm.log"),
-        LEGACY_CACHE_DIR=legacy_cache_dir,
-        LEGACY_LOGS_DIR=legacy_logs_dir,
-        LEGACY_CONFIG_PATH=str(legacy_cache_dir / "auto_lots.json"),
-        LEGACY_ORDERS_PATH=str(legacy_cache_dir / "auto_smm_orders.json"),
-        LEGACY_ORDERS_DATA_PATH=str(legacy_cache_dir / "orders_data.json"),
-        LEGACY_ORDERS_RUNTIME_PATH=str(legacy_cache_dir / "orders_runtime.json"),
-        LEGACY_VALID_LINKS_PATH=str(legacy_cache_dir / "valid_link.json"),
-        LEGACY_AUTOSMM_STATE_PATH=str(legacy_cache_dir / "auto_smm_state.json"),
-        LEGACY_AUTOSMM_BACKUPS_DIR=str(legacy_cache_dir / "autosmm_backups"),
-        LEGACY_LOG_PATH=str(legacy_logs_dir / "auto_smm.log"),
+    legacy_cache_dir = root_path / "storage" / "cache"
+    legacy_logs_dir = root_path / "storage" / "logs"
+    return AutoSMMPaths(
+        plugin_file_path=entry,
+        plugin_dir=plugin_dir,
+        cardinal_root=root_path,
+        base_storage_dir=base_storage_dir,
+        autosmm_data_dir=str(base_storage_dir),
+        db_path=str(base_storage_dir / "autosmm.db"),
+        config_path=str(base_storage_dir / "auto_lots.json"),
+        config_bak_path=str(base_storage_dir / "auto_lots.json.bak"),
+        valid_links_path=str(base_storage_dir / "valid_link.json"),
+        orders_path=str(base_storage_dir / "auto_smm_orders.json"),
+        orders_data_path=str(base_storage_dir / "orders_data.json"),
+        orders_runtime_path=str(base_storage_dir / "orders_runtime.json"),
+        autosmm_state_path=str(base_storage_dir / "auto_smm_state.json"),
+        logs_dir=logs_dir,
+        backups_dir=backups_dir,
+        log_path=str(Path(logs_dir) / "auto_smm.log"),
+        legacy_cache_dir=legacy_cache_dir,
+        legacy_logs_dir=legacy_logs_dir,
+        legacy_config_path=str(legacy_cache_dir / "auto_lots.json"),
+        legacy_orders_path=str(legacy_cache_dir / "auto_smm_orders.json"),
+        legacy_orders_data_path=str(legacy_cache_dir / "orders_data.json"),
+        legacy_orders_runtime_path=str(legacy_cache_dir / "orders_runtime.json"),
+        legacy_valid_links_path=str(legacy_cache_dir / "valid_link.json"),
+        legacy_autosmm_state_path=str(legacy_cache_dir / "auto_smm_state.json"),
+        legacy_autosmm_backups_dir=str(legacy_cache_dir / "autosmm_backups"),
+        legacy_log_path=str(legacy_logs_dir / "auto_smm.log"),
     )
 
 
-def ensure_storage_dirs() -> None:
+PATHS = resolve_paths()
+STATE = AppState()
+UI = UiCache()
+RUNTIME = RuntimeContext(paths=PATHS, state=STATE, ui=UI)
+
+
+def configure_paths(
+    anchor_file: Optional[str | Path] = None,
+    cardinal_root: Optional[str | Path] = None,
+    paths: Optional[AutoSMMPaths] = None,
+) -> AutoSMMPaths:
+    """Reconfigure target AutoSMMPaths (defaults to shared PATHS) in place."""
+    target = paths if paths is not None else PATHS
+    resolved = resolve_paths(anchor_file=anchor_file, cardinal_root=cardinal_root)
+    for dc_field in fields(AutoSMMPaths):
+        setattr(target, dc_field.name, getattr(resolved, dc_field.name))
+    return target
+
+
+def get_order_lock(order_id: Any, *, state: Optional[AppState] = None) -> _OrderLock:
+    """Return a reentrant lock scoped to a single normalized FunPay order ID."""
+    target = state if state is not None else STATE
+    key = str(order_id or "").strip().lstrip("#").upper() or "__default__"
+    with target.order_locks_guard:
+        lock = target.order_locks.get(key)
+        if lock is None:
+            lock = _OrderLock()
+            target.order_locks[key] = lock
+        return lock
+
+
+def register_background_thread(
+    thread: Optional[threading.Thread],
+    *,
+    state: Optional[AppState] = None,
+) -> None:
+    """Track a daemon worker thread so stop_runtime() can join it before closing logs."""
+    if thread is None:
+        return
+    target = state if state is not None else STATE
+    with target.background_threads_lock:
+        target.background_threads[:] = [t for t in target.background_threads if t.is_alive()]
+        if thread not in target.background_threads:
+            target.background_threads.append(thread)
+
+
+def join_background_threads(
+    timeout: float = 5.0,
+    *,
+    state: Optional[AppState] = None,
+) -> None:
+    """Wait up to `timeout` seconds total for registered background worker threads to finish."""
+    target = state if state is not None else STATE
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    with target.background_threads_lock:
+        candidates = list(target.background_threads)
+        target.background_threads.clear()
+    current = threading.current_thread()
+    for thread in candidates:
+        is_alive_fn = getattr(thread, "is_alive", None)
+        if thread is current or (callable(is_alive_fn) and not is_alive_fn()) or is_alive_fn is None:
+            continue
+        remaining = max(0.05, deadline - time.monotonic())
+        if deadline - time.monotonic() <= 0:
+            break
+        join_fn = getattr(thread, "join", None)
+        if callable(join_fn):
+            join_fn(timeout=remaining)
+
+
+def wait_with_stop(
+    seconds: float,
+    step: float = 0.25,
+    *,
+    state: Optional[AppState] = None,
+) -> bool:
+    """Sleep up to `seconds`, returning False immediately when shutdown is signaled."""
+    target = state if state is not None else STATE
+    deadline = time.monotonic() + max(0.0, float(seconds))
+    while True:
+        if not target.running or target.stop_event.is_set():
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return target.running and not target.stop_event.is_set()
+        target.stop_event.wait(timeout=min(max(0.01, float(step)), remaining))
+
+
+def ensure_storage_dirs(paths: Optional[AutoSMMPaths] = None) -> None:
     """Create plugin data, backup, and log directories if absent."""
-    for directory in (AUTOSMM_DATA_DIR, AUTOSMM_BACKUPS_DIR, LOG_DIR):
+    target = paths if paths is not None else PATHS
+    for directory in (target.autosmm_data_dir, target.backups_dir, target.logs_dir):
         os.makedirs(directory, exist_ok=True)
 
 
-def init_logging() -> None:
-    """Attach a rotating file handler for LOG_PATH when not already present."""
+def init_logging(paths: Optional[AutoSMMPaths] = None) -> None:
+    """Attach a rotating file handler for target log_path when not already present."""
+    target = paths if paths is not None else PATHS
     logger.setLevel(logging.DEBUG)
-    target_log = os.path.abspath(LOG_PATH)
+    target_log = os.path.abspath(target.log_path)
     for handler in list(logger.handlers):
         if isinstance(handler, logging.FileHandler) and getattr(handler, "baseFilename", None) == target_log:
             handler.setLevel(logging.DEBUG)
             return
 
     try:
-        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        os.makedirs(os.path.dirname(target.log_path), exist_ok=True)
         file_handler = RotatingFileHandler(
-            LOG_PATH,
+            target.log_path,
             maxBytes=15 * 1024 * 1024,
             backupCount=3,
             encoding="utf-8",
@@ -243,46 +309,66 @@ def init_logging() -> None:
         file_handler.setFormatter(logging.Formatter("%(asctime)s - [%(levelname)s] - %(message)s"))
         logger.addHandler(file_handler)
     except (OSError, ValueError) as ex:
-        logger.warning(f"Не удалось инициализировать RotatingFileHandler для {LOG_PATH}: {ex}")
+        logger.warning(f"Не удалось инициализировать RotatingFileHandler для {target.log_path}: {ex}")
 
 
-def bump_screen_revision(chat_id: Optional[int], message_id: Optional[int]) -> int:
+def bump_screen_revision(
+    chat_id: Optional[int],
+    message_id: Optional[int],
+    *,
+    ui: Optional[UiCache] = None,
+) -> int:
     """Increment and return the UI revision counter for a Telegram message."""
     if chat_id is None or message_id is None:
         return 0
+    target_ui = ui if ui is not None else UI
     key = (int(chat_id), int(message_id))
-    with SCREEN_REVISION_LOCK:
-        rev = int(SCREEN_REVISION.get(key) or 0) + 1
-        SCREEN_REVISION[key] = rev
-        if len(SCREEN_REVISION) > 2000:
-            for stale_key in list(SCREEN_REVISION.keys())[:-1000]:
-                SCREEN_REVISION.pop(stale_key, None)
+    with target_ui.screen_revision_lock:
+        rev = int(target_ui.screen_revision.get(key) or 0) + 1
+        target_ui.screen_revision[key] = rev
+        if len(target_ui.screen_revision) > 2000:
+            for stale_key in list(target_ui.screen_revision.keys())[:-1000]:
+                target_ui.screen_revision.pop(stale_key, None)
         return rev
 
 
-def get_screen_revision(chat_id: Optional[int], message_id: Optional[int]) -> int:
+def get_screen_revision(
+    chat_id: Optional[int],
+    message_id: Optional[int],
+    *,
+    ui: Optional[UiCache] = None,
+) -> int:
     """Return the current UI revision counter for a Telegram message."""
     if chat_id is None or message_id is None:
         return 0
+    target_ui = ui if ui is not None else UI
     key = (int(chat_id), int(message_id))
-    with SCREEN_REVISION_LOCK:
-        return int(SCREEN_REVISION.get(key) or 0)
+    with target_ui.screen_revision_lock:
+        return int(target_ui.screen_revision.get(key) or 0)
 
 
-def prune_stale_contexts(now_ts: Optional[float] = None, max_ui_age_seconds: int = 3600) -> int:
+def prune_stale_contexts(
+    now_ts: Optional[float] = None,
+    max_ui_age_seconds: int = 3600,
+    *,
+    state: Optional[AppState] = None,
+    ui: Optional[UiCache] = None,
+) -> int:
     """Evict expired ephemeral Telegram UI states and stale runtime buyer contexts from memory."""
+    target_state = state if state is not None else STATE
+    target_ui = ui if ui is not None else UI
     now_value = float(now_ts if now_ts is not None else time.time())
     cutoff = now_value - max(60, int(max_ui_age_seconds))
     buyer_cutoff = now_value - 7 * 86400
     removed = 0
 
-    with CONTEXT_LOCK:
+    with target_ui.context_lock:
         mappings: Tuple[Dict[Any, Any], ...] = (
-            LOT_INPUT_STATES,
-            UI_INPUT_STATES,
-            LOT_CARD_CONTEXT,
-            SEARCH_RESULT_CONTEXT,
-            ANALYTICS_VIEW_MODES,
+            target_ui.lot_input_states,
+            target_ui.ui_input_states,
+            target_ui.lot_card_context,
+            target_ui.search_result_context,
+            target_ui.analytics_view_modes,
         )
         for mapping in mappings:
             for key in list(mapping.keys()):
@@ -300,8 +386,18 @@ def prune_stale_contexts(now_ts: Optional[float] = None, max_ui_age_seconds: int
                     mapping.pop(key, None)
                     removed += 1
 
-        for key in list(waiting_for_link.keys()):
-            ctx = waiting_for_link.get(key)
+        for key in list(target_ui.delete_confirm_grace_until.keys()):
+            try:
+                if float(target_ui.delete_confirm_grace_until.get(key) or 0.0) < now_value:
+                    target_ui.delete_confirm_grace_until.pop(key, None)
+                    removed += 1
+            except (TypeError, ValueError):
+                target_ui.delete_confirm_grace_until.pop(key, None)
+                removed += 1
+
+    with target_state.context_lock:
+        for key in list(target_state.waiting_for_link.keys()):
+            ctx = target_state.waiting_for_link.get(key)
             if not isinstance(ctx, dict):
                 continue
             created_ts = ctx.get("created_ts") or ctx.get("updated_ts")
@@ -309,68 +405,68 @@ def prune_stale_contexts(now_ts: Optional[float] = None, max_ui_age_seconds: int
                 continue
             try:
                 if float(created_ts) < buyer_cutoff:
-                    waiting_for_link.pop(key, None)
+                    target_state.waiting_for_link.pop(key, None)
                     removed += 1
             except (TypeError, ValueError):
-                waiting_for_link.pop(key, None)
+                target_state.waiting_for_link.pop(key, None)
                 removed += 1
 
-        while len(BUYER_ORDER_SELECTION) > 5000:
-            oldest_key = next(iter(BUYER_ORDER_SELECTION))
-            BUYER_ORDER_SELECTION.pop(oldest_key, None)
+        while len(target_state.buyer_order_selection) > 5000:
+            oldest_key = next(iter(target_state.buyer_order_selection))
+            target_state.buyer_order_selection.pop(oldest_key, None)
             removed += 1
-
-        for key in list(DELETE_CONFIRM_GRACE_UNTIL.keys()):
-            try:
-                if float(DELETE_CONFIRM_GRACE_UNTIL.get(key) or 0.0) < now_value:
-                    DELETE_CONFIRM_GRACE_UNTIL.pop(key, None)
-                    removed += 1
-            except (TypeError, ValueError):
-                DELETE_CONFIRM_GRACE_UNTIL.pop(key, None)
-                removed += 1
 
     return removed
 
 
-def clear_memory_contexts() -> None:
+def clear_memory_contexts(
+    *,
+    state: Optional[AppState] = None,
+    ui: Optional[UiCache] = None,
+) -> None:
     """Reset in-memory buyer and Telegram UI wizard states."""
-    config.clear()
-    lot_mapping.clear()
-    with CONTEXT_LOCK:
+    target_state = state if state is not None else STATE
+    target_ui = ui if ui is not None else UI
+    target_state.config.clear()
+    target_state.lot_mapping.clear()
+    with target_state.context_lock:
+        target_state.waiting_for_link.clear()
+        target_state.buyer_order_selection.clear()
+    with target_ui.context_lock:
         for container in (
-            waiting_for_link,
-            BUYER_ORDER_SELECTION,
-            LOT_PAGE_CONTEXT,
-            WEBSITE_PAGE_CONTEXT,
-            LOT_INPUT_STATES,
-            LOT_CARD_CONTEXT,
-            UI_INPUT_STATES,
-            SEARCH_RESULT_CONTEXT,
-            ANALYTICS_VIEW_MODES,
-            DELETE_CONFIRM_GRACE_UNTIL,
-            CALLBACK_TOKENS,
+            target_ui.lot_page_context,
+            target_ui.website_page_context,
+            target_ui.lot_input_states,
+            target_ui.lot_card_context,
+            target_ui.ui_input_states,
+            target_ui.search_result_context,
+            target_ui.analytics_view_modes,
+            target_ui.delete_confirm_grace_until,
+            target_ui.callback_tokens,
         ):
             container.clear()
-    with SCREEN_REVISION_LOCK:
-        SCREEN_REVISION.clear()
+    with target_ui.screen_revision_lock:
+        target_ui.screen_revision.clear()
 
 
-def invalidate_panel_balance_cache() -> None:
+def invalidate_panel_balance_cache(*, ui: Optional[UiCache] = None) -> None:
     """Clear all cached panel balances and advance generation so stale async writes are discarded."""
-    with PANEL_BALANCE_CACHE_LOCK:
-        PANEL_BALANCE_CACHE["generation"] = int(PANEL_BALANCE_CACHE.get("generation") or 0) + 1
-        PANEL_BALANCE_CACHE["timestamp"] = 0.0
-        inflight = PANEL_BALANCE_CACHE.get("inflight")
+    target_ui = ui if ui is not None else UI
+    with target_ui.panel_balance_cache_lock:
+        cache = target_ui.panel_balance_cache
+        cache["generation"] = int(cache.get("generation") or 0) + 1
+        cache["timestamp"] = 0.0
+        inflight = cache.get("inflight")
         if isinstance(inflight, dict):
             inflight.clear()
         else:
-            PANEL_BALANCE_CACHE["inflight"] = {}
-        services_map = PANEL_BALANCE_CACHE.get("services")
+            cache["inflight"] = {}
+        services_map = cache.get("services")
         if isinstance(services_map, dict):
             services_map.clear()
         else:
-            PANEL_BALANCE_CACHE["services"] = {}
-        PANEL_BALANCE_CACHE["text"] = "недоступно"
+            cache["services"] = {}
+        cache["text"] = "недоступно"
 
 
 def now_str() -> str:

@@ -24,20 +24,29 @@ def _decode_state_rows(rows: Iterable[sqlite3.Row]) -> Dict[str, Any]:
     return state
 
 
-def load_state(db_path: Optional[str] = None) -> Dict[str, Any]:
+def load_state(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Dict[str, Any]:
     """Load all persisted key-value runtime state entries."""
-    with _connect(db_path, read_only=True) as conn:
+    with _connect(db_path, read_only=True, paths=paths) as conn:
         return _decode_state_rows(conn.execute("SELECT key, value_json FROM kv_state").fetchall())
 
 
-def save_state(state: Mapping[str, Any], db_path: Optional[str] = None) -> bool:
+def save_state(
+    state: Mapping[str, Any],
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
     """Replace the entire kv_state store atomically."""
     ts_now = rt.now_str()
     rows_to_write = [
         (str(key), json.dumps(value, ensure_ascii=False), ts_now)
         for key, value in (state or {}).items()
     ]
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         conn.execute("DELETE FROM kv_state")
         if rows_to_write:
             conn.executemany(
@@ -47,10 +56,15 @@ def save_state(state: Mapping[str, Any], db_path: Optional[str] = None) -> bool:
     return True
 
 
-def update_state_fields(db_path: Optional[str] = None, **fields: Any) -> Dict[str, Any]:
+def update_state_fields(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    **fields: Any,
+) -> Dict[str, Any]:
     """Atomically upsert one or more kv_state keys and return the updated full state."""
     ts_now = rt.now_str()
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         for key, value in fields.items():
             conn.execute(
                 """
@@ -64,9 +78,13 @@ def update_state_fields(db_path: Optional[str] = None, **fields: Any) -> Dict[st
         return _decode_state_rows(conn.execute("SELECT key, value_json FROM kv_state").fetchall())
 
 
-def export_snapshot(db_path: Optional[str] = None) -> Dict[str, Any]:
+def export_snapshot(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Dict[str, Any]:
     """Export orders and kv_state in a single read transaction for backups."""
-    with _connect(db_path, read_only=True) as conn:
+    with _connect(db_path, read_only=True, paths=paths) as conn:
         order_rows = conn.execute("SELECT * FROM orders ORDER BY created_at ASC, rowid ASC").fetchall()
         state_rows = conn.execute("SELECT key, value_json FROM kv_state").fetchall()
         return {
@@ -80,6 +98,7 @@ def restore_snapshot(
     state: Optional[Mapping[str, Any]] = None,
     *,
     db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> bool:
     """Replace orders and optional kv_state atomically from a snapshot."""
     ts_now = rt.now_str()
@@ -104,7 +123,7 @@ def restore_snapshot(
             for key, value in state.items()
         ]
 
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         conn.execute("DELETE FROM orders")
         if params_list:
             conn.executemany(_UPSERT_ORDER_SQL, params_list)
@@ -125,9 +144,10 @@ def import_legacy_snapshot(
     *,
     migrated_at: str,
     db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> int:
     """Insert missing legacy orders and state keys atomically without overwriting newer SQLite rows."""
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         existing_ids = {str(r[0]) for r in conn.execute("SELECT order_id FROM orders").fetchall()}
         to_insert = [
             prepared

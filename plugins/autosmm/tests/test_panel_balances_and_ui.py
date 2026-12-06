@@ -201,7 +201,7 @@ class PanelBalancesCacheTests(unittest.TestCase):
         self.assertEqual(len(poll_calls), 1)
 
         # Simulated cache timestamp older than 12 hours becomes stale and polls again.
-        rt.PANEL_BALANCE_CACHE["timestamp"] = time.time() - 43205
+        rt.UI.panel_balance_cache["timestamp"] = time.time() - 43205
         self.assertTrue(panel_balances.is_panel_balance_cache_stale(max_age_seconds=43200))
         updated_expired, _ = panel_balances.refresh_panel_balances_sync(
             cfg,
@@ -230,9 +230,9 @@ class PanelBalancesCacheTests(unittest.TestCase):
             gate.wait(timeout=2.0)
             return None, {"balance": "777.00", "currency": "RUB"}, "", False
 
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = fake_bot
+            rt.STATE.bot = fake_bot
             rev1 = rt.bump_screen_revision(500, 10)
             self.assertEqual(rev1, 1)
 
@@ -285,7 +285,7 @@ class PanelBalancesCacheTests(unittest.TestCase):
             self.assertNotIn("MAIN MENU SHOULD NOT OVERWRITE", calls["edits"][0][2])
         finally:
             gate.set()
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
     def test_invalidate_cache_generation_drops_stale_inflight_write(self):
         cfg = {
@@ -315,7 +315,7 @@ class PanelBalancesCacheTests(unittest.TestCase):
         allow_finish.set()
         self.assertTrue(finished.wait(timeout=2.0))
         self.assertEqual(outcome[0][0], False)
-        self.assertEqual(rt.PANEL_BALANCE_CACHE["text"], "недоступно")
+        self.assertEqual(rt.UI.panel_balance_cache["text"], "недоступно")
 
     def test_finalize_created_order_schedules_single_panel_balance_refresh(self):
         with (
@@ -352,9 +352,9 @@ class PaginationAndUiFixesTests(unittest.TestCase):
     def test_allowed_websites_pagination_limits_buttons_and_preserves_page_on_back(self):
         fake_bot, calls = _make_fake_bot()
         domains = [f"site{idx}.example" for idx in range(45)]
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = fake_bot
+            rt.STATE.bot = fake_bot
             with mock.patch.object(tg_settings, "load_valid_links", return_value=list(domains)):
                 call_list = SimpleNamespace(
                     id="cb1",
@@ -362,7 +362,7 @@ class PaginationAndUiFixesTests(unittest.TestCase):
                     message=SimpleNamespace(chat=SimpleNamespace(id=300), message_id=50),
                 )
                 tg_settings.show_allowed_websites_list(call_list)
-                self.assertEqual(rt.WEBSITE_PAGE_CONTEXT[300], 0)
+                self.assertEqual(rt.UI.website_page_context[300], 0)
                 _, _, text0, kwargs0 = calls["edits"][-1]
                 kb0 = kwargs0["reply_markup"]
                 callbacks0 = [btn.callback_data for row in kb0.keyboard for btn in row]
@@ -377,7 +377,7 @@ class PaginationAndUiFixesTests(unittest.TestCase):
                     message=SimpleNamespace(chat=SimpleNamespace(id=300), message_id=50),
                 )
                 tg_settings.allowed_websites_page_callback(call_page1)
-                self.assertEqual(rt.WEBSITE_PAGE_CONTEXT[300], 1)
+                self.assertEqual(rt.UI.website_page_context[300], 1)
                 _, _, text1, kwargs1 = calls["edits"][-1]
                 kb1 = kwargs1["reply_markup"]
                 callbacks1 = [btn.callback_data for row in kb1.keyboard for btn in row]
@@ -396,7 +396,7 @@ class PaginationAndUiFixesTests(unittest.TestCase):
                 del_callbacks = [btn.callback_data for row in kb_del.keyboard for btn in row]
                 self.assertIn("asmm:sites_page_1", del_callbacks)
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
     def test_search_results_pagination_and_stale_context_pruning(self):
         fake_bot, calls = _make_fake_bot()
@@ -404,12 +404,12 @@ class PaginationAndUiFixesTests(unittest.TestCase):
             f"lot_{idx}": {"name": f"Promo Lot {idx}", "service_id": 100 + idx, "quantity": 50, "service_number": 1}
             for idx in range(25)
         }
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = fake_bot
+            rt.STATE.bot = fake_bot
             with mock.patch.object(tg_lots, "load_config", return_value={"lot_mapping": lot_map}):
                 tg_lots._render_search_results(400, "promo", message_id=77, page=0)
-                ctx = rt.SEARCH_RESULT_CONTEXT[400]
+                ctx = rt.UI.search_result_context[400]
                 self.assertEqual(ctx["page"], 0)
                 self.assertIsInstance(ctx["created_ts"], float)
                 kb0 = calls["edits"][-1][3]["reply_markup"]
@@ -423,21 +423,21 @@ class PaginationAndUiFixesTests(unittest.TestCase):
                     message=SimpleNamespace(chat=SimpleNamespace(id=400), message_id=77),
                 )
                 tg_lots.search_page_navigation(call_page1)
-                self.assertEqual(rt.SEARCH_RESULT_CONTEXT[400]["page"], 1)
+                self.assertEqual(rt.UI.search_result_context[400]["page"], 1)
                 tg_lots.search_results_back(call_page1)
-                self.assertEqual(rt.SEARCH_RESULT_CONTEXT[400]["page"], 1)
+                self.assertEqual(rt.UI.search_result_context[400]["page"], 1)
                 self.assertIn("стр. 2/3", calls["edits"][-1][2])
 
             analytics_svc._set_analytics_view_mode(400, 77, "more")
             self.assertEqual(analytics_svc._get_analytics_view_mode(400, 77), "more")
-            rt.SEARCH_RESULT_CONTEXT[400]["created_ts"] = time.time() - 7200
-            rt.ANALYTICS_VIEW_MODES[(400, 77)]["created_ts"] = time.time() - 7200
+            rt.UI.search_result_context[400]["created_ts"] = time.time() - 7200
+            rt.UI.analytics_view_modes[(400, 77)]["created_ts"] = time.time() - 7200
             removed = rt.prune_stale_contexts(max_ui_age_seconds=3600)
             self.assertGreaterEqual(removed, 2)
-            self.assertNotIn(400, rt.SEARCH_RESULT_CONTEXT)
-            self.assertNotIn((400, 77), rt.ANALYTICS_VIEW_MODES)
+            self.assertNotIn(400, rt.UI.search_result_context)
+            self.assertNotIn((400, 77), rt.UI.analytics_view_modes)
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
     def test_analytics_2x2_grid_and_template_edit_back_returns_to_template(self):
         kb = tg_analytics.build_analytics_keyboard("24h", "main")
@@ -445,9 +445,9 @@ class PaginationAndUiFixesTests(unittest.TestCase):
         self.assertEqual(len(kb.keyboard[1]), 2)
 
         fake_bot, calls = _make_fake_bot()
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = fake_bot
+            rt.STATE.bot = fake_bot
             call = SimpleNamespace(
                 id="cbt",
                 data="asmm:template_edit_after_payment",
@@ -469,16 +469,16 @@ class PaginationAndUiFixesTests(unittest.TestCase):
                 tg_common.ui_input_back_callback(back_call)
             self.assertIn("после оплаты", calls["edits"][-1][2])
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
 
 class RegressionContractsTests(unittest.TestCase):
     def test_claim_panel_refund_cancel_is_atomic_and_auto_refunds_defaults_false(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            orig_db = rt.DB_PATH
+            orig_db = rt.PATHS.db_path
             try:
-                rt.DB_PATH = str(db_path)
+                rt.PATHS.db_path = str(db_path)
                 db.init_db(str(db_path))
                 storage.upsert_order_data(
                     111,
@@ -530,7 +530,7 @@ class RegressionContractsTests(unittest.TestCase):
                     refunds.refund_order(cardinal, "FP-DEF", 111, "reason")
                 cardinal.account.refund.assert_not_called()
             finally:
-                rt.DB_PATH = orig_db
+                rt.PATHS.db_path = orig_db
 
     def test_balance_risk_check_rejects_none_and_transport_alert_is_nonblocking(self):
         cfg = {"services": {"1": {"api_url": "https://p.example/api/v2", "api_key": "REALKEY123"}}}
@@ -555,9 +555,9 @@ class RegressionContractsTests(unittest.TestCase):
         alerts_sent = []
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            orig_db = rt.DB_PATH
+            orig_db = rt.PATHS.db_path
             try:
-                rt.DB_PATH = str(db_path)
+                rt.PATHS.db_path = str(db_path)
                 db.init_db(str(db_path))
 
                 def delayed_risk(_svc_num):
@@ -594,7 +594,7 @@ class RegressionContractsTests(unittest.TestCase):
                     self.assertEqual(len(alerts_sent), 1)
             finally:
                 gate.set()
-                rt.DB_PATH = orig_db
+                rt.PATHS.db_path = orig_db
 
     def test_order_record_defaults_progress_columns_links_64_fx_zero_and_single_get_order(self):
         rec = OrderRecord.from_dict(
@@ -612,9 +612,9 @@ class RegressionContractsTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            orig_db = rt.DB_PATH
+            orig_db = rt.PATHS.db_path
             try:
-                rt.DB_PATH = str(db_path)
+                rt.PATHS.db_path = str(db_path)
                 storage.upsert_order_data(1, "FP-ZERO-PROG", None, "pending", 10.0, "https://t.me/a", 50, 1)
                 row = db_orders.get_order("FP-ZERO-PROG")
                 expected_progress = {
@@ -627,7 +627,7 @@ class RegressionContractsTests(unittest.TestCase):
                     self.assertIn(key, row)
                     self.assertEqual(row[key], expected_val)
             finally:
-                rt.DB_PATH = orig_db
+                rt.PATHS.db_path = orig_db
 
         long_user = "a" * 55
         self.assertEqual(links._extract_buyer_target(long_user), long_user)
@@ -693,18 +693,18 @@ class RegressionContractsTests(unittest.TestCase):
             )
         )
 
-        with rt.PANEL_BALANCE_CACHE_LOCK:
-            rt.PANEL_BALANCE_CACHE["services"]["1"] = {"status": "ok", "balance": 10.0}
-            gen_before = int(rt.PANEL_BALANCE_CACHE.get("generation") or 0)
+        with rt.UI.panel_balance_cache_lock:
+            rt.UI.panel_balance_cache["services"]["1"] = {"status": "ok", "balance": 10.0}
+            gen_before = int(rt.UI.panel_balance_cache.get("generation") or 0)
         storage.wipe_all_autosmm_data()
-        with rt.PANEL_BALANCE_CACHE_LOCK:
-            self.assertEqual(rt.PANEL_BALANCE_CACHE["services"], {})
-            self.assertEqual(rt.PANEL_BALANCE_CACHE["timestamp"], 0.0)
-            self.assertGreater(int(rt.PANEL_BALANCE_CACHE["generation"]), gen_before)
+        with rt.UI.panel_balance_cache_lock:
+            self.assertEqual(rt.UI.panel_balance_cache["services"], {})
+            self.assertEqual(rt.UI.panel_balance_cache["timestamp"], 0.0)
+            self.assertGreater(int(rt.UI.panel_balance_cache["generation"]), gen_before)
 
         fake_cfg = {"services": {"2": {"api_url": "https://p2.example/api/v2", "api_key": "REALKEY123456"}}}
         captured_targets = []
-        with rt.PANEL_BALANCE_CACHE_LOCK:
+        with rt.UI.panel_balance_cache_lock:
             inflight = panel_balances._cache_inflight_dict_locked()
             inflight["all"] = {"started_at": time.time(), "callbacks": []}
         try:
@@ -726,7 +726,7 @@ class RegressionContractsTests(unittest.TestCase):
                     service_number=2,
                 )
         finally:
-            with rt.PANEL_BALANCE_CACHE_LOCK:
+            with rt.UI.panel_balance_cache_lock:
                 panel_balances._cache_inflight_dict_locked().pop("all", None)
         self.assertTrue(scheduled)
         self.assertEqual(captured_targets, [2])
@@ -734,10 +734,10 @@ class RegressionContractsTests(unittest.TestCase):
     def test_delayed_risk_alert_wakes_immediately_on_stop_event(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            orig_db = rt.DB_PATH
-            rt.STOP_EVENT.clear()
+            orig_db = rt.PATHS.db_path
+            rt.STATE.stop_event.clear()
             try:
-                rt.DB_PATH = str(db_path)
+                rt.PATHS.db_path = str(db_path)
                 alerts_sent = []
                 started_at = time.monotonic()
                 with (
@@ -762,7 +762,7 @@ class RegressionContractsTests(unittest.TestCase):
                         wait_before_balance_check=True,
                     )
                     self.assertIsNotNone(worker)
-                    rt.STOP_EVENT.set()
+                    rt.STATE.stop_event.set()
                     worker.join(timeout=1.5)
                     elapsed = time.monotonic() - started_at
                     self.assertFalse(worker.is_alive())
@@ -771,8 +771,102 @@ class RegressionContractsTests(unittest.TestCase):
                     self.assertEqual(len(alerts_sent), 1)
                     self.assertIsNone(alerts_sent[0]["balance_after"])
             finally:
-                rt.STOP_EVENT.clear()
-                rt.DB_PATH = orig_db
+                rt.STATE.stop_event.clear()
+                rt.PATHS.db_path = orig_db
+
+    def test_inflight_balance_worker_does_not_pop_newer_worker_entry(self):
+        cfg = {"services": {"1": {"name": "P1", "api_url": "https://p1.example/api/v2", "api_key": "valid-key-123"}}}
+        entered_first = threading.Event()
+        release_first = threading.Event()
+        hold_new = threading.Event()
+        release_new = threading.Event()
+        call_count = 0
+
+        def controlled_api(api_url, payload, timeout=6):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                entered_first.set()
+                release_first.wait(timeout=3)
+            else:
+                hold_new.set()
+                release_new.wait(timeout=3)
+            return SimpleNamespace(status_code=200), {"balance": "30.0", "currency": "RUB"}, "", False
+
+        orig_cache = {k: (dict(v) if isinstance(v, dict) else v) for k, v in rt.UI.panel_balance_cache.items()}
+        try:
+            panel_balances.invalidate_panel_balance_cache()
+            done1 = threading.Event()
+            started1 = panel_balances.schedule_panel_balances_refresh(
+                cfg, force=True, api_json_fn=controlled_api, on_complete=lambda *_: done1.set()
+            )
+            self.assertTrue(started1)
+            self.assertTrue(entered_first.wait(timeout=2))
+
+            panel_balances.invalidate_panel_balance_cache()
+            done2 = threading.Event()
+            started2 = panel_balances.schedule_panel_balances_refresh(
+                cfg, force=True, api_json_fn=controlled_api, on_complete=lambda *_: done2.set()
+            )
+            self.assertTrue(started2)
+            self.assertTrue(hold_new.wait(timeout=2))
+
+            release_first.set()
+            self.assertTrue(done1.wait(timeout=2))
+            with rt.UI.panel_balance_cache_lock:
+                self.assertIn("all", rt.UI.panel_balance_cache.get("inflight") or {})
+
+            release_new.set()
+            self.assertTrue(done2.wait(timeout=2))
+        finally:
+            rt.UI.panel_balance_cache.clear()
+            rt.UI.panel_balance_cache.update(orig_cache)
+
+    def test_panel_balance_fetch_masks_api_key_on_get_fallback_error(self):
+        import requests
+
+        raw_key = "SECRET_SUPER_KEY_99999"
+        cfg = {
+            "api_url": "https://api.panel.example/v2",
+            "api_key": raw_key,
+        }
+        leaked_msg = f"Connection error to https://api.panel.example/v2?key={raw_key}"
+        logged_warnings = []
+        fake_logger = SimpleNamespace(
+            warning=lambda msg: logged_warnings.append(str(msg)),
+            debug=lambda msg: None,
+            error=lambda msg: None,
+            info=lambda msg: None,
+        )
+        orig_logger = rt.logger
+        try:
+            rt.logger = fake_logger
+            with mock.patch(
+                "src.core.panel_balances._panel_api_json",
+                side_effect=requests.RequestException(leaked_msg),
+            ):
+                res = panel_balances.fetch_service_balance_payload(1, cfg, timeout=2)
+                self.assertFalse(res["ok"])
+                self.assertTrue(logged_warnings)
+                for log in logged_warnings:
+                    self.assertNotIn(raw_key, log)
+                    self.assertIn("***", log)
+        finally:
+            rt.logger = orig_logger
+
+    def test_tg_templates_length_cap_truncates_escaped_pre_body(self):
+        raw_html = "<tag&attr>" * 1000
+        body_esc, suffix = tg_templates._truncate_escaped_pre_body(
+            raw_html,
+            lambda b, w="": f"<b>Title</b>\n<pre>{b}</pre>{w}\n<b>Footer</b>",
+        )
+        full_msg = f"<b>Title</b>\n<pre>{body_esc}</pre>{suffix}\n<b>Footer</b>"
+        self.assertLessEqual(len(full_msg), 4096)
+        self.assertIn("&lt;tag&amp;attr&gt;", body_esc)
+        with mock.patch.object(tg_templates, "load_config", return_value={"messages": {"after_payment": raw_html}}):
+            rendered_view = tg_templates._render_template_view_text("after_payment")
+        self.assertLessEqual(len(rendered_view), 4096)
+        self.assertIn("&lt;tag&amp;attr&gt;", rendered_view)
 
 
 if __name__ == "__main__":

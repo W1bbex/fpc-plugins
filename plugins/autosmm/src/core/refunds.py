@@ -126,8 +126,15 @@ def _attempt_panel_cancel_after_funpay_refund(order_record: Optional[Dict], sour
         return False
 
 
-def mark_order_refunded(order_id_funpay: str, detected_at: str | None = None, source: str | None = None) -> bool:
+def mark_order_refunded(
+    order_id_funpay: str,
+    detected_at: str | None = None,
+    source: str | None = None,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> bool:
     """Mark an order as refunded locally and trigger optional panel cancellation outside the lock."""
+    target_state = app_state if app_state is not None else rt.STATE
     with ORDERS_LOCK:
         updated, order_snapshot, found = db_orders.mark_order_refunded_atomic(
             str(order_id_funpay),
@@ -139,8 +146,8 @@ def mark_order_refunded(order_id_funpay: str, detected_at: str | None = None, so
             return False
         if not updated:
             return False
-        with rt.CONTEXT_LOCK:
-            rt.waiting_for_link.pop(str(order_id_funpay), None)
+        with target_state.context_lock:
+            target_state.waiting_for_link.pop(str(order_id_funpay), None)
 
     # Release ORDERS_LOCK before performing external SMM panel HTTP calls.
     _attempt_panel_cancel_after_funpay_refund(order_snapshot, source=source or "refund_mark")
@@ -157,8 +164,11 @@ def refund_order(
     admin_action: Optional[str] = None,
     success_title: str = "↩️ Выполнен возврат средств",
     failure_title: str = "⚠️ Заказ требует ручной проверки",
+    *,
+    app_state: Optional[rt.AppState] = None,
 ) -> None:
     """Process FunPay refund (when enabled) and emit short seller alerts with full log context."""
+    target_state = app_state if app_state is not None else rt.STATE
     cfg = load_config()
     auto_refunds = bool(cfg.get("auto_refunds", False))
 
@@ -223,8 +233,8 @@ def refund_order(
                 )
         except sqlite3.Error as db_ex:
             rt.logger.error(f"Не удалось записать статус возврата в SQLite для #{order_id_funpay}: {db_ex}")
-        with rt.CONTEXT_LOCK:
-            rt.waiting_for_link.pop(str(order_id_funpay), None)
+        with target_state.context_lock:
+            target_state.waiting_for_link.pop(str(order_id_funpay), None)
 
         try:
             _send_buyer_message(c, buyer_chat_id, f"❌ Ваши средства возвращены по причине: {reason}")

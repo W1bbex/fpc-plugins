@@ -65,6 +65,15 @@ class LotMatchingTests(unittest.TestCase):
         )
         self.assertEqual(missing_lot_fb, (None, None))
 
+    def test_lot_match_result_to_dict_keeps_error_and_matches(self):
+        from src import models
+
+        res = models.LotMatchResult(ok=False)
+        payload = res.to_dict()
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"], "no_match")
+        self.assertEqual(payload["matches"], [])
+
 
 class EngineConcurrencyTests(unittest.TestCase):
     def test_lot_matching_remains_safe_during_concurrent_mapping_reload(self):
@@ -73,7 +82,7 @@ class EngineConcurrencyTests(unittest.TestCase):
         from src.core import engine
         from src.storage import storage
 
-        original_mapping = dict(rt.lot_mapping)
+        original_mapping = dict(rt.STATE.lot_mapping)
         errors = []
         stop_event = threading.Event()
         valid_lot = {
@@ -86,8 +95,8 @@ class EngineConcurrencyTests(unittest.TestCase):
             try:
                 for idx in range(250):
                     with storage.CONFIG_LOCK:
-                        rt.lot_mapping.clear()
-                        rt.lot_mapping[f"lot_{idx % 5 + 1}"] = dict(valid_lot)
+                        rt.STATE.lot_mapping.clear()
+                        rt.STATE.lot_mapping[f"lot_{idx % 5 + 1}"] = dict(valid_lot)
             except Exception as exc:
                 errors.append(exc)
             finally:
@@ -108,8 +117,8 @@ class EngineConcurrencyTests(unittest.TestCase):
 
         try:
             with storage.CONFIG_LOCK:
-                rt.lot_mapping.clear()
-                rt.lot_mapping["lot_1"] = dict(valid_lot)
+                rt.STATE.lot_mapping.clear()
+                rt.STATE.lot_mapping["lot_1"] = dict(valid_lot)
 
             writers = [threading.Thread(target=_mutator)]
             readers = [threading.Thread(target=_reader) for _ in range(3)]
@@ -120,6 +129,6 @@ class EngineConcurrencyTests(unittest.TestCase):
             self.assertEqual(errors, [])
         finally:
             with storage.CONFIG_LOCK:
-                rt.lot_mapping.clear()
-                rt.lot_mapping.update(original_mapping)
+                rt.STATE.lot_mapping.clear()
+                rt.STATE.lot_mapping.update(original_mapping)
 

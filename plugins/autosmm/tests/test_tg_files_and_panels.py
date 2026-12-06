@@ -108,7 +108,7 @@ class TgFilesAndPanelsTests(unittest.TestCase):
     def test_delete_orders_data_wipes_orders_and_preserves_kv_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage.upsert_order_data(1, "FP1", 99, "pending", 10.0, "https://t.me/test", 50, 1)
                 storage.update_state_fields(telemetry_consent=True)
                 deleted = storage.delete_orders_data()
@@ -128,27 +128,27 @@ class TgFilesAndPanelsTests(unittest.TestCase):
             db.init_db(str(db_path))
 
             targets = {
-                "DB_PATH": db_path,
-                "CONFIG_PATH": tmp_dir / "auto_lots.json",
-                "CONFIG_BAK_PATH": tmp_dir / "auto_lots.json.bak",
-                "ORDERS_PATH": tmp_dir / "auto_smm_orders.json",
-                "ORDERS_DATA_PATH": tmp_dir / "orders_data.json",
-                "ORDERS_RUNTIME_PATH": tmp_dir / "orders_runtime.json",
-                "VALID_LINKS_PATH": tmp_dir / "valid_link.json",
-                "AUTOSMM_STATE_PATH": tmp_dir / "auto_smm_state.json",
+                "db_path": db_path,
+                "config_path": tmp_dir / "auto_lots.json",
+                "config_bak_path": tmp_dir / "auto_lots.json.bak",
+                "orders_path": tmp_dir / "auto_smm_orders.json",
+                "orders_data_path": tmp_dir / "orders_data.json",
+                "orders_runtime_path": tmp_dir / "orders_runtime.json",
+                "valid_links_path": tmp_dir / "valid_link.json",
+                "autosmm_state_path": tmp_dir / "auto_smm_state.json",
             }
             for attr, path in targets.items():
-                if attr != "DB_PATH":
+                if attr != "db_path":
                     path.write_text("{}", encoding="utf-8")
 
-            orig_running = rt.RUNNING
-            orig_waiting = dict(rt.waiting_for_link)
+            orig_running = rt.STATE.running
+            orig_waiting = dict(rt.STATE.waiting_for_link)
             try:
-                rt.RUNNING = True
-                rt.waiting_for_link["FP9"] = {"chat_id": 9}
-                with mock.patch.object(rt, "bot", fake_bot), \
+                rt.STATE.running = True
+                rt.STATE.waiting_for_link["FP9"] = {"chat_id": 9}
+                with mock.patch.object(rt.STATE, "bot", fake_bot), \
                      mock.patch.object(files, "_create_full_backup", return_value=str(backup_path)):
-                    patchers = [mock.patch.object(rt, attr, str(path)) for attr, path in targets.items()]
+                    patchers = [mock.patch.object(rt.PATHS, attr, str(path)) for attr, path in targets.items()]
                     for patcher in patchers:
                         patcher.start()
                     try:
@@ -157,24 +157,24 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                         for patcher in patchers:
                             patcher.stop()
 
-                self.assertFalse(rt.RUNNING)
-                self.assertEqual(rt.waiting_for_link, {})
+                self.assertFalse(rt.STATE.running)
+                self.assertEqual(rt.STATE.waiting_for_link, {})
                 for path in targets.values():
                     self.assertFalse(path.exists(), f"{path.name} should have been removed")
                 self.assertEqual(len(calls["documents"]), 1)
                 self.assertIn("emergency_backup.json", calls["messages"][-1][1])
             finally:
-                rt.RUNNING = orig_running
-                rt.waiting_for_link.clear()
-                rt.waiting_for_link.update(orig_waiting)
+                rt.STATE.running = orig_running
+                rt.STATE.waiting_for_link.clear()
+                rt.STATE.waiting_for_link.update(orig_waiting)
 
     def test_auto_smm_delete_aborts_if_backup_creation_fails(self):
         fake_bot, calls = _make_fake_bot()
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "auto_lots.json"
             cfg_path.write_text('{"lot_mapping": {}}', encoding="utf-8")
-            with mock.patch.object(rt, "bot", fake_bot), \
-                 mock.patch.object(rt, "CONFIG_PATH", str(cfg_path)), \
+            with mock.patch.object(rt.STATE, "bot", fake_bot), \
+                 mock.patch.object(rt.PATHS, "config_path", str(cfg_path)), \
                  mock.patch.object(files, "_create_full_backup", return_value=None):
                 files.auto_smm_delete(types.SimpleNamespace(chat=types.SimpleNamespace(id=321)))
 
@@ -191,16 +191,16 @@ class TgFilesAndPanelsTests(unittest.TestCase):
             panels.normalize_api_url("")
         self.assertEqual(panels.normalize_api_url("localhost"), "https://localhost/api/v2")
 
-        orig_cache = dict(rt.PANEL_BALANCE_CACHE)
+        orig_cache = dict(rt.UI.panel_balance_cache)
         try:
-            rt.PANEL_BALANCE_CACHE["timestamp"] = 123456.0
-            rt.PANEL_BALANCE_CACHE["text"] = "500 ₽"
+            rt.UI.panel_balance_cache["timestamp"] = 123456.0
+            rt.UI.panel_balance_cache["text"] = "500 ₽"
             panels._invalidate_balance_cache()
-            self.assertEqual(rt.PANEL_BALANCE_CACHE["timestamp"], 0.0)
-            self.assertEqual(rt.PANEL_BALANCE_CACHE["text"], "недоступно")
+            self.assertEqual(rt.UI.panel_balance_cache["timestamp"], 0.0)
+            self.assertEqual(rt.UI.panel_balance_cache["text"], "недоступно")
         finally:
-            rt.PANEL_BALANCE_CACHE.clear()
-            rt.PANEL_BALANCE_CACHE.update(orig_cache)
+            rt.UI.panel_balance_cache.clear()
+            rt.UI.panel_balance_cache.update(orig_cache)
 
     def test_settings_registers_navigation_targets(self):
         self.assertIn("asmm:return_to_settings", common._NAVIGATION_TARGETS)
@@ -289,17 +289,17 @@ class TgFilesAndPanelsTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 db_path = Path(tmp) / "autosmm.db"
                 db.init_db(str(db_path))
-                orig_db = rt.DB_PATH
-                orig_log = rt.LOG_PATH
-                orig_running = rt.RUNNING
-                orig_thread = rt.ORDER_CHECK_THREAD
+                orig_db = rt.PATHS.db_path
+                orig_log = rt.PATHS.log_path
+                orig_running = rt.STATE.running
+                orig_thread = rt.STATE.order_check_thread
                 try:
-                    rt.DB_PATH = str(db_path)
-                    rt.ORDER_CHECK_THREAD = None
+                    rt.PATHS.db_path = str(db_path)
+                    rt.STATE.order_check_thread = None
                     with (
                         mock.patch.object(plugin.threading, "Thread", side_effect=_fake_thread),
                         mock.patch.object(plugin, "_recover_buyer_flow_runtime"),
-                        mock.patch.object(rt, "bot", fake_cardinal.telegram.bot),
+                        mock.patch.object(rt.STATE, "bot", fake_cardinal.telegram.bot),
                     ):
                         plugin.start_runtime(fake_cardinal)
                     self.assertIs(spawned_targets[0], plugin.start_order_checking)
@@ -310,16 +310,16 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                     self.assertFalse(hasattr(plugin, "start_auto_lots_sender"))
                     self.assertFalse(hasattr(rt, "AUTO_LOTS_SEND_THREAD"))
 
-                    # Track shutdown ordering: background thread joins before rt.LOG_PATH FileHandler closes.
+                    # Track shutdown ordering: background thread joins before rt.PATHS.log_path FileHandler closes.
                     join_events = []
                     bg_started = __import__("threading").Event()
-                    rt.LOG_PATH = str(Path(tmp) / "autosmm_stop_test.log")
-                    fh = logging.FileHandler(rt.LOG_PATH, encoding="utf-8")
+                    rt.PATHS.log_path = str(Path(tmp) / "autosmm_stop_test.log")
+                    fh = logging.FileHandler(rt.PATHS.log_path, encoding="utf-8")
                     rt.logger.addHandler(fh)
 
                     def bg_worker():
                         bg_started.set()
-                        rt.STOP_EVENT.wait(timeout=3.0)
+                        rt.STATE.stop_event.wait(timeout=3.0)
                         join_events.append(("bg_done", not fh.stream.closed))
 
                     bg_thread = __import__("threading").Thread(target=bg_worker)
@@ -328,7 +328,7 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                     self.assertTrue(bg_started.wait(timeout=1.0))
 
                     plugin.stop_runtime()
-                    self.assertTrue(rt.STOP_EVENT.is_set())
+                    self.assertTrue(rt.STATE.stop_event.is_set())
                     self.assertFalse(bg_thread.is_alive())
                     self.assertEqual(join_events, [("bg_done", True)])
                     self.assertIsNone(fh.stream)
@@ -337,11 +337,11 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                         plugin.stop_runtime()
                     except Exception:
                         pass
-                    rt.STOP_EVENT.clear()
-                    rt.DB_PATH = orig_db
-                    rt.LOG_PATH = orig_log
-                    rt.RUNNING = orig_running
-                    rt.ORDER_CHECK_THREAD = orig_thread
+                    rt.STATE.stop_event.clear()
+                    rt.PATHS.db_path = orig_db
+                    rt.PATHS.log_path = orig_log
+                    rt.STATE.running = orig_running
+                    rt.STATE.order_check_thread = orig_thread
         finally:
             added = set(sys.modules) - set(orig_modules)
             for name in added:
@@ -386,16 +386,16 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                 for name, m in orig_modules.items():
                     sys.modules[name] = m
 
-        rt.UI_INPUT_STATES[999001] = {"prompt_text": "stale", "created_ts": time.time() - 7200}
-        rt.UI_INPUT_STATES[999002] = {"prompt_text": "fresh", "created_ts": time.time()}
+        rt.UI.ui_input_states[999001] = {"prompt_text": "stale", "created_ts": time.time() - 7200}
+        rt.UI.ui_input_states[999002] = {"prompt_text": "fresh", "created_ts": time.time()}
         try:
             removed = rt.prune_stale_contexts(max_ui_age_seconds=3600)
             self.assertGreaterEqual(removed, 1)
-            self.assertNotIn(999001, rt.UI_INPUT_STATES)
-            self.assertIn(999002, rt.UI_INPUT_STATES)
+            self.assertNotIn(999001, rt.UI.ui_input_states)
+            self.assertIn(999002, rt.UI.ui_input_states)
         finally:
-            rt.UI_INPUT_STATES.pop(999001, None)
-            rt.UI_INPUT_STATES.pop(999002, None)
+            rt.UI.ui_input_states.pop(999001, None)
+            rt.UI.ui_input_states.pop(999002, None)
 
     def test_remove_website_prompt_renders_domain_without_nameerror(self):
         fake_bot, calls = _make_fake_bot()
@@ -408,7 +408,7 @@ class TgFilesAndPanelsTests(unittest.TestCase):
             ),
         )
         with (
-            mock.patch.object(rt, "bot", fake_bot),
+            mock.patch.object(rt.STATE, "bot", fake_bot),
             mock.patch.object(settings, "_is_delete_confirm_grace_active", return_value=False),
         ):
             settings.remove_website_prompt(call)
@@ -421,10 +421,10 @@ class TgFilesAndPanelsTests(unittest.TestCase):
 
     def test_rename_panel_service_migrates_lots_orders_runtime_and_rolls_back_on_db_error(self):
         fake_bot, _calls = _make_fake_bot()
-        orig_cfg = dict(rt.config)
-        orig_lots = dict(rt.lot_mapping)
-        orig_waiting = dict(rt.waiting_for_link)
-        orig_cache = dict(rt.PANEL_BALANCE_CACHE)
+        orig_cfg = dict(rt.STATE.config)
+        orig_lots = dict(rt.STATE.lot_mapping)
+        orig_waiting = dict(rt.STATE.waiting_for_link)
+        orig_cache = dict(rt.UI.panel_balance_cache)
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
@@ -449,17 +449,17 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                     },
                 }
                 with (
-                    mock.patch.object(rt, "CONFIG_PATH", str(cfg_path)),
-                    mock.patch.object(rt, "CONFIG_BAK_PATH", str(bak_path)),
-                    mock.patch.object(rt, "DB_PATH", str(db_path)),
-                    mock.patch.object(rt, "bot", fake_bot),
+                    mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                    mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(rt.STATE, "bot", fake_bot),
                     mock.patch.object(panels, "_open_api_service_card") as mock_open_card,
                 ):
                     storage.save_config(initial_cfg)
                     storage.upsert_order_data(101, "FP-ACT", 501, "pending", 40.0, "https://t.me/a", 100, 1)
                     storage.upsert_order_data(102, "FP-OTHER", 502, "pending", 40.0, "https://t.me/b", 100, 3)
-                    rt.waiting_for_link["FP-WAIT"] = {"order_id_funpay": "FP-WAIT", "service_number": 1}
-                    rt.PANEL_BALANCE_CACHE["timestamp"] = 12345.0
+                    rt.STATE.waiting_for_link["FP-WAIT"] = {"order_id_funpay": "FP-WAIT", "service_number": 1}
+                    rt.UI.panel_balance_cache["timestamp"] = 12345.0
 
                     msg = types.SimpleNamespace(text="2", chat=types.SimpleNamespace(id=555))
                     panels.process_apinum_change(msg, 1)
@@ -469,11 +469,11 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                     self.assertIn("2", updated_cfg["services"])
                     self.assertEqual(updated_cfg["lot_mapping"]["lot_1"]["service_number"], 2)
                     self.assertEqual(updated_cfg["lot_mapping"]["lot_2"]["fallback_service_number"], 2)
-                    self.assertEqual(rt.lot_mapping["lot_1"]["service_number"], 2)
+                    self.assertEqual(rt.STATE.lot_mapping["lot_1"]["service_number"], 2)
                     self.assertEqual(storage.get_order_data("FP-ACT")["service_number"], 2)
                     self.assertEqual(storage.get_order_data("FP-OTHER")["service_number"], 3)
-                    self.assertEqual(rt.waiting_for_link["FP-WAIT"]["service_number"], 2)
-                    self.assertEqual(rt.PANEL_BALANCE_CACHE["timestamp"], 0.0)
+                    self.assertEqual(rt.STATE.waiting_for_link["FP-WAIT"]["service_number"], 2)
+                    self.assertEqual(rt.UI.panel_balance_cache["timestamp"], 0.0)
                     mock_open_card.assert_called_once_with(555, 2)
 
                     with (
@@ -492,16 +492,16 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                         self.assertIn("2", rolled_back["services"])
                         self.assertNotIn("4", rolled_back["services"])
                         self.assertEqual(rolled_back["lot_mapping"]["lot_1"]["service_number"], 2)
-                        self.assertEqual(rt.lot_mapping["lot_1"]["service_number"], 2)
+                        self.assertEqual(rt.STATE.lot_mapping["lot_1"]["service_number"], 2)
         finally:
-            rt.config.clear()
-            rt.config.update(orig_cfg)
-            rt.lot_mapping.clear()
-            rt.lot_mapping.update(orig_lots)
-            rt.waiting_for_link.clear()
-            rt.waiting_for_link.update(orig_waiting)
-            rt.PANEL_BALANCE_CACHE.clear()
-            rt.PANEL_BALANCE_CACHE.update(orig_cache)
+            rt.STATE.config.clear()
+            rt.STATE.config.update(orig_cfg)
+            rt.STATE.lot_mapping.clear()
+            rt.STATE.lot_mapping.update(orig_lots)
+            rt.STATE.waiting_for_link.clear()
+            rt.STATE.waiting_for_link.update(orig_waiting)
+            rt.UI.panel_balance_cache.clear()
+            rt.UI.panel_balance_cache.update(orig_cache)
 
     def test_telemetry_guest_7d_ui_uses_current_version_and_shows_remaining_time(self):
         fake_bot, calls = _make_fake_bot()
@@ -511,10 +511,10 @@ class TgFilesAndPanelsTests(unittest.TestCase):
             cfg_path = base / "auto_lots.json"
             bak_path = base / "auto_lots.json.bak"
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "CONFIG_PATH", str(cfg_path)),
-                mock.patch.object(rt, "CONFIG_BAK_PATH", str(bak_path)),
-                mock.patch.object(rt, "bot", fake_bot),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                mock.patch.object(rt.STATE, "bot", fake_bot),
             ):
                 refuse_text = tg_telemetry._build_telemetry_refuse_text()
                 self.assertIn("7 дней без телеметрии", refuse_text)
@@ -559,9 +559,9 @@ class TgUiHardeningTests(unittest.TestCase):
             ),
             send_message=lambda *a, **kw: sent.append((a, kw)),
         )
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = fake_bot
+            rt.STATE.bot = fake_bot
             res = tg_common._safe_edit_message_text("hello", 10, 20)
             self.assertIsNone(res)
             self.assertEqual(sent, [])
@@ -578,7 +578,7 @@ class TgUiHardeningTests(unittest.TestCase):
                 tg_analytics.analytics_period(call)
             self.assertEqual(sent, [])
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
     def test_guarded_step_handler_blocks_different_user_in_group_chat(self):
         from types import SimpleNamespace
@@ -592,9 +592,9 @@ class TgUiHardeningTests(unittest.TestCase):
         fake_bot = SimpleNamespace(
             register_next_step_handler=lambda msg, fn: registered.append(fn)
         )
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = fake_bot
+            rt.STATE.bot = fake_bot
             prompt_msg = SimpleNamespace(chat=SimpleNamespace(id=-100), message_id=5)
             with mock.patch.object(tg_common, "_is_authorized_tg_user", return_value=True):
                 tg_common._register_guarded_step_handler(
@@ -618,7 +618,7 @@ class TgUiHardeningTests(unittest.TestCase):
                 registered[-1](right_user_msg)
                 self.assertEqual(invoked, [1001])
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
     def test_non_text_media_and_invalid_numeric_inputs_do_not_crash(self):
         from types import SimpleNamespace
@@ -635,13 +635,13 @@ class TgUiHardeningTests(unittest.TestCase):
             clear_step_handler_by_chat_id=lambda cid: None,
             register_next_step_handler=lambda *a, **kw: None,
         )
-        orig_bot = rt.bot
-        orig_lot_states = dict(rt.LOT_INPUT_STATES)
-        orig_ui_states = dict(rt.UI_INPUT_STATES)
+        orig_bot = rt.STATE.bot
+        orig_lot_states = dict(rt.UI.lot_input_states)
+        orig_ui_states = dict(rt.UI.ui_input_states)
         try:
-            rt.bot = fake_bot
-            rt.LOT_INPUT_STATES.clear()
-            rt.UI_INPUT_STATES.clear()
+            rt.STATE.bot = fake_bot
+            rt.UI.lot_input_states.clear()
+            rt.UI.ui_input_states.clear()
             media_msg = SimpleNamespace(
                 chat=SimpleNamespace(id=555),
                 from_user=SimpleNamespace(id=42),
@@ -672,11 +672,11 @@ class TgUiHardeningTests(unittest.TestCase):
             tg_templates.process_template_text_change(media_msg, "after_payment")
             self.assertGreaterEqual(len(sent), 1)
         finally:
-            rt.bot = orig_bot
-            rt.LOT_INPUT_STATES.clear()
-            rt.LOT_INPUT_STATES.update(orig_lot_states)
-            rt.UI_INPUT_STATES.clear()
-            rt.UI_INPUT_STATES.update(orig_ui_states)
+            rt.STATE.bot = orig_bot
+            rt.UI.lot_input_states.clear()
+            rt.UI.lot_input_states.update(orig_lot_states)
+            rt.UI.ui_input_states.clear()
+            rt.UI.ui_input_states.update(orig_ui_states)
 
     def test_apply_lot_field_update_preserves_target_after_reindex(self):
         from types import SimpleNamespace
@@ -693,7 +693,7 @@ class TgUiHardeningTests(unittest.TestCase):
         }
         opened = []
 
-        def _reindex(target_cfg):
+        def _reindex(target_cfg, **_kwargs):
             lot_mapping = target_cfg["lot_mapping"]
             target = lot_mapping["lot_3"]
             first = lot_mapping["lot_1"]
@@ -701,9 +701,9 @@ class TgUiHardeningTests(unittest.TestCase):
             lot_mapping["lot_1"] = first
             lot_mapping["lot_2"] = target
 
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = SimpleNamespace(send_message=lambda *a, **kw: None)
+            rt.STATE.bot = SimpleNamespace(send_message=lambda *a, **kw: None)
             msg = SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="99")
             with (
                 mock.patch.object(tg_lot_editor, "load_config", return_value=cfg),
@@ -714,7 +714,7 @@ class TgUiHardeningTests(unittest.TestCase):
                 tg_lot_editor._apply_lot_field_update(msg, "lot_3", "id_yslygi", 99, "ok")
             self.assertEqual(opened, ["lot_2"])
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
     def test_cycle_link_fmt_preserves_search_back_callback_and_long_website_callbacks_fit_64_bytes(self):
         from types import SimpleNamespace
@@ -735,12 +735,12 @@ class TgUiHardeningTests(unittest.TestCase):
             send_message=lambda cid, txt, **kw: edited_markups.append(kw.get("reply_markup")),
             clear_step_handler_by_chat_id=lambda cid: None,
         )
-        orig_bot = rt.bot
-        orig_tokens = dict(rt.CALLBACK_TOKENS)
-        orig_card_ctx = dict(rt.LOT_CARD_CONTEXT)
+        orig_bot = rt.STATE.bot
+        orig_tokens = dict(rt.UI.callback_tokens)
+        orig_card_ctx = dict(rt.UI.lot_card_context)
         try:
-            rt.bot = fake_bot
-            rt.LOT_CARD_CONTEXT[10] = {
+            rt.STATE.bot = fake_bot
+            rt.UI.lot_card_context[10] = {
                 "lot_key": "lot_1",
                 "back_callback": "asmm:search_results_back",
                 "back_label": "◀️ Назад",
@@ -822,11 +822,11 @@ class TgUiHardeningTests(unittest.TestCase):
                 tg_settings.confirm_delete_website_callback(call_confirm)
             self.assertEqual(saved_links, [[]])
         finally:
-            rt.bot = orig_bot
-            rt.CALLBACK_TOKENS.clear()
-            rt.CALLBACK_TOKENS.update(orig_tokens)
-            rt.LOT_CARD_CONTEXT.clear()
-            rt.LOT_CARD_CONTEXT.update(orig_card_ctx)
+            rt.STATE.bot = orig_bot
+            rt.UI.callback_tokens.clear()
+            rt.UI.callback_tokens.update(orig_tokens)
+            rt.UI.lot_card_context.clear()
+            rt.UI.lot_card_context.update(orig_card_ctx)
 
     def test_panels_accept_local_urls_skip_placeholder_and_parse_comma_balance(self):
         from unittest import mock
@@ -891,9 +891,9 @@ class TgUiHardeningTests(unittest.TestCase):
         from src.tg import settings as tg_settings
 
         repeated = []
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = SimpleNamespace(
+            rt.STATE.bot = SimpleNamespace(
                 send_message=lambda *a, **kw: None,
                 edit_message_text=lambda *a, **kw: None,
                 clear_step_handler_by_chat_id=lambda cid: None,
@@ -915,7 +915,7 @@ class TgUiHardeningTests(unittest.TestCase):
                 tg_settings.process_add_website(bad_site_msg)
             self.assertEqual(len(repeated), 1)
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
     def test_tg_handlers_masking_escaping_truncation_locks_and_null_message_guards(self):
         import threading
@@ -952,8 +952,8 @@ class TgUiHardeningTests(unittest.TestCase):
                 raise AssertionError("Timed out waiting for cross-thread lock probe")
             return acquired
 
-        orig_bot = rt.bot
-        orig_cardinal = rt.cardinal_instance
+        orig_bot = rt.STATE.bot
+        orig_cardinal = rt.STATE.cardinal_instance
         sent_messages = []
         edited_messages = []
         answered = []
@@ -961,7 +961,7 @@ class TgUiHardeningTests(unittest.TestCase):
         cleared_steps = []
         registered_steps = []
         try:
-            rt.bot = SimpleNamespace(
+            rt.STATE.bot = SimpleNamespace(
                 send_message=lambda cid, text, **kw: sent_messages.append((cid, text, kw))
                 or SimpleNamespace(chat=SimpleNamespace(id=cid), message_id=999),
                 edit_message_text=lambda text, cid, mid, **kw: edited_messages.append((cid, mid, text, kw)),
@@ -988,12 +988,12 @@ class TgUiHardeningTests(unittest.TestCase):
 
             # 3. process_new_lot_id_step & delete_one_lot (HTML escaping + reindex + error recovery).
             with tempfile.TemporaryDirectory() as tmp:
-                orig_cfg_path = rt.CONFIG_PATH
+                orig_cfg_path = rt.PATHS.config_path
                 try:
-                    rt.CONFIG_PATH = str(Path(tmp) / "config.json")
+                    rt.PATHS.config_path = str(Path(tmp) / "config.json")
                     storage.save_config({"services": {"1": {"name": "S1"}}, "lot_mapping": {}})
                     fake_lot = SimpleNamespace(fields={"fields[summary][ru]": "<Promo> & Boost"})
-                    rt.cardinal_instance = SimpleNamespace(
+                    rt.STATE.cardinal_instance = SimpleNamespace(
                         account=SimpleNamespace(get_lot_fields=lambda lid: fake_lot),
                         telegram=SimpleNamespace(authorized_users={42: {}}, set_state=lambda *a, **k: None, clear_state=lambda *a, **k: None),
                     )
@@ -1068,7 +1068,7 @@ class TgUiHardeningTests(unittest.TestCase):
                         mock.patch.object(tg_settings, "load_valid_links", return_value=["t.me"]),
                         mock.patch.object(tg_settings, "save_valid_links", return_value=True),
                         mock.patch.object(
-                            rt.bot,
+                            rt.STATE.bot,
                             "send_message",
                             side_effect=lambda *a, **kw: site_io_lock_free.append(_is_lock_free(tg_settings.CONFIG_LOCK)),
                         ),
@@ -1089,7 +1089,7 @@ class TgUiHardeningTests(unittest.TestCase):
                         )
                     self.assertEqual(site_io_lock_free, [True, True])
                 finally:
-                    rt.CONFIG_PATH = orig_cfg_path
+                    rt.PATHS.config_path = orig_cfg_path
 
             # 6. /chatid@bot step command, zero rejection, and valid chat ID persistence in process_notification_chat_id.
             self.assertEqual(getattr(tg_settings.process_notification_chat_id, "allowed_step_commands", None), ("/chatid",))
@@ -1134,7 +1134,7 @@ class TgUiHardeningTests(unittest.TestCase):
 
                 with (
                     mock.patch.object(tg_files, "_create_full_backup", return_value=str(dummy_backup)),
-                    mock.patch.object(rt.bot, "send_document", side_effect=RuntimeError("<bad & xml>")),
+                    mock.patch.object(rt.STATE.bot, "send_document", side_effect=RuntimeError("<bad & xml>")),
                     mock.patch.object(tg_files, "files_menu"),
                 ):
                     tg_files.full_backup_confirm(call_file)
@@ -1177,7 +1177,7 @@ class TgUiHardeningTests(unittest.TestCase):
             self.assertEqual(nav_tpl_calls, ["template_view_payment"])
 
             cleared_tg_states = []
-            rt.cardinal_instance = SimpleNamespace(
+            rt.STATE.cardinal_instance = SimpleNamespace(
                 telegram=SimpleNamespace(clear_state=lambda cid, uid, del_msg=False: cleared_tg_states.append((cid, uid)))
             )
             with mock.patch.object(tg_settings, "_open_main_settings_menu"):
@@ -1185,8 +1185,8 @@ class TgUiHardeningTests(unittest.TestCase):
             self.assertIn((10, 42), cleared_tg_states)
         finally:
             tg_common._clear_autosmm_memory_contexts()
-            rt.bot = orig_bot
-            rt.cardinal_instance = orig_cardinal
+            rt.STATE.bot = orig_bot
+            rt.STATE.cardinal_instance = orig_cardinal
 
     def test_safe_answer_callback_passes_show_alert_without_type_error(self):
         from types import SimpleNamespace
@@ -1196,10 +1196,10 @@ class TgUiHardeningTests(unittest.TestCase):
         from src.tg import common as tg_common
         from src.tg import settings as tg_settings
 
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         calls = []
         try:
-            rt.bot = SimpleNamespace(
+            rt.STATE.bot = SimpleNamespace(
                 answer_callback_query=lambda call_id, text=None, **kw: calls.append((call_id, text, kw)),
                 edit_message_text=lambda *a, **kw: None,
             )
@@ -1218,16 +1218,16 @@ class TgUiHardeningTests(unittest.TestCase):
             self.assertEqual(calls[2][0], "cb-alert")
             self.assertEqual(calls[2][2], {"show_alert": True})
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
     def test_callback_handlers_tolerate_missing_message_or_data(self):
         from src.tg import lots as tg_lots
 
         fake_bot, calls = _make_fake_bot()
         null_call = types.SimpleNamespace(id="cb-none", message=None, from_user=None, data=None)
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         try:
-            rt.bot = fake_bot
+            rt.STATE.bot = fake_bot
             templates.edit_messages_menu(null_call)
             templates.template_view_callback(null_call)
             tg_lots.page_navigation(null_call)
@@ -1241,7 +1241,184 @@ class TgUiHardeningTests(unittest.TestCase):
             self.assertEqual(calls["edits"], [])
             self.assertGreaterEqual(len(calls["answers"]), 5)
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
+
+    def test_panels_menu_and_card_html_escape_service_name(self):
+        panel_cfg = {"services": {"1": {"name": "SMM & <Top>", "api_url": "https://p.example/api/v2", "api_key": "secret123"}}}
+        with mock.patch.object(
+            panels.core_panel_balances,
+            "get_cached_service_balance",
+            return_value={"status_emoji": "✅", "balance_text": "100 ₽"},
+        ):
+            menu_text, _kb = panels.render_api_menu(panel_cfg, use_cache_only=True)
+            card_text, _kb2 = panels.render_api_service_card(panel_cfg, 1, use_cache_only=True)
+        self.assertIn("SMM &amp; &lt;Top&gt;", menu_text)
+        self.assertNotIn("<Top>", menu_text)
+        self.assertIn("SMM &amp; &lt;Top&gt;", card_text)
+        self.assertNotIn("<Top>", card_text)
+
+    def test_auto_smm_delete_restores_running_flag_on_backup_failure(self):
+        orig_running = rt.STATE.running
+        sent_files = []
+        fake_bot = types.SimpleNamespace(send_message=lambda cid, text, **kw: sent_files.append((cid, text)))
+        msg = types.SimpleNamespace(chat=types.SimpleNamespace(id=50), from_user=types.SimpleNamespace(id=10))
+        try:
+            rt.STATE.running = True
+            with (
+                mock.patch.object(rt.STATE, "bot", fake_bot),
+                mock.patch.object(files, "_is_authorized_tg_user", return_value=True),
+                mock.patch.object(files, "_create_full_backup", return_value=None),
+            ):
+                files.auto_smm_delete(msg)
+            self.assertTrue(rt.STATE.running)
+            self.assertEqual(len(sent_files), 1)
+            with (
+                mock.patch.object(rt.STATE, "bot", fake_bot),
+                mock.patch.object(files, "_is_authorized_tg_user", return_value=True),
+                mock.patch.object(files, "_create_full_backup", side_effect=OSError("disk full")),
+            ):
+                files.auto_smm_delete(msg)
+            self.assertTrue(rt.STATE.running)
+            self.assertEqual(len(sent_files), 2)
+        finally:
+            rt.STATE.running = orig_running
+
+    def test_callback_routes_and_navigation_use_clean_asmm_namespace(self):
+        import importlib
+        import re
+        from src.tg import common as tg_common
+
+        stubs = {}
+        if "FunPayAPI" not in sys.modules:
+            funpay = types.ModuleType("FunPayAPI")
+            common = types.ModuleType("FunPayAPI.common")
+            utils = types.ModuleType("FunPayAPI.common.utils")
+            updater = types.ModuleType("FunPayAPI.updater")
+            events = types.ModuleType("FunPayAPI.updater.events")
+            enums = types.ModuleType("FunPayAPI.enums")
+
+            class _FakeRegularExpressions:
+                ORDER_ID = re.compile(r"#[A-Z0-9]{8}")
+
+            utils.RegularExpressions = _FakeRegularExpressions
+            events.NewMessageEvent = type("NewMessageEvent", (), {})
+            events.NewOrderEvent = type("NewOrderEvent", (), {})
+            events.OrderStatusChangedEvent = type("OrderStatusChangedEvent", (), {})
+            enums.OrderStatuses = types.SimpleNamespace(
+                PAID="PAID", CLOSED="CLOSED", REFUNDED="REFUNDED", PARTIALLY_REFUNDED="PARTIALLY_REFUNDED"
+            )
+            enums.MessageTypes = types.SimpleNamespace(
+                ORDER_CONFIRMED="ORDER_CONFIRMED",
+                ORDER_CONFIRMED_BY_ADMIN="ORDER_CONFIRMED_BY_ADMIN",
+                REFUND="REFUND",
+                REFUND_BY_ADMIN="REFUND_BY_ADMIN",
+                PARTIAL_REFUND="PARTIAL_REFUND",
+                ORDER_REOPENED="ORDER_REOPENED",
+            )
+            common.utils = utils
+            updater.events = events
+            funpay.common = common
+            funpay.updater = updater
+            funpay.enums = enums
+            stubs = {
+                "FunPayAPI": funpay,
+                "FunPayAPI.common": common,
+                "FunPayAPI.common.utils": utils,
+                "FunPayAPI.updater": updater,
+                "FunPayAPI.updater.events": events,
+                "FunPayAPI.enums": enums,
+            }
+
+        orig_plugin = sys.modules.pop("src.plugin", None)
+        orig_events = sys.modules.pop("src.core.funpay_events", None)
+        try:
+            with mock.patch.dict(sys.modules, stubs):
+                plugin_mod = importlib.import_module("src.plugin")
+                all_routes = [r for r, _ in plugin_mod._EXACT_CALLBACK_ROUTES] + [
+                    r for r, _ in plugin_mod._PREFIX_CALLBACK_ROUTES
+                ]
+                for route in all_routes:
+                    self.assertTrue(route.startswith("asmm:"), route)
+                    self.assertNotIn("autosmm", route)
+                    self.assertLessEqual(len(route.encode("utf-8")), 64, route)
+                for route in plugin_mod._TELEMETRY_ALLOWED_CALLBACKS:
+                    self.assertTrue(route.startswith("asmm:"), route)
+                    self.assertNotIn("autosmm", route)
+                for target in tg_common._NAVIGATION_TARGETS:
+                    self.assertTrue(target.startswith("asmm:"), target)
+                    self.assertNotIn("autosmm", target)
+                for prefix, _handler in tg_common._NAVIGATION_PREFIXES:
+                    self.assertTrue(prefix.startswith("asmm:"), prefix)
+                    self.assertNotIn("autosmm", prefix)
+        finally:
+            sys.modules.pop("src.plugin", None)
+            sys.modules.pop("src.core.funpay_events", None)
+            if orig_plugin is not None:
+                sys.modules["src.plugin"] = orig_plugin
+            if orig_events is not None:
+                sys.modules["src.core.funpay_events"] = orig_events
+
+    def test_callback_tokens_lock_uses_ui_context_lock(self):
+        from src.tg import common as tg_common
+
+        self.assertIs(tg_common._CALLBACK_TOKENS_LOCK, rt.UI.context_lock)
+
+    def test_render_api_menu_paginates_services(self):
+        services = {
+            str(i): {"name": f"Panel_{i}", "api_url": f"https://panel{i}.com/api"}
+            for i in range(1, 35)
+        }
+        cfg = {"services": services}
+        menu_text, kb = panels.render_api_menu(cfg, use_cache_only=True)
+        self.assertIn("стр. 1/5", menu_text)
+        self.assertLess(len(menu_text), 4096)
+        service_buttons = [b for row in kb.keyboard for b in row if b.callback_data.startswith("asmm:api_service_")]
+        self.assertEqual(len(service_buttons), 8)
+        nav_callbacks = [b.callback_data for row in kb.keyboard for b in row if "asmm:api_page_" in b.callback_data]
+        self.assertIn("asmm:api_page_1", nav_callbacks)
+
+        menu_text1, kb1 = panels.render_api_menu(cfg, use_cache_only=True, page=1)
+        self.assertIn("стр. 2/5", menu_text1)
+        service_buttons1 = [b for row in kb1.keyboard for b in row if b.callback_data.startswith("asmm:api_service_")]
+        self.assertEqual(len(service_buttons1), 8)
+
+    def test_save_valid_links_failure_propagates_to_settings_handlers(self):
+        msg = mock.MagicMock()
+        msg.chat.id = 123
+        fake_bot = mock.MagicMock()
+        with (
+            mock.patch.object(rt.STATE, "bot", fake_bot),
+            mock.patch("src.tg.settings.load_valid_links", return_value=[]),
+            mock.patch("src.tg.settings.save_valid_links", return_value=False),
+        ):
+            settings.add_website(msg, "newsite.com")
+            fake_bot.send_message.assert_called_once()
+            self.assertIn("Ошибка сохранения", fake_bot.send_message.call_args[0][1])
+
+    def test_send_tg_notification_and_order_url_markup(self):
+        from src.tg import common as tg_common
+
+        fake_bot = mock.MagicMock()
+        with mock.patch.object(rt.STATE, "bot", fake_bot):
+            markup = tg_common.build_order_url_markup("https://funpay.com/orders/TEST1/")
+            self.assertIsNotNone(markup)
+            ok = tg_common.send_tg_notification(123456, "Test alert", reply_markup=markup)
+            self.assertTrue(ok)
+            fake_bot.send_message.assert_called_once_with(123456, "Test alert", reply_markup=markup)
+
+    def test_api_menu_nav_page_transitions(self):
+        call = mock.MagicMock()
+        call.data = "asmm:api_page_1"
+        call.message.chat.id = 456
+        call.message.message_id = 789
+
+        with mock.patch("src.tg.panels._open_api_menu") as mock_open:
+            panels._nav_api_page(call, "asmm:api_page_1")
+            mock_open.assert_called_once_with(456, message_id=789, force_refresh=False, page=1)
+
+        with mock.patch("src.tg.panels._open_api_menu") as mock_open:
+            panels._nav_api_page(call, "asmm:api_page_curr")
+            mock_open.assert_not_called()
 
 
 if __name__ == "__main__":

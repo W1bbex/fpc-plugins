@@ -224,7 +224,13 @@ def _activate_telemetry_guest_7d(
         return True
 
 
-def _resolve_telemetry_warning_chat_id(c: Optional[Cardinal], state: Dict[str, Any]) -> Optional[int]:
+def _resolve_telemetry_warning_chat_id(
+    c: Optional[Cardinal],
+    state: Dict[str, Any],
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> Optional[int]:
+    target_app_state = app_state if app_state is not None else rt.STATE
     candidates: List[Any] = [state.get("telemetry_guest_chat_id")]
     try:
         cfg = load_config()
@@ -232,7 +238,7 @@ def _resolve_telemetry_warning_chat_id(c: Optional[Cardinal], state: Dict[str, A
         cfg = {}
     if isinstance(cfg, dict):
         candidates.append(cfg.get("notification_chat_id"))
-    telegram_obj = getattr(c or rt.cardinal_instance, "telegram", None)
+    telegram_obj = getattr(c or target_app_state.cardinal_instance, "telegram", None)
     auth_users = getattr(telegram_obj, "authorized_users", None)
     if isinstance(auth_users, dict):
         candidates.extend(auth_users.keys())
@@ -322,8 +328,13 @@ def _maybe_notify_telemetry_guest_expiring(
         _GUEST_WARN_LOCK.release()
 
 
-def _get_funpay_identity(c: Optional[Cardinal] = None) -> Tuple[str, str, str]:
-    return _telemetry_get_funpay_identity(c, fallback=rt.cardinal_instance)
+def _get_funpay_identity(
+    c: Optional[Cardinal] = None,
+    *,
+    state: Optional[rt.AppState] = None,
+) -> Tuple[str, str, str]:
+    target_state = state if state is not None else rt.STATE
+    return _telemetry_get_funpay_identity(c, fallback=target_state.cardinal_instance)
 
 
 def _get_anonymous_install_id(c: Optional[Cardinal] = None) -> str:
@@ -354,9 +365,14 @@ def _build_telemetry_payload(c: Optional[Cardinal] = None) -> Dict[str, str]:
     }
 
 
-def _send_telemetry_ping_background(c: Optional[Cardinal] = None) -> None:
+def _send_telemetry_ping_background(
+    c: Optional[Cardinal] = None,
+    *,
+    state: Optional[rt.AppState] = None,
+) -> None:
+    target_state = state if state is not None else rt.STATE
     try:
-        payload = _build_telemetry_payload(c or rt.cardinal_instance)
+        payload = _build_telemetry_payload(c or target_state.cardinal_instance)
     except ValueError:
         _set_telemetry_state_fields(telemetry_last_ping_error="cannot resolve FunPay username/id")
         rt.logger.warning("TELEMETRY ID FAILED: cannot resolve FunPay username/id")
@@ -388,7 +404,13 @@ def _send_telemetry_ping_background(c: Optional[Cardinal] = None) -> None:
         rt.logger.warning(f"TELEMETRY PING FAILED: {ex}")
 
 
-def _maybe_send_telemetry_ping(c: Optional[Cardinal] = None, force: bool = False) -> None:
+def _maybe_send_telemetry_ping(
+    c: Optional[Cardinal] = None,
+    force: bool = False,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
+    target_app_state = app_state if app_state is not None else rt.STATE
     with STATE_LOCK:
         state = _load_autosmm_state()
         if state.get("telemetry_consent") is not True:
@@ -403,10 +425,10 @@ def _maybe_send_telemetry_ping(c: Optional[Cardinal] = None, force: bool = False
     try:
         t = threading.Thread(
             target=_send_telemetry_ping_background,
-            args=(c or rt.cardinal_instance,),
+            args=(c or target_app_state.cardinal_instance,),
             daemon=True,
         )
-        rt.register_background_thread(t)
+        rt.register_background_thread(t, state=target_app_state)
         t.start()
     except Exception as ex:
         _set_telemetry_state_fields(telemetry_last_ping_error=str(ex)[:300])

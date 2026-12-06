@@ -17,7 +17,7 @@ class OrdersTests(unittest.TestCase):
     def test_record_plugin_start_state_preserves_unrelated_keys_under_concurrency(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage._save_autosmm_state({"telemetry_consent": True})
                 errors = []
 
@@ -55,8 +55,8 @@ class OrdersTests(unittest.TestCase):
                 return True
 
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "waiting_for_link", waiting),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.STATE, "waiting_for_link", waiting),
                 mock.patch.object(refunds, "_attempt_panel_cancel_after_funpay_refund", side_effect=fake_cancel) as mock_cancel,
             ):
                 storage.save_orders_data([{"order_id": "FP100", "funpay_status": "open", "id_zakaz": 555}])
@@ -90,7 +90,7 @@ class OrdersTests(unittest.TestCase):
                 }
             }
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
                 mock.patch.object(orders, "_fetch_single_order_status", side_effect=fake_single_status),
                 mock.patch.object(orders, "_send_manual_check_alert_once") as mock_alert,
             ):
@@ -123,7 +123,7 @@ class OrdersTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
                 mock.patch.object(orders, "_send_completion_notification_if_needed"),
                 mock.patch.object(currency, "get_rate_to_rub", return_value=90.0),
             ):
@@ -155,7 +155,7 @@ class OrdersTests(unittest.TestCase):
                 self.assertAlmostEqual(rec["chistota"], 320.0)
 
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
                 mock.patch.object(orders, "_send_completion_notification_if_needed"),
                 mock.patch.object(currency, "get_rate_to_rub", return_value=None),
             ):
@@ -188,7 +188,7 @@ class OrdersTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
                 mock.patch.object(orders, "_fetch_single_order_status") as mock_single,
                 mock.patch.object(
                     orders,
@@ -233,10 +233,10 @@ class OrdersTests(unittest.TestCase):
     def test_refund_order_persists_refunded_state_before_notification_failures(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            orig_waiting = dict(rt.waiting_for_link)
+            orig_waiting = dict(rt.STATE.waiting_for_link)
             try:
                 with (
-                    mock.patch.object(rt, "DB_PATH", str(db_path)),
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
                     mock.patch.object(refunds, "load_config", return_value={"auto_refunds": True}),
                 ):
                     storage.save_orders_data(
@@ -258,8 +258,8 @@ class OrdersTests(unittest.TestCase):
                             },
                         ]
                     )
-                    rt.waiting_for_link["FP-REF-MSG"] = {"order_id_funpay": "FP-REF-MSG"}
-                    rt.waiting_for_link["FP-REF-ALERT"] = {"order_id_funpay": "FP-REF-ALERT"}
+                    rt.STATE.waiting_for_link["FP-REF-MSG"] = {"order_id_funpay": "FP-REF-MSG"}
+                    rt.STATE.waiting_for_link["FP-REF-ALERT"] = {"order_id_funpay": "FP-REF-ALERT"}
 
                     cardinal_msg_fail = SimpleNamespace(
                         account=SimpleNamespace(refund=mock.MagicMock()),
@@ -273,7 +273,7 @@ class OrdersTests(unittest.TestCase):
                     self.assertEqual(stored1["buyer_flow_state"], engine.BUYER_STATE_REFUNDED)
                     self.assertIsNone(stored1.get("saved_link"))
                     self.assertIsNone(stored1.get("status_stop_reason"))
-                    self.assertNotIn("FP-REF-MSG", rt.waiting_for_link)
+                    self.assertNotIn("FP-REF-MSG", rt.STATE.waiting_for_link)
                     mock_admin_ok.assert_called_once()
 
                     cardinal_alert_fail = SimpleNamespace(
@@ -286,10 +286,10 @@ class OrdersTests(unittest.TestCase):
                     stored2 = storage.get_order_data("FP-REF-ALERT")
                     self.assertEqual(stored2["funpay_status"], "refunded")
                     self.assertEqual(stored2["buyer_flow_state"], engine.BUYER_STATE_REFUNDED)
-                    self.assertNotIn("FP-REF-ALERT", rt.waiting_for_link)
+                    self.assertNotIn("FP-REF-ALERT", rt.STATE.waiting_for_link)
             finally:
-                rt.waiting_for_link.clear()
-                rt.waiting_for_link.update(orig_waiting)
+                rt.STATE.waiting_for_link.clear()
+                rt.STATE.waiting_for_link.update(orig_waiting)
 
 
 
@@ -303,11 +303,11 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         from src.core import orders
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(
                     100,
                     "FP-REF-RACE",
@@ -334,7 +334,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertEqual(latest["funpay_status"], "refunded")
                 self.assertEqual(latest["status"], "pending")
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_claim_completion_notification_allows_single_winner_under_concurrency(self):
         import tempfile
@@ -343,11 +343,11 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         from src import runtime as rt
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(
                     100,
                     "FP-CLAIM-COMP",
@@ -377,7 +377,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertEqual(results.count(True), 1)
                 self.assertEqual(results.count(False), 5)
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_manual_check_alert_is_not_claimed_without_bot_or_chat_and_dedups_once_sent(self):
         import tempfile
@@ -388,12 +388,12 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         from src.services import notifications
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
-        orig_bot = rt.bot
+        orig_db = rt.PATHS.db_path
+        orig_bot = rt.STATE.bot
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(
                     100,
                     "FP-MAN-ALERT",
@@ -406,7 +406,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     funpay_status="paid",
                 )
 
-                rt.bot = None
+                rt.STATE.bot = None
                 rec = db_orders.get_order("FP-MAN-ALERT")
                 with mock.patch.object(notifications, "load_config", return_value={"notification_chat_id": ""}):
                     notifications._send_manual_check_alert_once(rec, "timeout")
@@ -414,7 +414,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertFalse(row.get("manual_check_alert_sent"))
 
                 sent = []
-                rt.bot = SimpleNamespace(
+                rt.STATE.bot = SimpleNamespace(
                     send_message=lambda cid, text, **kw: sent.append((cid, text))
                 )
                 with mock.patch.object(
@@ -425,8 +425,8 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertEqual(len(sent), 1)
                 self.assertTrue(db_orders.get_order("FP-MAN-ALERT").get("manual_check_alert_sent"))
         finally:
-            rt.DB_PATH = orig_db
-            rt.bot = orig_bot
+            rt.PATHS.db_path = orig_db
+            rt.STATE.bot = orig_bot
 
     def test_refunds_handles_db_error_during_failure_recovery(self):
         import sqlite3
@@ -438,11 +438,11 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         from src.core import refunds
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(
                     100,
                     "FP-REF-DBERR",
@@ -478,7 +478,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     ok = refunds._attempt_panel_cancel_after_funpay_refund(rec, source="funpay_refund")
                 self.assertFalse(ok)
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_timeout_and_rate_limited_are_soft_status_and_batch_transport_errors(self):
         from src.storage import db
@@ -488,11 +488,11 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         self.assertTrue(orders._is_batch_transport_error("timeout"))
         self.assertTrue(orders._is_batch_transport_error("rate_limited"))
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 storage.upsert_order_data(
                     77,
                     "FP-SOFT-ERR",
@@ -516,19 +516,19 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     self.assertEqual(after["status_last_error"], err_code)
                     row = after
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_check_pending_orders_batch_stops_mid_chunk_when_running_cleared(self):
         from src.storage import db
 
-        orig_db = rt.DB_PATH
-        orig_running = rt.RUNNING
-        rt.STOP_EVENT.clear()
-        rt.RUNNING = True
+        orig_db = rt.PATHS.db_path
+        orig_running = rt.STATE.running
+        rt.STATE.stop_event.clear()
+        rt.STATE.running = True
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 storage.save_orders_data(
                     [
                         {
@@ -555,8 +555,8 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
 
                 def apply_and_stop(cardinal_arg, order_row, result, **_kwargs):
                     applied_ids.append(order_row["order_id"])
-                    rt.RUNNING = False
-                    rt.STOP_EVENT.set()
+                    rt.STATE.running = False
+                    rt.STATE.stop_event.set()
 
                 with (
                     mock.patch.object(
@@ -576,18 +576,18 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
 
                 self.assertEqual(len(applied_ids), 1)
         finally:
-            rt.STOP_EVENT.clear()
-            rt.RUNNING = orig_running
-            rt.DB_PATH = orig_db
+            rt.STATE.stop_event.clear()
+            rt.STATE.running = orig_running
+            rt.PATHS.db_path = orig_db
 
     def test_apply_status_result_ignores_stale_sequence_and_completed_rollback(self):
         from src.storage import db
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 storage.upsert_order_data(
                     77,
                     "FP-MONO-1",
@@ -638,16 +638,16 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     self.assertEqual(refilled["status"], "pending")
                     self.assertEqual(refilled["progress_percent"], 75)
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_concurrent_status_polling_does_not_overwrite_newer_completed_result(self):
         from src.storage import db
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 storage.upsert_order_data(
                     77,
                     "FP-RACE-1",
@@ -700,17 +700,17 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertEqual(final["progress_percent"], 100)
                 self.assertEqual(final["done_quantity"], 100)
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_persist_created_order_records_rolls_back_atomically_on_second_step_failure(self):
         from src.core import engine, panel_submission_store
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 claimed, reason, _ = db_orders.claim_order_for_panel_submission(
                     "FP-ROLLBACK-1",
                     saved_link="https://t.me/rollback",
@@ -748,5 +748,318 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertEqual(row["panel_status"], "manual_check")
                 self.assertEqual(row["buyer_flow_state"], engine.BUYER_STATE_FAILED)
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
+
+    def test_batch_status_error_falls_back_to_single_sync_on_unsupported_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            orig_running = rt.STATE.running
+            try:
+                rt.STATE.running = True
+                with (
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(
+                        orders,
+                        "_fetch_batch_order_status",
+                        return_value={"ok": False, "error": "unsupported_action", "detail": "disabled"},
+                    ),
+                    mock.patch.object(
+                        orders,
+                        "_fetch_single_order_status",
+                        return_value={"ok": True, "status": "completed", "charge": 5.0, "currency": "RUB", "remains": 0},
+                    ) as single_mock,
+                    mock.patch.object(orders, "_send_completion_notification_if_needed"),
+                ):
+                    storage.save_orders_data(
+                        [
+                            {
+                                "order_id": "FP-BATCH-FB",
+                                "chat_id": 100,
+                                "id_zakaz": 888,
+                                "panel_order_id": 888,
+                                "service_number": 1,
+                                "status": "pending",
+                                "summa": 50.0,
+                                "quantity": 100,
+                                "funpay_status": "open",
+                            }
+                        ]
+                    )
+                    orders._check_pending_orders_batch(SimpleNamespace())
+                    single_mock.assert_called_once_with(1, 888)
+                    row = storage.get_order_data("FP-BATCH-FB")
+                    self.assertEqual(row["status"], "completed")
+            finally:
+                rt.STATE.running = orig_running
+
+    def test_batch_status_auth_error_skips_single_sync_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            orig_running = rt.STATE.running
+            try:
+                rt.STATE.running = True
+                with (
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(
+                        orders,
+                        "_fetch_batch_order_status",
+                        return_value={"ok": False, "error": "invalid_api_key", "detail": "bad key"},
+                    ),
+                    mock.patch.object(orders, "_fetch_single_order_status") as single_auth_mock,
+                ):
+                    storage.save_orders_data(
+                        [
+                            {
+                                "order_id": "FP-BATCH-AUTH",
+                                "chat_id": 100,
+                                "id_zakaz": 889,
+                                "panel_order_id": 889,
+                                "service_number": 1,
+                                "status": "pending",
+                                "funpay_status": "open",
+                            }
+                        ]
+                    )
+                    orders._check_pending_orders_batch(SimpleNamespace())
+                    single_auth_mock.assert_not_called()
+            finally:
+                rt.STATE.running = orig_running
+
+    def test_order_ref_lookup_scopes_to_caller_on_panel_id_collision(self):
+        from src.core import buyer_state
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {"order_id": "FP-BUYER-1", "buyer_id": 101, "chat_id": 1001, "panel_order_id": 777, "id_zakaz": 777},
+                        {"order_id": "FP-BUYER-2", "buyer_id": 202, "chat_id": 2002, "panel_order_id": 777, "id_zakaz": 777},
+                    ]
+                )
+                self.assertIsNone(orders._find_order_by_any_order_ref("777"))
+                scoped = orders._find_order_by_any_order_ref(
+                    "777",
+                    buyer_id=101,
+                    buyer_chat_id=1001,
+                    access_checker=buyer_state._buyer_can_access_order,
+                )
+                self.assertIsNotNone(scoped)
+                self.assertEqual(scoped["order_id"], "FP-BUYER-1")
+
+    def test_manual_check_alert_skips_when_unclaimed_even_without_snapshot(self):
+        from src.services import notifications
+        from src.storage import db_orders
+
+        sent = []
+        fake_bot = SimpleNamespace(send_message=lambda cid, text, **kw: sent.append((cid, text)))
+        with (
+            mock.patch.object(rt.STATE, "bot", fake_bot),
+            mock.patch.object(notifications, "load_config", return_value={"notification_chat_id": 123}),
+            mock.patch.object(db_orders, "claim_manual_check_alert", return_value=(False, None)),
+        ):
+            notifications._send_manual_check_alert_once({"order_id": "FP-MISS", "manual_check_alert_sent": False}, "err")
+        self.assertEqual(sent, [])
+
+    def test_start_notification_charge_skips_panel_errors(self):
+        from src.services import notifications
+
+        with (
+            mock.patch.object(notifications, "_validate_api_key_for_action", return_value=None),
+            mock.patch.object(
+                notifications,
+                "_panel_api_json",
+                return_value=(SimpleNamespace(status_code=200), {"error": "Pending charge unavailable"}, "", False),
+            ),
+            mock.patch.object(notifications, "update_order_charge_and_net") as update_charge_mock,
+        ):
+            res = notifications._fetch_start_notification_charge(
+                "FP-NOCHARGE", 111, "https://p.example/api/v2", "k", 100.0, 1
+            )
+        self.assertEqual(res, (None, None, None, None, None))
+        update_charge_mock.assert_not_called()
+
+    def test_partial_panel_status_marks_failed_and_alerts_once(self):
+        from src.core import buyer_messages
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(orders, "_send_manual_check_alert_once") as alert_mock,
+                mock.patch("src.services.currency.get_rate_to_rub", return_value=1.0),
+            ):
+                storage.save_orders_data(
+                    [
+                        {
+                            "order_id": "FP-PARTIAL-1",
+                            "chat_id": 100,
+                            "id_zakaz": 606,
+                            "panel_order_id": 606,
+                            "service_number": 1,
+                            "status": "pending",
+                            "summa": 100.0,
+                            "quantity": 100,
+                            "funpay_status": "open",
+                        }
+                    ]
+                )
+                rec = storage.get_order_data("FP-PARTIAL-1")
+                orders._apply_status_result(
+                    SimpleNamespace(),
+                    rec,
+                    {"ok": True, "status": "partial", "charge": 10.0, "currency": "RUB", "remains": 40},
+                )
+                stored = storage.get_order_data("FP-PARTIAL-1")
+                self.assertEqual(stored["buyer_flow_state"], engine.BUYER_STATE_FAILED)
+                alert_mock.assert_called_once()
+                self.assertEqual(buyer_messages._buyer_status_label(stored), "выполнен частично (требует проверки)")
+
+    def test_notifications_unknown_charge_formats_pending_cost_note(self):
+        from src.services import notifications
+
+        sent_bot = []
+        fake_bot = SimpleNamespace(send_message=lambda cid, text, **kw: sent_bot.append((cid, text)))
+        orig_bot = rt.STATE.bot
+        try:
+            rt.STATE.bot = fake_bot
+            with (
+                mock.patch.object(notifications, "load_config", return_value={"notification_chat_id": "999"}),
+                mock.patch.object(
+                    notifications,
+                    "_fetch_start_notification_charge",
+                    return_value=(None, None, None, None, None),
+                ),
+                mock.patch.object(
+                    notifications,
+                    "get_order_data",
+                    return_value={"order_id": "FP-NO-CH", "buyer_username": "alice", "spent": 0.0},
+                ),
+            ):
+                notifications.send_order_started_notification(
+                    SimpleNamespace(
+                        account=SimpleNamespace(get_order=lambda oid: SimpleNamespace(buyer_username="alice")),
+                        telegram=SimpleNamespace(bot=fake_bot),
+                    ),
+                    "FP-NO-CH",
+                    321,
+                    "https://panel.example/api/v2",
+                    "KEY12345",
+                    150.0,
+                    1000,
+                    service_number=1,
+                )
+        finally:
+            rt.STATE.bot = orig_bot
+
+        self.assertEqual(len(sent_bot), 1)
+        self.assertIn("стоимость уточняется", sent_bot[0][1])
+        self.assertIn("Профит: уточняется", sent_bot[0][1])
+        self.assertNotIn("0.00 RUB", sent_bot[0][1])
+
+    def test_panel_status_without_currency_defaults_to_order_currency(self):
+        from src.core import panel_status_parser
+        from src.storage import db, db_orders
+
+        entry = {"status": "Completed", "charge": "25.00"}
+        parsed = panel_status_parser._build_status_result_from_entry(entry)
+        self.assertTrue(parsed["ok"])
+        self.assertIsNone(parsed["currency"])
+        self.assertEqual(parsed["charge"], "25.00")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                db.init_db(str(db_path))
+                db_orders.upsert_order_dict(
+                    {
+                        "order_id": "ORD-RUB-1",
+                        "summa": 50.0,
+                        "currency": "RUB",
+                        "service_number": 1,
+                        "status": "pending",
+                    }
+                )
+                rec = db_orders.get_order("ORD-RUB-1")
+                fake_cardinal = SimpleNamespace(account=None, send_message=mock.MagicMock())
+                orders._apply_status_result(fake_cardinal, rec, parsed)
+                updated = db_orders.get_order("ORD-RUB-1")
+                self.assertEqual(updated["currency"], "RUB")
+                self.assertEqual(updated["spent"], 25.0)
+                self.assertEqual(updated["chistota"], 25.0)
+
+    def test_notifications_charge_handles_missing_currency_without_name_error(self):
+        import os
+        from src.core import panel_balances
+        from src.services import notifications
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            test_db = os.path.join(tmp_dir, "test.db")
+            db.init_db(test_db)
+            with mock.patch.object(rt.PATHS, "db_path", test_db):
+                db_orders.upsert_order(
+                    chat_id=10,
+                    order_id="TEST_NO_CURR",
+                    panel_order_id=555,
+                    status="pending",
+                    chistota=0.0,
+                    customer_url="https://example.com",
+                    quantity=10,
+                    service_number=1,
+                    currency="USD",
+                )
+                with (
+                    mock.patch.object(
+                        notifications,
+                        "_panel_api_json",
+                        return_value=(None, {"status": "Completed", "charge": "5.0"}, "", False),
+                    ),
+                    mock.patch.object(
+                        panel_balances,
+                        "get_cached_service_balance",
+                        return_value={"currency": "USD"},
+                    ),
+                ):
+                    spent, cur, _spent_rub, _fx_rate, _net = notifications._fetch_start_notification_charge(
+                        order_id_funpay="TEST_NO_CURR",
+                        panel_order_id=555,
+                        api_url="https://panel.example/api/v2",
+                        api_key="valid_api_key_12345",
+                        lot_price=500.0,
+                        service_number=1,
+                    )
+                    self.assertEqual(spent, 5.0)
+                    self.assertEqual(cur, "USD")
+
+    def test_orders_status_apply_prefers_panel_currency_over_default_rub(self):
+        import os
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            test_db = os.path.join(tmp_dir, "test.db")
+            db.init_db(test_db)
+            with mock.patch.object(rt.PATHS, "db_path", test_db):
+                db_orders.upsert_order(
+                    chat_id=10,
+                    order_id="TEST_CUR_ORDER",
+                    panel_order_id=123,
+                    status="pending",
+                    chistota=0.0,
+                    customer_url="https://example.com",
+                    quantity=10,
+                    service_number=2,
+                    currency="RUB",
+                )
+                fake_c = SimpleNamespace(account=SimpleNamespace(), telegram=SimpleNamespace())
+                order_rec = db_orders.get_order("TEST_CUR_ORDER")
+                result = {"status": "Completed", "charge": "2.5"}
+                with (
+                    mock.patch.object(orders, "get_cached_service_balance", return_value={"currency": "USD"}),
+                    mock.patch.object(orders, "compute_order_profit_rub", wraps=currency.compute_order_profit_rub) as profit_spy,
+                ):
+                    orders._apply_status_result(fake_c, order_rec, result)
+                    self.assertTrue(profit_spy.called)
+                    call_currency = profit_spy.call_args[0][2]
+                    self.assertEqual(call_currency, "USD")
 

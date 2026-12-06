@@ -159,7 +159,7 @@ def auto_smm_settings(message: types.Message) -> None:
         return
     if chat_id is not None:
         _open_main_settings_menu(chat_id)
-    _maybe_send_telemetry_ping(rt.cardinal_instance, force=False)
+    _maybe_send_telemetry_ping(rt.STATE.cardinal_instance, force=False)
 
 
 def misc_settings(call: types.CallbackQuery) -> None:
@@ -227,8 +227,7 @@ def _update_config_value(key: str, value: Any) -> Dict[str, Any]:
     with CONFIG_LOCK:
         cfg = load_config()
         cfg[key] = value
-        save_config(cfg)
-        rt.config[key] = value
+        save_config(cfg, state=rt.STATE)
         return cfg
 
 
@@ -250,7 +249,7 @@ def send_test_notification(call: types.CallbackQuery) -> None:
         seller_notifications_settings(call)
         return
     try:
-        rt.bot.send_message(notification_chat_id, "🧪 Тестовое уведомление AutoSMM")
+        rt.STATE.bot.send_message(notification_chat_id, "🧪 Тестовое уведомление AutoSMM")
         _safe_answer_callback(call, "Отправлено")
     except Exception as ex:
         _safe_answer_callback(call, "Не удалось отправить")
@@ -274,8 +273,7 @@ def _toggle_bool_setting(
         cfg = load_config()
         new_value = not bool(cfg.get(key, default))
         cfg[key] = new_value
-        save_config(cfg)
-        rt.config[key] = new_value
+        save_config(cfg, state=rt.STATE)
     _safe_answer_callback(call)
     refresh_screen(call)
 
@@ -385,7 +383,7 @@ def links_menu(call: types.CallbackQuery) -> None:
 def add_website(message: types.Message, new_site: str) -> None:
     normalized_site = _normalize_allowed_domain(new_site)
     if not normalized_site or not _is_plausible_allowed_domain(normalized_site):
-        rt.bot.send_message(message.chat.id, "❌ Не удалось определить корректный домен сайта.")
+        rt.STATE.bot.send_message(message.chat.id, "❌ Не удалось определить корректный домен сайта.")
         return
     added = False
     saved = False
@@ -396,11 +394,11 @@ def add_website(message: types.Message, new_site: str) -> None:
             saved = save_valid_links(valid_links)
             added = True
     if not added:
-        rt.bot.send_message(message.chat.id, f"❌ Сайт {normalized_site} уже есть в списке.")
+        rt.STATE.bot.send_message(message.chat.id, f"❌ Сайт {normalized_site} уже есть в списке.")
     elif saved:
-        rt.bot.send_message(message.chat.id, f"✅ Сайт {normalized_site} успешно добавлен в список.")
+        rt.STATE.bot.send_message(message.chat.id, f"✅ Сайт {normalized_site} успешно добавлен в список.")
     else:
-        rt.bot.send_message(message.chat.id, "❌ Ошибка сохранения списка разрешённых сайтов на диск.")
+        rt.STATE.bot.send_message(message.chat.id, "❌ Ошибка сохранения списка разрешённых сайтов на диск.")
 
 
 def manage_websites(call: types.CallbackQuery) -> None:
@@ -459,11 +457,11 @@ def show_allowed_websites_list(
     total_pages = max(1, ((len(valid_links) - 1) // per_page) + 1) if valid_links else 1
     chat_id = int(raw_chat_id)
     if page is None:
-        raw_page = int(rt.WEBSITE_PAGE_CONTEXT.get(chat_id, 0) or 0) if preserve_page else 0
+        raw_page = int(rt.UI.website_page_context.get(chat_id, 0) or 0) if preserve_page else 0
     else:
         raw_page = int(page or 0)
     current_page = max(0, min(raw_page, total_pages - 1))
-    rt.WEBSITE_PAGE_CONTEXT[chat_id] = current_page
+    rt.UI.website_page_context[chat_id] = current_page
 
     start = current_page * per_page
     end = start + per_page
@@ -528,7 +526,7 @@ def _nav_sites_page(call: types.CallbackQuery, target: str) -> None:
     try:
         page = int(str(target or "").rsplit("_", 1)[-1])
     except ValueError:
-        page = int(rt.WEBSITE_PAGE_CONTEXT.get(chat_id, 0) or 0) if chat_id is not None else 0
+        page = int(rt.UI.website_page_context.get(chat_id, 0) or 0) if chat_id is not None else 0
     show_allowed_websites_list(call, page=page)
 
 
@@ -553,7 +551,7 @@ def process_add_website(message: types.Message) -> None:
         return
     add_website(message, new_site)
     _clear_ui_input_state(message.chat.id)
-    rt.bot.send_message(message.chat.id, "Возврат к списку сайтов.", reply_markup=_inline_kb(("◀️ Назад", "asmm:manage_websites")))
+    rt.STATE.bot.send_message(message.chat.id, "Возврат к списку сайтов.", reply_markup=_inline_kb(("◀️ Назад", "asmm:manage_websites")))
 
 
 def _delete_allowed_website_and_refresh(call: types.CallbackQuery, domain: str) -> None:
@@ -591,7 +589,7 @@ def remove_website_prompt(call: types.CallbackQuery) -> None:
         _delete_allowed_website_and_refresh(call, site_to_remove)
         return
     _safe_answer_callback(call)
-    back_page = max(0, int(rt.WEBSITE_PAGE_CONTEXT.get(chat_id, 0) or 0))
+    back_page = max(0, int(rt.UI.website_page_context.get(chat_id, 0) or 0))
     kb_ = _inline_kb(
         ("✅ Удалить", _encode_callback_value("asmm:confirm_delete_website_", site_to_remove)),
         ("◀️ Назад", f"asmm:sites_page_{back_page}"),
@@ -629,7 +627,7 @@ def return_to_settings(call: types.CallbackQuery) -> None:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None:
         return
-    rt.SEARCH_RESULT_CONTEXT.pop(int(chat_id), None)
+    rt.UI.search_result_context.pop(int(chat_id), None)
     _clear_screen_state(call)
     _open_main_settings_menu(chat_id, message_id=message_id)
 
@@ -648,7 +646,7 @@ def process_notification_chat_id(message: types.Message) -> None:
     raw_text = str(getattr(message, "text", None) or "").strip()
     cmd_token = raw_text.split(None, 1)[0].split("@", 1)[0].lower() if raw_text else ""
     if cmd_token == "/chatid":
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             message.chat.id,
             f"ID этого чата: {message.chat.id}\n\nОтправьте ID чата числом или нажмите «Использовать этот чат» в меню уведомлений.",
             reply_markup=_build_ui_input_keyboard(message.chat.id),
@@ -671,7 +669,7 @@ def process_notification_chat_id(message: types.Message) -> None:
             raise ValueError("zero chat_id")
         _update_config_value("notification_chat_id", new_chat_id)
         _clear_ui_input_state(message.chat.id)
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             message.chat.id,
             f"✅ Чат уведомлений установлен: {new_chat_id}",
             reply_markup=_inline_kb(("◀️ Назад", "asmm:seller_notifications_settings")),

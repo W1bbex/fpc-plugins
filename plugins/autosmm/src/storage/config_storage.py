@@ -11,7 +11,7 @@ import shutil
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from .. import runtime as rt
 from .defaults import _ensure_config_defaults, create_default_config
@@ -111,112 +111,177 @@ def _safe_write_json(path: str, data: Any) -> bool:
         return False
 
 
-def _sync_runtime_config_refs(cfg: Any) -> None:
+def _resolve_config_paths(
+    config_path: Optional[str] = None,
+    config_bak_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Tuple[str, str]:
+    target_paths = paths if paths is not None else rt.PATHS
+    cfg_file = config_path if config_path is not None else target_paths.config_path
+    if config_bak_path is not None:
+        bak_file = config_bak_path
+    elif config_path is not None:
+        bak_file = f"{cfg_file}.bak"
+    else:
+        bak_file = target_paths.config_bak_path
+    return cfg_file, bak_file
+
+
+def _sync_runtime_config_refs(cfg: Any, *, state: Optional[rt.AppState] = None) -> None:
     if not isinstance(cfg, dict):
         return
+    target_state = state if state is not None else rt.STATE
     with CONFIG_LOCK:
-        rt.config.clear()
-        rt.config.update(copy.deepcopy(cfg))
+        target_state.config.clear()
+        target_state.config.update(copy.deepcopy(cfg))
         lot_map = cfg.get("lot_mapping")
-        rt.lot_mapping.clear()
+        target_state.lot_mapping.clear()
         if isinstance(lot_map, dict):
-            rt.lot_mapping.update(copy.deepcopy(lot_map))
+            target_state.lot_mapping.update(copy.deepcopy(lot_map))
 
 
-def load_config() -> Dict[str, Any]:
+def load_config(
+    config_path: Optional[str] = None,
+    *,
+    config_bak_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
+) -> Dict[str, Any]:
     """Load auto_lots.json with automatic .bak recovery and default creation."""
     logger.debug("Загрузка конфигурации (файл настроек)...")
+    cfg_file, bak_file = _resolve_config_paths(config_path, config_bak_path, paths)
     with CONFIG_LOCK:
         raw_data = None
         read_os_error: OSError | None = None
-        if os.path.exists(rt.CONFIG_PATH):
+        if os.path.exists(cfg_file):
             try:
-                with open(rt.CONFIG_PATH, "r", encoding="utf-8") as fh:
+                with open(cfg_file, "r", encoding="utf-8") as fh:
                     file_content = fh.read()
                 if file_content.strip():
                     raw_data = json.loads(file_content)
                 else:
-                    logger.error(f"Файл конфигурации {rt.CONFIG_PATH} пуст.")
+                    logger.error(f"Файл конфигурации {cfg_file} пуст.")
             except json.JSONDecodeError as exc:
-                logger.error(f"Ошибка при чтении JSON {rt.CONFIG_PATH}: {exc}")
+                logger.error(f"Ошибка при чтении JSON {cfg_file}: {exc}")
             except OSError as exc:
                 read_os_error = exc
-                logger.error(f"Ошибка при открытии {rt.CONFIG_PATH}: {exc}")
+                logger.error(f"Ошибка при открытии {cfg_file}: {exc}")
         else:
-            logger.debug(f"Файл конфигурации {rt.CONFIG_PATH} не найден. Проверяем резервную копию.")
+            logger.debug(f"Файл конфигурации {cfg_file} не найден. Проверяем резервную копию.")
 
-        if (not isinstance(raw_data, dict) or not raw_data) and os.path.exists(rt.CONFIG_BAK_PATH):
+        if (not isinstance(raw_data, dict) or not raw_data) and os.path.exists(bak_file):
             try:
-                if os.path.getsize(rt.CONFIG_BAK_PATH) > 0:
-                    logger.warning(f"Попытка восстановить конфиг из резервной копии {rt.CONFIG_BAK_PATH}...")
-                    with open(rt.CONFIG_BAK_PATH, "r", encoding="utf-8") as fh:
+                if os.path.getsize(bak_file) > 0:
+                    logger.warning(f"Попытка восстановить конфиг из резервной копии {bak_file}...")
+                    with open(bak_file, "r", encoding="utf-8") as fh:
                         bak_content = fh.read().strip()
                     if bak_content:
                         bak_data = json.loads(bak_content)
                         if isinstance(bak_data, dict) and bak_data:
-                            logger.info(f"Конфигурация успешно восстановлена из {rt.CONFIG_BAK_PATH}!")
+                            logger.info(f"Конфигурация успешно восстановлена из {bak_file}!")
                             raw_data = bak_data
                             if read_os_error is None:
-                                save_config(raw_data)
+                                save_config(
+                                    raw_data,
+                                    config_path=cfg_file,
+                                    config_bak_path=bak_file,
+                                    state=state,
+                                )
             except (OSError, ValueError) as bak_exc:
-                logger.error(f"Ошибка восстановления из {rt.CONFIG_BAK_PATH}: {bak_exc}")
+                logger.error(f"Ошибка восстановления из {bak_file}: {bak_exc}")
 
         if not isinstance(raw_data, dict) or not raw_data:
             if read_os_error is not None:
                 logger.warning(
                     "Конфигурация %s временно недоступна (%s); файл не помечается как повреждённый и не перезаписывается.",
-                    rt.CONFIG_PATH,
+                    cfg_file,
                     read_os_error,
                 )
-                if isinstance(rt.config, dict) and rt.config:
-                    return copy.deepcopy(rt.config)
+                fallback_state = state if state is not None else rt.STATE
+                if isinstance(fallback_state.config, dict) and fallback_state.config:
+                    return copy.deepcopy(fallback_state.config)
                 return create_default_config()
 
-            corrupt_path = f"{rt.CONFIG_PATH}.corrupt_{int(time.time())}"
-            if os.path.exists(rt.CONFIG_PATH):
+            corrupt_path = f"{cfg_file}.corrupt_{int(time.time())}"
+            if os.path.exists(cfg_file):
                 try:
-                    shutil.copy2(rt.CONFIG_PATH, corrupt_path)
+                    shutil.copy2(cfg_file, corrupt_path)
                     logger.warning(f"Поврежденный конфиг скопирован в {corrupt_path}")
                 except OSError as copy_exc:
                     logger.warning(f"Не удалось скопировать поврежденный конфиг в {corrupt_path}: {copy_exc}")
             logger.error("Не удалось прочитать конфиг. Создаем конфигурацию по умолчанию.")
             cfg = create_default_config()
-            save_config(cfg)
+            save_config(cfg, config_path=cfg_file, config_bak_path=bak_file, state=state)
             return cfg
 
         if _ensure_config_defaults(raw_data) and read_os_error is None:
-            save_config(raw_data)
-        _sync_runtime_config_refs(raw_data)
+            save_config(raw_data, config_path=cfg_file, config_bak_path=bak_file, state=state)
+        elif state is not None:
+            _sync_runtime_config_refs(raw_data, state=state)
         return raw_data
 
 
-def save_config(cfg: Dict[str, Any]) -> None:
+def save_config(
+    cfg: Dict[str, Any],
+    *,
+    config_path: Optional[str] = None,
+    config_bak_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
+) -> None:
     """Persist auto_lots.json atomically and sync auto_lots.json.bak."""
     logger.debug("Сохранение конфигурации (файл настроек)...")
+    cfg_file, bak_file = _resolve_config_paths(config_path, config_bak_path, paths)
     with CONFIG_LOCK:
         try:
-            _write_json_atomic(rt.CONFIG_PATH, cfg)
-            _sync_runtime_config_refs(cfg)
+            _write_json_atomic(cfg_file, cfg)
+            if state is not None:
+                _sync_runtime_config_refs(cfg, state=state)
             logger.debug("Конфигурация сохранена атомарно.")
         except Exception as exc:
             logger.exception(f"Ошибка при атомарном сохранении конфигурации: {exc}")
             raise
         try:
-            _write_json_atomic(rt.CONFIG_BAK_PATH, cfg)
+            _write_json_atomic(bak_file, cfg)
         except (OSError, ValueError, TypeError) as bak_err:
             logger.warning(f"Не удалось создать backup конфига: {bak_err}")
 
 
-def update_config(mutator: Callable[[Dict[str, Any]], Any]) -> Dict[str, Any]:
+def update_config(
+    mutator: Callable[[Dict[str, Any]], Any],
+    *,
+    config_path: Optional[str] = None,
+    config_bak_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
+) -> Dict[str, Any]:
     """Read-modify-write auto_lots.json atomically under CONFIG_LOCK."""
     with CONFIG_LOCK:
-        cfg = load_config()
+        cfg = load_config(
+            config_path=config_path,
+            config_bak_path=config_bak_path,
+            paths=paths,
+            state=state,
+        )
         mutator(cfg)
-        save_config(cfg)
+        save_config(
+            cfg,
+            config_path=config_path,
+            config_bak_path=config_bak_path,
+            paths=paths,
+            state=state,
+        )
         return cfg
 
 
-def reindex_lots(cfg: Dict[str, Any]) -> None:
+def reindex_lots(
+    cfg: Dict[str, Any],
+    *,
+    config_path: Optional[str] = None,
+    config_bak_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
+) -> None:
     """Renumber lot keys sequentially as lot_1..lot_N and save configuration."""
     with CONFIG_LOCK:
         lot_map = cfg.get("lot_mapping", {})
@@ -231,5 +296,11 @@ def reindex_lots(cfg: Dict[str, Any]) -> None:
             f"lot_{idx}": lot_data
             for idx, (_lot_key, lot_data) in enumerate(sorted_lots, start=1)
         }
-        save_config(cfg)
+        save_config(
+            cfg,
+            config_path=config_path,
+            config_bak_path=config_bak_path,
+            paths=paths,
+            state=state,
+        )
         logger.info("Лоты были переиндексированы.")

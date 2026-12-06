@@ -39,7 +39,7 @@ class CurrencyTests(unittest.TestCase):
     def test_cbr_json_parsing_and_profit_computation(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = str(Path(tmp) / "autosmm.db")
-            with mock.patch.object(rt, "DB_PATH", db_path), mock.patch.object(
+            with mock.patch.object(rt.PATHS, "db_path", db_path), mock.patch.object(
                 currency.requests,
                 "get",
                 return_value=_make_response(
@@ -86,7 +86,7 @@ class CurrencyTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = str(Path(tmp) / "autosmm.db")
-            with mock.patch.object(rt, "DB_PATH", db_path), mock.patch.object(
+            with mock.patch.object(rt.PATHS, "db_path", db_path), mock.patch.object(
                 currency.requests,
                 "get",
                 side_effect=_side_effect,
@@ -102,7 +102,7 @@ class CurrencyTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = str(Path(tmp) / "autosmm.db")
-            with mock.patch.object(rt, "DB_PATH", db_path), mock.patch.object(
+            with mock.patch.object(rt.PATHS, "db_path", db_path), mock.patch.object(
                 currency.requests,
                 "get",
                 side_effect=_side_effect,
@@ -112,7 +112,7 @@ class CurrencyTests(unittest.TestCase):
     def test_sqlite_ttl_cache_and_stale_offline_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = str(Path(tmp) / "autosmm.db")
-            with mock.patch.object(rt, "DB_PATH", db_path):
+            with mock.patch.object(rt.PATHS, "db_path", db_path):
                 with mock.patch.object(
                     currency.requests,
                     "get",
@@ -141,7 +141,7 @@ class CurrencyTests(unittest.TestCase):
     def test_manual_override_and_unconverted_foreign_profit_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = str(Path(tmp) / "autosmm.db")
-            with mock.patch.object(rt, "DB_PATH", db_path), mock.patch.object(
+            with mock.patch.object(rt.PATHS, "db_path", db_path), mock.patch.object(
                 currency.requests,
                 "get",
                 side_effect=requests.ConnectionError("offline"),
@@ -214,7 +214,7 @@ class CurrencyTests(unittest.TestCase):
                 except Exception as exc:
                     errors.append(exc)
 
-            with mock.patch.object(rt, "DB_PATH", db_path):
+            with mock.patch.object(rt.PATHS, "db_path", db_path):
                 threads = [threading.Thread(target=worker) for _ in range(4)]
                 for t in threads:
                     t.start()
@@ -250,6 +250,41 @@ class CurrencyTests(unittest.TestCase):
                 self.assertTrue(is_fresh)
                 self.assertAlmostEqual(rates["USD"], 94.5)
                 self.assertEqual(lock_observed_free, [True])
+
+    def test_currency_cache_rates_parses_comma_floats_without_value_error(self):
+        with mock.patch.object(
+            currency,
+            "_load_persisted_fx_cache",
+            return_value={"fetched_at": 1000.0, "rates": {"USD": "92,45", "EUR": 100.5}},
+        ):
+            rates, is_fresh = currency._get_cached_rates(now_ts=1050.0, ttl_seconds=3600)
+        self.assertTrue(is_fresh)
+        self.assertEqual(rates["USD"], 92.45)
+        self.assertEqual(rates["EUR"], 100.5)
+        self.assertEqual(rates["RUB"], 1.0)
+
+    def test_currency_negative_cache_skips_failed_providers_for_60s(self):
+        call_count = [0]
+
+        def failing_getter(*args, **kwargs):
+            call_count[0] += 1
+            raise requests.RequestException("provider unreachable")
+
+        currency.reset_memory_cache()
+        t0 = 1000.0
+        res1 = currency.refresh_fx_rates(now_ts=t0, http_get=failing_getter)
+        self.assertIsNone(res1)
+        first_calls = call_count[0]
+        self.assertGreater(first_calls, 0)
+
+        res2 = currency.refresh_fx_rates(now_ts=t0 + 30.0, http_get=failing_getter)
+        self.assertIsNone(res2)
+        self.assertEqual(call_count[0], first_calls)
+
+        currency.reset_memory_cache()
+        res3 = currency.refresh_fx_rates(now_ts=t0 + 35.0, http_get=failing_getter)
+        self.assertIsNone(res3)
+        self.assertGreater(call_count[0], first_calls)
 
 
 if __name__ == "__main__":

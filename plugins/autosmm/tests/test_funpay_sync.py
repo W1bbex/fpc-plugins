@@ -131,21 +131,21 @@ def tearDownModule():
 
 class FunPayLiveStatusSecurityTests(unittest.TestCase):
     def setUp(self):
-        self._orig_running = rt.RUNNING
-        self._orig_waiting = dict(rt.waiting_for_link)
-        rt.RUNNING = True
-        rt.waiting_for_link.clear()
+        self._orig_running = rt.STATE.running
+        self._orig_waiting = dict(rt.STATE.waiting_for_link)
+        rt.STATE.running = True
+        rt.STATE.waiting_for_link.clear()
 
     def tearDown(self):
         funpay_events.stop_event_workers(drain=False, timeout=2.0)
-        rt.RUNNING = self._orig_running
-        rt.waiting_for_link.clear()
-        rt.waiting_for_link.update(self._orig_waiting)
+        rt.STATE.running = self._orig_running
+        rt.STATE.waiting_for_link.clear()
+        rt.STATE.waiting_for_link.update(self._orig_waiting)
 
     def test_buyer_message_cannot_spoof_refund_or_close_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage.save_orders_data(
                     [
                         {
@@ -180,7 +180,7 @@ class FunPayLiveStatusSecurityTests(unittest.TestCase):
     def test_authentic_system_messages_update_status_only_when_seller_and_chat_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage.save_orders_data(
                     [
                         {
@@ -301,7 +301,7 @@ class FunPayLiveStatusSecurityTests(unittest.TestCase):
     def test_order_status_changed_event_closes_and_confirms_refund_safely(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage.save_orders_data(
                     [
                         {"order_id": "FP200001", "chat_id": 601, "funpay_status": "open"},
@@ -344,21 +344,21 @@ class FunPayLiveStatusSecurityTests(unittest.TestCase):
 
 class FunPayBatchAndNewOrderTests(unittest.TestCase):
     def setUp(self):
-        self._orig_running = rt.RUNNING
-        self._orig_waiting = dict(rt.waiting_for_link)
-        rt.RUNNING = True
-        rt.waiting_for_link.clear()
+        self._orig_running = rt.STATE.running
+        self._orig_waiting = dict(rt.STATE.waiting_for_link)
+        rt.STATE.running = True
+        rt.STATE.waiting_for_link.clear()
 
     def tearDown(self):
         funpay_events.stop_event_workers(drain=False, timeout=2.0)
-        rt.RUNNING = self._orig_running
-        rt.waiting_for_link.clear()
-        rt.waiting_for_link.update(self._orig_waiting)
+        rt.STATE.running = self._orig_running
+        rt.STATE.waiting_for_link.clear()
+        rt.STATE.waiting_for_link.update(self._orig_waiting)
 
     def test_run_funpay_status_sync_uses_batches_of_ten_and_preserves_timestamp_on_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 old_ts = "2020-01-01 00:00:00"
                 records = [
                     {
@@ -407,7 +407,7 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
     def test_refresh_funpay_status_for_order_logs_and_preserves_checked_at_on_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 old_ts = "2020-01-01 00:00:00"
                 storage.save_orders_data(
                     [
@@ -443,8 +443,8 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
                 "messages": {"after_payment": "Отправьте ссылку"},
             }
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "lot_mapping", cfg["lot_mapping"]),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.STATE, "lot_mapping", cfg["lot_mapping"]),
                 mock.patch.object(funpay_events, "load_config", return_value=cfg),
             ):
                 get_order_mock = mock.MagicMock()
@@ -522,8 +522,8 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
                 "messages": {"after_payment": "Отправьте ссылку"},
             }
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "lot_mapping", cfg["lot_mapping"]),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.STATE, "lot_mapping", cfg["lot_mapping"]),
                 mock.patch.object(funpay_events, "load_config", return_value=cfg),
             ):
                 gate = threading.Event()
@@ -538,7 +538,7 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
                     return None
 
                 def fake_send_buyer(cardinal_arg, chat_id, text):
-                    waiting_at_send.append((chat_id, dict(rt.waiting_for_link)))
+                    waiting_at_send.append((chat_id, dict(rt.STATE.waiting_for_link)))
                     return True
 
                 cardinal = SimpleNamespace(
@@ -596,7 +596,7 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
     def test_same_order_lock_serializes_concurrent_event_and_sync_mutations(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage.save_orders_data(
                     [{"order_id": "FPLOCK01", "chat_id": 888, "funpay_status": "open", "buyer_flow_state": "waiting_link"}]
                 )
@@ -662,8 +662,8 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
             sent_texts = []
             fake_bot = SimpleNamespace(send_message=lambda cid, txt, **kw: sent_texts.append(txt))
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "bot", fake_bot),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.STATE, "bot", fake_bot),
                 mock.patch.object(notifications, "load_config", return_value=cfg),
                 mock.patch.object(
                     notifications,
@@ -699,6 +699,52 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
                 get_order_mock.assert_not_called()
                 self.assertEqual(len(sent_texts), 1)
                 self.assertIn("stored_buyer", sent_texts[0])
+
+    def test_resolve_event_shard_key_unifies_order_and_message_events_for_same_buyer(self):
+        order_evt = _NewOrderEvent(SimpleNamespace(id="12345", buyer_username="alex_smith", chat_id=None))
+        msg_evt = _NewMessageEvent(SimpleNamespace(author="alex_smith", author_id=77, chat_id=999))
+
+        key_order = funpay_events._resolve_event_shard_key(order_evt)
+        key_msg = funpay_events._resolve_event_shard_key(msg_evt)
+        self.assertEqual(key_order, "user:alex_smith")
+        self.assertEqual(key_msg, "user:alex_smith")
+
+    def test_funpay_events_resolves_buyer_chat_before_order_lock(self):
+        call_order = []
+        lock_held_during_resolve = []
+
+        class MockOrderLock:
+            def __enter__(self):
+                call_order.append("lock_enter")
+                return self
+
+            def __exit__(self, *args):
+                call_order.append("lock_exit")
+
+        def mock_resolve_target(c, order):
+            call_order.append("resolve_target")
+            lock_held_during_resolve.append("lock_enter" in call_order and "lock_exit" not in call_order)
+            return (123, 456, "buyer42")
+
+        fake_cardinal = SimpleNamespace(account=None, send_message=mock.MagicMock())
+        fake_order = SimpleNamespace(id="FP-ORD-1", description="AutoSMM Lot", price=100.0, amount=1, raw_chat_id=None)
+        fake_event = SimpleNamespace(order=fake_order)
+
+        with (
+            mock.patch.object(
+                funpay_events,
+                "resolve_lot_by_description",
+                return_value={"ok": True, "lot_number": 1, "service_number": 1, "service_id": 10, "multiplier": 1, "min_count": 10},
+            ),
+            mock.patch.object(funpay_events, "load_config", return_value={}),
+            mock.patch.object(funpay_events, "_resolve_buyer_chat_target", side_effect=mock_resolve_target),
+            mock.patch.object(rt, "get_order_lock", return_value=MockOrderLock()),
+            mock.patch.object(funpay_events, "_persist_and_notify_matched_order"),
+        ):
+            funpay_events._handle_new_order_event(fake_cardinal, fake_event)
+
+        self.assertEqual(call_order, ["resolve_target", "lock_enter", "lock_exit"])
+        self.assertEqual(lock_held_during_resolve, [False])
 
 
 class TelegramFileUploadStateTests(unittest.TestCase):
@@ -743,8 +789,8 @@ class TelegramFileUploadStateTests(unittest.TestCase):
             return True, "✅ Бэкап восстановлен"
 
         with (
-            mock.patch.object(rt, "cardinal_instance", SimpleNamespace(telegram=fake_tg)),
-            mock.patch.object(rt, "bot", fake_bot),
+            mock.patch.object(rt.STATE, "cardinal_instance", SimpleNamespace(telegram=fake_tg)),
+            mock.patch.object(rt.STATE, "bot", fake_bot),
             mock.patch.object(tg_files, "_restore_backup_wrapper", side_effect=_restore_side_effect) as restore_mock,
         ):
             tg_files.restore_backup_prompt(call)

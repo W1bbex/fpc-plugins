@@ -49,7 +49,7 @@ class TelemetryIdentityTests(unittest.TestCase):
     def test_concurrent_telemetry_state_updates_preserve_unrelated_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage._save_autosmm_state({"telemetry_consent": True})
                 errors = []
 
@@ -76,7 +76,7 @@ class TelemetryIdentityTests(unittest.TestCase):
         cardinal = SimpleNamespace(account=SimpleNamespace(username="SellerOne", id=987654))
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 with mock.patch("src.services.telemetry.requests.post", return_value=_FakeResponse(404, {})) as post_mock:
                     telemetry._send_telemetry_ping_background(cardinal)
                     self.assertEqual(post_mock.call_args.args[0], "https://api.w1bbex.ru/v1/autosmm/telemetry")
@@ -116,10 +116,10 @@ class TelemetryIdentityTests(unittest.TestCase):
             bak_path = Path(tmp) / "auto_lots.json.bak"
             cfg_path.write_text('{"lot_mapping": {}}', encoding="utf-8")
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "CONFIG_PATH", str(cfg_path)),
-                mock.patch.object(rt, "CONFIG_BAK_PATH", str(bak_path)),
-                mock.patch.object(rt, "bot", _FakeBot()),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                mock.patch.object(rt.STATE, "bot", _FakeBot()),
             ):
                 activated = telemetry._activate_telemetry_guest_7d(chat_id=5050, now_dt=base_dt)
                 self.assertTrue(activated)
@@ -176,10 +176,10 @@ class TelemetryIdentityTests(unittest.TestCase):
             bak_path = Path(tmp) / "auto_lots.json.bak"
             cfg_path.write_text('{"lot_mapping": {}}', encoding="utf-8")
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "CONFIG_PATH", str(cfg_path)),
-                mock.patch.object(rt, "CONFIG_BAK_PATH", str(bak_path)),
-                mock.patch.object(rt, "bot", None),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                mock.patch.object(rt.STATE, "bot", None),
             ):
                 telemetry._activate_telemetry_guest_7d(now_dt=base_dt)
                 t_10h = base_dt + timedelta(days=6, hours=14)

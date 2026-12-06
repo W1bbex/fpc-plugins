@@ -58,7 +58,7 @@ def _render_files_menu(call: types.CallbackQuery) -> None:
     if message_id is not None:
         _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
     else:
-        rt.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
+        rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
 
 
 def files_menu(call: types.CallbackQuery) -> None:
@@ -72,8 +72,8 @@ def files_menu_callback(call: types.CallbackQuery) -> None:
 
 def _delete_autosmm_data_for_chat(chat_id: int) -> None:
     """Полная очистка данных AutoSMM для указанного чата после аварийного бэкапа."""
-    prev_running = rt.RUNNING
-    rt.RUNNING = False
+    prev_running = rt.STATE.running
+    rt.STATE.running = False
 
     try:
         backup_path = _create_full_backup(reason="before_delete")
@@ -81,8 +81,8 @@ def _delete_autosmm_data_for_chat(chat_id: int) -> None:
         rt.logger.exception(f"Не удалось создать аварийный бэкап перед очисткой: {ex}")
         backup_path = None
     if not backup_path:
-        rt.RUNNING = prev_running
-        rt.bot.send_message(
+        rt.STATE.running = prev_running
+        rt.STATE.bot.send_message(
             chat_id,
             "❌ Не удалось создать аварийный бэкап. Очистка отменена.",
             reply_markup=_files_back_kb(),
@@ -92,7 +92,7 @@ def _delete_autosmm_data_for_chat(chat_id: int) -> None:
 
     try:
         with open(backup_path, "rb") as backup_file:
-            rt.bot.send_document(chat_id, backup_file, caption="Аварийный бэкап AutoSMM перед очисткой")
+            rt.STATE.bot.send_document(chat_id, backup_file, caption="Аварийный бэкап AutoSMM перед очисткой")
     except Exception as ex:
         rt.logger.warning(f"Не удалось отправить аварийный бэкап пользователю: {ex}")
 
@@ -111,7 +111,7 @@ def _delete_autosmm_data_for_chat(chat_id: int) -> None:
         txt = f"✅ Данные AutoSMM очищены.\n\nПеред очисткой создан аварийный бэкап:\n<code>{h(filename)}</code>\n\nРекомендуется перезапустить Cardinal."
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("◀️ В меню", callback_data="asmm:return_to_settings"))
-    rt.bot.send_message(chat_id, txt, reply_markup=kb, parse_mode="HTML")
+    rt.STATE.bot.send_message(chat_id, txt, reply_markup=kb, parse_mode="HTML")
 
 
 def auto_smm_delete(message: types.Message) -> None:
@@ -149,7 +149,7 @@ def full_backup_confirm(call: types.CallbackQuery) -> None:
         rt.logger.exception(f"Не удалось создать ручной бэкап AutoSMM: {ex}")
         backup_path = None
     if not backup_path:
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             chat_id,
             "❌ Не удалось создать бэкап AutoSMM.",
             reply_markup=_files_back_kb(),
@@ -159,9 +159,9 @@ def full_backup_confirm(call: types.CallbackQuery) -> None:
         return
     try:
         with open(backup_path, "rb") as backup_file:
-            rt.bot.send_document(chat_id, backup_file, caption="📤 Бэкап AutoSMM")
+            rt.STATE.bot.send_document(chat_id, backup_file, caption="📤 Бэкап AutoSMM")
     except Exception as ex:
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             chat_id,
             f"❌ Не удалось отправить бэкап: {h(ex)}",
             reply_markup=_files_back_kb(),
@@ -194,7 +194,7 @@ def restore_backup_prompt(call: types.CallbackQuery) -> None:
     if message_id is not None:
         _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
     else:
-        rt.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
+        rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
 
 
 def autosmm_cleanup_menu(call: types.CallbackQuery) -> None:
@@ -267,9 +267,10 @@ def _send_log_file_async(chat_id: int, caption_prefix: str, on_empty_text: str =
             except Exception as flush_exc:
                 rt.logger.debug(f"Не удалось сбросить буфер обработчика логов: {flush_exc}")
 
-        if not os.path.exists(rt.LOG_PATH) or os.path.getsize(rt.LOG_PATH) == 0:
+        log_path = rt.PATHS.log_path
+        if not os.path.exists(log_path) or os.path.getsize(log_path) == 0:
             try:
-                rt.bot.send_message(chat_id, h(on_empty_text), reply_markup=_files_back_kb(), parse_mode="HTML")
+                rt.STATE.bot.send_message(chat_id, h(on_empty_text), reply_markup=_files_back_kb(), parse_mode="HTML")
             except Exception as exc:
                 rt.logger.debug(f"Failed notifying empty logs to chat {chat_id}: {exc}")
             return
@@ -283,12 +284,12 @@ def _send_log_file_async(chat_id: int, caption_prefix: str, on_empty_text: str =
             )
             buffer = io.BytesIO(data_bytes)
             buffer.name = filename
-            rt.bot.send_document(chat_id, buffer, caption=full_caption, parse_mode="HTML")
+            rt.STATE.bot.send_document(chat_id, buffer, caption=full_caption, parse_mode="HTML")
             rt.logger.debug(f"[LOG EXPORT] Log document sent to chat_id={chat_id}")
         except Exception as ex:
             rt.logger.error(f"[LOG EXPORT ERROR] chat_id={chat_id}: {ex}")
             try:
-                rt.bot.send_message(
+                rt.STATE.bot.send_message(
                     chat_id,
                     f"❌ Ошибка отправки лог-файла: {h(ex)}",
                     reply_markup=_files_back_kb(),
@@ -326,12 +327,12 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
 
     document = getattr(message, "document", None)
     if document is None:
-        rt.bot.send_message(chat_id, "❌ Отправьте JSON-файл документом.", reply_markup=_files_back_kb(), parse_mode="HTML")
+        rt.STATE.bot.send_message(chat_id, "❌ Отправьте JSON-файл документом.", reply_markup=_files_back_kb(), parse_mode="HTML")
         return False, None
 
     file_size = getattr(document, "file_size", None)
     if isinstance(file_size, int) and file_size > MAX_BACKUP_UPLOAD_BYTES:
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             chat_id,
             "❌ Файл бэкапа слишком большой (лимит 20 МБ).",
             reply_markup=_files_back_kb(),
@@ -342,12 +343,12 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
     _clear_tg_state(chat_id, user_id)
 
     try:
-        file_info = rt.bot.get_file(document.file_id)
-        downloaded_file = rt.bot.download_file(file_info.file_path)
+        file_info = rt.STATE.bot.get_file(document.file_id)
+        downloaded_file = rt.STATE.bot.download_file(file_info.file_path)
         data = json.loads(downloaded_file.decode("utf-8"))
         return True, data
     except json.JSONDecodeError as e:
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             chat_id,
             f"❌ Ошибка: не удалось считать {h(context_label)}. Проверьте JSON. ({h(e)})",
             reply_markup=_files_back_kb(),
@@ -356,7 +357,7 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
         rt.logger.error(f"Ошибка декодирования JSON ({context_label}): {e}")
         return False, None
     except Exception as e:
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             chat_id,
             f"❌ Произошла ошибка при загрузке {h(context_label)}: {h(e)}",
             reply_markup=_files_back_kb(),
@@ -374,9 +375,9 @@ def handle_backup_restore_upload(message: types.Message) -> None:
 
     try:
         _ok, result_text = _restore_backup_wrapper(data)
-        rt.bot.send_message(message.chat.id, h(result_text), reply_markup=_files_back_kb(), parse_mode="HTML")
+        rt.STATE.bot.send_message(message.chat.id, h(result_text), reply_markup=_files_back_kb(), parse_mode="HTML")
     except Exception as e:
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             message.chat.id,
             f"❌ Произошла ошибка при восстановлении бэкапа: {h(e)}",
             reply_markup=_files_back_kb(),

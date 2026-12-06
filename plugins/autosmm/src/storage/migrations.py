@@ -131,16 +131,18 @@ def migrate_legacy_json_to_sqlite(
     orders_runtime_path: Optional[str] = None,
     orders_log_path: Optional[str] = None,
     state_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> bool:
     """Import legacy JSON order/runtime/state files into SQLite once and archive originals."""
-    data_file = orders_data_path if orders_data_path is not None else rt.ORDERS_DATA_PATH
-    runtime_file = orders_runtime_path if orders_runtime_path is not None else rt.ORDERS_RUNTIME_PATH
-    log_file = orders_log_path if orders_log_path is not None else rt.ORDERS_PATH
-    state_file = state_path if state_path is not None else rt.AUTOSMM_STATE_PATH
+    target_paths = paths if paths is not None else rt.PATHS
+    data_file = orders_data_path if orders_data_path is not None else target_paths.orders_data_path
+    runtime_file = orders_runtime_path if orders_runtime_path is not None else target_paths.orders_runtime_path
+    log_file = orders_log_path if orders_log_path is not None else target_paths.orders_path
+    state_file = state_path if state_path is not None else target_paths.autosmm_state_path
 
     candidate_files = [p for p in (data_file, runtime_file, log_file, state_file) if p and os.path.exists(p)]
     if not candidate_files:
-        db.init_db(db_path)
+        db.init_db(db_path, paths=target_paths)
         return False
 
     raw_orders_val = _load_json_safe(data_file, [])
@@ -162,7 +164,13 @@ def migrate_legacy_json_to_sqlite(
     )
 
     ts_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    inserted = db_state.import_legacy_snapshot(merged_orders, legacy_state, migrated_at=ts_now, db_path=db_path)
+    inserted = db_state.import_legacy_snapshot(
+        merged_orders,
+        legacy_state,
+        migrated_at=ts_now,
+        db_path=db_path,
+        paths=target_paths,
+    )
 
     for src_path in candidate_files:
         _archive_migrated_file(src_path)
@@ -193,48 +201,57 @@ def _copy_storage_file_if_needed(new_path: str, old_path: str, copied: List[str]
         logger.warning(f"AUTO SMM STORAGE MIGRATION: не удалось скопировать {old_path} -> {new_path}: {exc}")
 
 
-def _nested_storage_file_map() -> Dict[str, str]:
-    base = rt.BASE_STORAGE_DIR
+def _nested_storage_file_map(paths: Optional[rt.AutoSMMPaths] = None) -> Dict[str, str]:
+    target_paths = paths if paths is not None else rt.PATHS
+    base = target_paths.base_storage_dir
     return {
-        rt.CONFIG_PATH: str(base / "config" / "auto_lots.json"),
-        rt.VALID_LINKS_PATH: str(base / "config" / "valid_link.json"),
-        rt.ORDERS_PATH: str(base / "orders" / "auto_smm_orders.json"),
-        rt.ORDERS_DATA_PATH: str(base / "orders" / "orders_data.json"),
-        rt.ORDERS_RUNTIME_PATH: str(base / "runtime" / "orders_runtime.json"),
-        rt.AUTOSMM_STATE_PATH: str(base / "runtime" / "auto_smm_state.json"),
+        target_paths.config_path: str(base / "config" / "auto_lots.json"),
+        target_paths.valid_links_path: str(base / "config" / "valid_link.json"),
+        target_paths.orders_path: str(base / "orders" / "auto_smm_orders.json"),
+        target_paths.orders_data_path: str(base / "orders" / "orders_data.json"),
+        target_paths.orders_runtime_path: str(base / "runtime" / "orders_runtime.json"),
+        target_paths.autosmm_state_path: str(base / "runtime" / "auto_smm_state.json"),
     }
 
 
-def _legacy_storage_file_map() -> Dict[str, str]:
+def _legacy_storage_file_map(paths: Optional[rt.AutoSMMPaths] = None) -> Dict[str, str]:
+    target_paths = paths if paths is not None else rt.PATHS
     return {
-        rt.CONFIG_PATH: rt.LEGACY_CONFIG_PATH,
-        rt.VALID_LINKS_PATH: rt.LEGACY_VALID_LINKS_PATH,
-        rt.ORDERS_PATH: rt.LEGACY_ORDERS_PATH,
-        rt.ORDERS_DATA_PATH: rt.LEGACY_ORDERS_DATA_PATH,
-        rt.ORDERS_RUNTIME_PATH: rt.LEGACY_ORDERS_RUNTIME_PATH,
-        rt.AUTOSMM_STATE_PATH: rt.LEGACY_AUTOSMM_STATE_PATH,
+        target_paths.config_path: target_paths.legacy_config_path,
+        target_paths.valid_links_path: target_paths.legacy_valid_links_path,
+        target_paths.orders_path: target_paths.legacy_orders_path,
+        target_paths.orders_data_path: target_paths.legacy_orders_data_path,
+        target_paths.orders_runtime_path: target_paths.legacy_orders_runtime_path,
+        target_paths.autosmm_state_path: target_paths.legacy_autosmm_state_path,
     }
 
 
-def _sqlite_order_file_targets() -> set[str]:
+def _sqlite_order_file_targets(paths: Optional[rt.AutoSMMPaths] = None) -> set[str]:
+    target_paths = paths if paths is not None else rt.PATHS
     return {
         os.path.normcase(os.path.abspath(str(path)))
-        for path in (rt.ORDERS_PATH, rt.ORDERS_DATA_PATH, rt.ORDERS_RUNTIME_PATH, rt.AUTOSMM_STATE_PATH)
+        for path in (
+            target_paths.orders_path,
+            target_paths.orders_data_path,
+            target_paths.orders_runtime_path,
+            target_paths.autosmm_state_path,
+        )
         if path
     }
 
 
-def migrate_autosmm_files_from_legacy_if_needed() -> None:
+def migrate_autosmm_files_from_legacy_if_needed(*, paths: Optional[rt.AutoSMMPaths] = None) -> None:
     """Migrate legacy file layouts and import JSON orders/state into SQLite once."""
+    target_paths = paths if paths is not None else rt.PATHS
     try:
-        rt.ensure_storage_dirs()
-        db.init_db()
-        sqlite_targets = _sqlite_order_file_targets()
-        already_migrated = bool(db_state.load_state().get("legacy_json_migrated_at"))
+        rt.ensure_storage_dirs(target_paths)
+        db.init_db(paths=target_paths)
+        sqlite_targets = _sqlite_order_file_targets(target_paths)
+        already_migrated = bool(db_state.load_state(paths=target_paths).get("legacy_json_migrated_at"))
 
         copied: List[str] = []
         nested_sqlite_sources: List[str] = []
-        for new_path, old_path in _nested_storage_file_map().items():
+        for new_path, old_path in _nested_storage_file_map(target_paths).items():
             is_sqlite_src = os.path.normcase(os.path.abspath(str(new_path))) in sqlite_targets
             if is_sqlite_src and already_migrated:
                 if os.path.exists(old_path):
@@ -248,7 +265,7 @@ def migrate_autosmm_files_from_legacy_if_needed() -> None:
 
         legacy_copied: List[str] = []
         legacy_sqlite_sources: List[str] = []
-        for new_path, legacy_path in _legacy_storage_file_map().items():
+        for new_path, legacy_path in _legacy_storage_file_map(target_paths).items():
             is_sqlite_src = os.path.normcase(os.path.abspath(str(new_path))) in sqlite_targets
             if is_sqlite_src and already_migrated:
                 if os.path.exists(legacy_path):
@@ -258,13 +275,14 @@ def migrate_autosmm_files_from_legacy_if_needed() -> None:
             if is_sqlite_src and os.path.exists(legacy_path):
                 legacy_sqlite_sources.append(legacy_path)
 
-        migrated_to_sqlite = migrate_legacy_json_to_sqlite()
+        migrated_to_sqlite = migrate_legacy_json_to_sqlite(paths=target_paths)
         if migrated_to_sqlite or already_migrated:
             for source_path in (*nested_sqlite_sources, *legacy_sqlite_sources):
                 _archive_migrated_file(source_path)
 
         if legacy_copied:
             db_state.update_state_fields(
+                paths=target_paths,
                 legacy_files_migrated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 legacy_files_migrated_from="storage/cache",
             )

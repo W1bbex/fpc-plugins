@@ -88,13 +88,22 @@ _SCHEMA_STATEMENTS = (
 )
 
 
-def _resolve_db_path(db_path: Optional[str] = None) -> str:
-    return os.path.abspath(str(db_path or rt.DB_PATH))
+def _resolve_db_path(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> str:
+    target_paths = paths if paths is not None else rt.PATHS
+    return os.path.abspath(str(db_path or target_paths.db_path))
 
 
-def get_db_lock(db_path: Optional[str] = None) -> threading.RLock:
+def get_db_lock(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> threading.RLock:
     """Return a per-database-path reentrant lock to serialize writers safely."""
-    key = os.path.normcase(_resolve_db_path(db_path))
+    key = os.path.normcase(_resolve_db_path(db_path, paths=paths))
     with _DB_LOCKS_GUARD:
         lock = _DB_LOCKS.get(key)
         if lock is None:
@@ -189,13 +198,17 @@ def _mark_db_initialized(target: str) -> None:
         _INITIALIZED_DB_SIGNATURES[key] = sig
 
 
-def invalidate_schema_cache(db_path: Optional[str] = None) -> None:
+def invalidate_schema_cache(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> None:
     """Forget cached schema initialization state so the next access re-verifies the DB file."""
     with _SCHEMA_CACHE_LOCK:
-        if db_path is None:
+        if db_path is None and paths is None:
             _INITIALIZED_DB_SIGNATURES.clear()
             return
-        _INITIALIZED_DB_SIGNATURES.pop(os.path.normcase(_resolve_db_path(db_path)), None)
+        _INITIALIZED_DB_SIGNATURES.pop(os.path.normcase(_resolve_db_path(db_path, paths=paths)), None)
 
 
 def _is_db_schema_cached(target: str) -> bool:
@@ -214,8 +227,13 @@ def _ensure_db_initialized(target: str) -> None:
 
 
 @contextmanager
-def _connect(db_path: Optional[str] = None, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
-    target = _resolve_db_path(db_path)
+def _connect(
+    db_path: Optional[str] = None,
+    *,
+    read_only: bool = False,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Iterator[sqlite3.Connection]:
+    target = _resolve_db_path(db_path, paths=paths)
     if read_only:
         _ensure_db_initialized(target)
         conn = sqlite3.connect(target, timeout=DEFAULT_CONNECT_TIMEOUT)
@@ -248,16 +266,24 @@ def _connect(db_path: Optional[str] = None, *, read_only: bool = False) -> Itera
         _mark_db_initialized(target)
 
 
-def init_db(db_path: Optional[str] = None) -> None:
+def init_db(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> None:
     """Ensure the SQLite database file, schema tables, and indexes exist."""
-    with _connect(db_path, read_only=False):
+    with _connect(db_path, read_only=False, paths=paths):
         pass
 
 
 @contextmanager
-def order_transaction(db_path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+def order_transaction(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Iterator[sqlite3.Connection]:
     """Open a single serialized write transaction for multi-step order persistence."""
-    with _connect(db_path, read_only=False) as conn:
+    with _connect(db_path, read_only=False, paths=paths) as conn:
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
         yield conn

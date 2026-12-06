@@ -144,8 +144,9 @@ def _save_persisted_fx_cache(fetched_at: float, source: str, rates: Mapping[str,
         "rates": {str(k): float(v) for k, v in rates.items() if isinstance(v, (int, float)) and v > 0},
     }
     try:
+        updates: Dict[str, Any] = {FX_STATE_KEY: payload}
         with STATE_LOCK:
-            update_state_fields(**{FX_STATE_KEY: payload})
+            update_state_fields(**updates)
     except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
         logger.debug(f"Не удалось сохранить кэш курсов в kv_state: {exc}")
 

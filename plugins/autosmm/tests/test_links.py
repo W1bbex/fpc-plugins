@@ -48,3 +48,19 @@ class LinksNormalizationTests(unittest.TestCase):
         ok_dots, _msg_dots = links._links_is_valid_link("https://t.me..evil/ch", allowed_domains=allowed)
         self.assertFalse(ok_dots)
 
+    def test_bare_domains_do_not_bypass_link_validation(self):
+        domains = lambda: ["t.me"]
+        self.assertIsNone(links._links_extract_buyer_target("evil.com", allowed_domains=domains))
+        self.assertIsNone(links._links_extract_buyer_target("www.evil.com", allowed_domains=domains))
+        self.assertTrue(links._links_looks_like_link_without_https("evil.com", allowed_domains=domains))
+
+        ok_domain, _ = links._links_is_valid_buyer_target("evil.com", allowed_domains=domains)
+        self.assertFalse(ok_domain)
+
+        ok_handle, _ = links._links_is_valid_buyer_target("@john.doe", allowed_domains=domains)
+        self.assertTrue(ok_handle)
+
+        extracted_allowed = links._links_extract_buyer_target("t.me/channel", allowed_domains=domains)
+        self.assertEqual(extracted_allowed, "https://t.me/channel")
+        self.assertTrue(links._links_is_valid_buyer_target(extracted_allowed, allowed_domains=domains)[0])
+

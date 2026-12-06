@@ -146,7 +146,7 @@ LOGGER_PREFIX = rt.LOGGER_PREFIX
 logger = logging.getLogger("FPC.autosmm")
 
 rt.configure_paths(Path(__file__).resolve())
-CARDINAL_ROOT = rt.CARDINAL_ROOT
+CARDINAL_ROOT = rt.PATHS.cardinal_root
 
 
 def _bootstrap_runtime() -> None:
@@ -164,7 +164,7 @@ def _bootstrap_runtime() -> None:
 
 def send_chat_id(message: types.Message) -> None:
     try:
-        rt.bot.send_message(
+        rt.STATE.bot.send_message(
             message.chat.id,
             f"🆔 <b>Chat ID</b>\n\n"
             f"Текущий chat_id:\n"
@@ -177,9 +177,9 @@ def send_chat_id(message: types.Message) -> None:
 
 
 def _start_background_threads(c_: Cardinal) -> None:
-    if not rt.ORDER_CHECK_THREAD or not rt.ORDER_CHECK_THREAD.is_alive():
-        rt.ORDER_CHECK_THREAD = threading.Thread(target=start_order_checking, args=(c_,), daemon=True)
-        rt.ORDER_CHECK_THREAD.start()
+    if not rt.STATE.order_check_thread or not rt.STATE.order_check_thread.is_alive():
+        rt.STATE.order_check_thread = threading.Thread(target=start_order_checking, args=(c_,), daemon=True)
+        rt.STATE.order_check_thread.start()
     start_event_workers()
 
 
@@ -308,7 +308,7 @@ def _register_telegram_callbacks(c_: Cardinal) -> None:
             rt.bump_screen_revision(msg_chat_id, msg_id)
             if data not in _TELEMETRY_ALLOWED_CALLBACKS and not _telemetry_gate_allows_menu():
                 try:
-                    rt.bot.answer_callback_query(call.id)
+                    rt.STATE.bot.answer_callback_query(call.id)
                 except Exception as ans_exc:
                     logger.debug(f"answer_callback_query failed: {ans_exc}")
                 if msg_chat_id is not None and msg_id is not None:
@@ -364,22 +364,18 @@ def init_commands(c_: Cardinal) -> None:
     _bootstrap_runtime()
     sync_status_seq_floor(force=True)
     logger.debug("AutoSMM init_commands() started")
-    rt.cardinal_instance = c_
+    rt.STATE.cardinal_instance = c_
     tg = getattr(c_, "telegram", None)
     bot = getattr(tg, "bot", None)
     if c_ is None or tg is None or bot is None:
         logger.warning("Skipping AutoSMM Telegram registration: Telegram bot is disabled or unavailable")
         return
-    rt.bot = bot
+    rt.STATE.bot = bot
 
     with CONFIG_LOCK:
-        cfg = load_config()
-        rt.config.clear()
-        rt.config.update(cfg)
-        rt.lot_mapping.clear()
-        rt.lot_mapping.update(cfg.get("lot_mapping", {}))
-    rt.STOP_EVENT.clear()
-    rt.RUNNING = True
+        load_config(state=rt.STATE)
+    rt.STATE.stop_event.clear()
+    rt.STATE.running = True
     c_.add_telegram_commands(
         UUID,
         [
@@ -394,29 +390,29 @@ def start_runtime(c_: Cardinal) -> None:
     """Recover buyer-flow runtime state and start background workers once Cardinal account init completes."""
     logger.debug("AutoSMM start_runtime() started")
     sync_status_seq_floor(force=True)
-    rt.cardinal_instance = c_
+    rt.STATE.cardinal_instance = c_
     tg = getattr(c_, "telegram", None)
     bot = getattr(tg, "bot", None)
     if c_ is None or tg is None or bot is None:
         logger.warning("Skipping AutoSMM start_runtime: Telegram bot is disabled or unavailable")
         return
-    rt.bot = bot
-    rt.STOP_EVENT.clear()
-    rt.RUNNING = True
+    rt.STATE.bot = bot
+    rt.STATE.stop_event.clear()
+    rt.STATE.running = True
     _recover_buyer_flow_runtime(c_)
     _start_background_threads(c_)
 
 
 def stop_runtime(*_args: Any, **_kwargs: Any) -> None:
     """Signal AutoSMM background workers to stop, join active threads, and close file log handlers."""
-    rt.RUNNING = False
-    rt.STOP_EVENT.set()
+    rt.STATE.running = False
+    rt.STATE.stop_event.set()
     logger.debug("AutoSMM stop_runtime() signaled background workers to stop")
     try:
         stop_event_workers(timeout=5.0)
     except Exception as exc:
         logger.warning(f"Error stopping AutoSMM event workers: {exc}")
-    order_thread = rt.ORDER_CHECK_THREAD
+    order_thread = rt.STATE.order_check_thread
     is_alive_fn = getattr(order_thread, "is_alive", None)
     join_fn = getattr(order_thread, "join", None)
     if (
@@ -426,9 +422,9 @@ def stop_runtime(*_args: Any, **_kwargs: Any) -> None:
         and callable(join_fn)
     ):
         join_fn(timeout=5.0)
-    rt.ORDER_CHECK_THREAD = None
+    rt.STATE.order_check_thread = None
     rt.join_background_threads(timeout=5.0)
-    target_log = os.path.abspath(rt.LOG_PATH) if getattr(rt, "LOG_PATH", None) else ""
+    target_log = os.path.abspath(rt.PATHS.log_path) if getattr(rt.PATHS, "log_path", None) else ""
     for handler in list(rt.logger.handlers):
         if isinstance(handler, logging.FileHandler):
             if not target_log or os.path.abspath(getattr(handler, "baseFilename", "")) == target_log:

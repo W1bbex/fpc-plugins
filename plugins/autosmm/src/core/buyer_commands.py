@@ -107,8 +107,16 @@ def _handle_buyer_commands_command(c: "Cardinal", msg_text: str, buyer_id: Any, 
     return True
 
 
-def _handle_buyer_link_command(c: "Cardinal", msg_text: str, buyer_id: Any, chat_id: int) -> bool:
+def _handle_buyer_link_command(
+    c: "Cardinal",
+    msg_text: str,
+    buyer_id: Any,
+    chat_id: int,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> bool:
     """Handle !ссылка [order] to resume, reset, or pause link input."""
+    target_state = app_state if app_state is not None else rt.STATE
     match = re.match(r"^!ссылка(?:\s+(.+))?$", msg_text.strip(), re.IGNORECASE)
     if not match:
         return False
@@ -118,7 +126,7 @@ def _handle_buyer_link_command(c: "Cardinal", msg_text: str, buyer_id: Any, chat
         return True
     order_id = str(order_record.get("order_id"))
 
-    with rt.get_order_lock(order_id):
+    with rt.get_order_lock(order_id, state=target_state):
         fresh_record = get_order_data(order_id) or order_record
         if _apply_refund_gate(c, fresh_record, notify_chat_id=chat_id, force_check=True):
             return True
@@ -130,8 +138,8 @@ def _handle_buyer_link_command(c: "Cardinal", msg_text: str, buyer_id: Any, chat
         ):
             _send_buyer_message(c, chat_id, BUYER_PANEL_CREATED_BLOCK_TEXT)
             return True
-        with rt.CONTEXT_LOCK:
-            cached = rt.waiting_for_link.get(order_id)
+        with target_state.context_lock:
+            cached = target_state.waiting_for_link.get(order_id)
             ctx = dict(cached) if isinstance(cached, dict) else None
         if ctx is None:
             ctx = _build_waiting_context_from_order(fresh_record) or {}
@@ -167,8 +175,16 @@ def _handle_buyer_link_command(c: "Cardinal", msg_text: str, buyer_id: Any, chat
         return True
 
 
-def _can_buyer_refund_pre_panel(c: "Cardinal", order_record: Dict, buyer_id: Any, chat_id: Any) -> Tuple[bool, Dict]:
+def _can_buyer_refund_pre_panel(
+    c: "Cardinal",
+    order_record: Dict,
+    buyer_id: Any,
+    chat_id: Any,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> Tuple[bool, Dict]:
     """Verify via live FunPay status check that an order is still eligible for buyer cancel refund."""
+    target_state = app_state if app_state is not None else rt.STATE
     if not isinstance(order_record, dict):
         return False, {}
 
@@ -193,8 +209,8 @@ def _can_buyer_refund_pre_panel(c: "Cardinal", order_record: Dict, buyer_id: Any
         fields: Dict[str, Any] = {"funpay_status": funpay_status, "funpay_status_checked_at": rt.now_str()}
         if funpay_status in ("refunded", "partially_refunded"):
             fields.update({"buyer_flow_state": BUYER_STATE_REFUNDED, "saved_link": None, "updated_at": rt.now_str()})
-            with rt.CONTEXT_LOCK:
-                rt.waiting_for_link.pop(order_id, None)
+            with target_state.context_lock:
+                target_state.waiting_for_link.pop(order_id, None)
         update_order_fields(order_id, **fields)
         latest = get_order_data(order_id) or latest
 
@@ -205,8 +221,16 @@ def _can_buyer_refund_pre_panel(c: "Cardinal", order_record: Dict, buyer_id: Any
     return (not _is_post_panel_or_refunded(latest)), latest
 
 
-def _handle_buyer_cancel_command(c: "Cardinal", msg_text: str, buyer_id: Any, chat_id: int) -> bool:
+def _handle_buyer_cancel_command(
+    c: "Cardinal",
+    msg_text: str,
+    buyer_id: Any,
+    chat_id: int,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> bool:
     """Handle !отмена [order], pausing link input or issuing a pre-panel FunPay refund."""
+    target_state = app_state if app_state is not None else rt.STATE
     match = re.match(r"^!отмена(?:\s+(.+))?$", msg_text.strip(), re.IGNORECASE)
     if not match:
         return False
@@ -215,7 +239,7 @@ def _handle_buyer_cancel_command(c: "Cardinal", msg_text: str, buyer_id: Any, ch
     if not order_record:
         return True
     order_id = str(order_record.get("order_id"))
-    with rt.get_order_lock(order_id):
+    with rt.get_order_lock(order_id, state=target_state):
         fresh_record = get_order_data(order_id) or order_record
         allow_buyer_cancel = bool(load_config().get("allow_buyer_cancel_before_panel_order", False))
         if not allow_buyer_cancel:
@@ -229,8 +253,8 @@ def _handle_buyer_cancel_command(c: "Cardinal", msg_text: str, buyer_id: Any, ch
         if _has_panel_order(fresh_record) or state in (BUYER_STATE_PANEL_CREATED, BUYER_STATE_COMPLETED, BUYER_STATE_FAILED):
             _send_buyer_message(c, chat_id, "Заказ уже передан в работу.\nАвтоматическая отмена недоступна.")
             return True
-        with rt.CONTEXT_LOCK:
-            cached = rt.waiting_for_link.get(order_id)
+        with target_state.context_lock:
+            cached = target_state.waiting_for_link.get(order_id)
             ctx = dict(cached) if isinstance(cached, dict) else None
         if not ctx:
             ctx = _build_waiting_context_from_order(fresh_record) or {}
@@ -289,8 +313,8 @@ def _handle_buyer_cancel_command(c: "Cardinal", msg_text: str, buyer_id: Any, ch
                 title="⚠️ AutoSMM: ошибка записи БД после возврата",
             )
 
-        with rt.CONTEXT_LOCK:
-            rt.waiting_for_link.pop(order_id, None)
-        _clear_selected_order_for_buyer(buyer_id, chat_id)
+        with target_state.context_lock:
+            target_state.waiting_for_link.pop(order_id, None)
+        _clear_selected_order_for_buyer(buyer_id, chat_id, app_state=target_state)
         _send_buyer_message(c, chat_id, "Ввод ссылки отменён.\n\nЗаказ FunPay отменён.")
         return True

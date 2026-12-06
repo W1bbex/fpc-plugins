@@ -236,13 +236,32 @@ def _get_buyer_flow_state(order_record: Optional[Dict]) -> str:
     return _state_from_step(order_record.get("step"))
 
 
-def _find_lot_matches_by_description(description: Any) -> List[Tuple[str, Dict]]:
-    with CONFIG_LOCK:
-        mapping_copy = dict(rt.lot_mapping)
+def _find_lot_matches_by_description(
+    description: Any,
+    *,
+    mapping: Optional[Dict[str, Any]] = None,
+    state: Optional[rt.AppState] = None,
+) -> List[Tuple[str, Dict]]:
+    if mapping is not None:
+        mapping_copy = dict(mapping)
+    else:
+        target_state = state if state is not None else rt.STATE
+        with CONFIG_LOCK:
+            mapping_copy = dict(target_state.lot_mapping)
     return _engine_find_lot_matches_by_description(description, mapping=mapping_copy)
 
 
-def resolve_lot_by_description(description: str, order_amount: int) -> Dict[str, Any]:
-    with CONFIG_LOCK:
-        mapping_copy = dict(rt.lot_mapping)
+def resolve_lot_by_description(
+    description: str,
+    order_amount: int,
+    *,
+    mapping: Optional[Dict[str, Any]] = None,
+    state: Optional[rt.AppState] = None,
+) -> Dict[str, Any]:
+    if mapping is not None:
+        mapping_copy = dict(mapping)
+    else:
+        target_state = state if state is not None else rt.STATE
+        with CONFIG_LOCK:
+            mapping_copy = dict(target_state.lot_mapping)
     return _engine_resolve_lot_by_description(description, order_amount, mapping=mapping_copy)

@@ -278,9 +278,9 @@ class BuildTests(unittest.TestCase):
                 self.assertIn("autosmm:restore_backup", fake_cardinal.telegram.file_handlers)
                 self.assertGreaterEqual(len(spawned), 1)
                 rt_reloaded = sys.modules["_autosmm_src.runtime"]
-                self.assertTrue(rt_reloaded.RUNNING)
+                self.assertTrue(rt_reloaded.STATE.running)
                 mod_reloaded.BIND_TO_DELETE(fake_cardinal)
-                self.assertFalse(rt_reloaded.RUNNING)
+                self.assertFalse(rt_reloaded.STATE.running)
 
     def test_bundle_resolves_cardinal_root_under_plugins_w1bbex_dir(self):
         built_path = self._run_build()
@@ -300,7 +300,7 @@ class BuildTests(unittest.TestCase):
                     rt_mod = sys.modules["_autosmm_src.runtime"]
                     self.assertEqual(mod.CARDINAL_ROOT, tmp_root.resolve())
                     self.assertEqual(
-                        rt_mod.BASE_STORAGE_DIR,
+                        rt_mod.PATHS.base_storage_dir,
                         (tmp_root / "storage" / "w1bbex" / "AutoSMM").resolve(),
                     )
             finally:
@@ -331,13 +331,33 @@ class BuildTests(unittest.TestCase):
             id="cb-links",
             message=types.SimpleNamespace(chat=types.SimpleNamespace(id=777), message_id=888),
         )
-        with mock.patch.object(rt, "bot", fake_bot):
+        with mock.patch.object(rt.STATE, "bot", fake_bot):
             tg_settings.links_menu(fake_call)
 
         self.assertTrue(fake_bot.edit_message_text.called)
         kb = fake_bot.edit_message_text.call_args.kwargs["reply_markup"]
         urls = [btn.url for row in kb.keyboard for btn in row if getattr(btn, "url", None)]
         self.assertIn("https://github.com/W1bbex", urls)
+
+    def test_init_commands_tolerates_missing_telegram(self):
+        import importlib
+
+        stubs = {}
+        if "FunPayAPI" not in sys.modules:
+            _install_fake_funpay(stubs)
+        orig_plugin = sys.modules.pop("src.plugin", None)
+        orig_events = sys.modules.pop("src.core.funpay_events", None)
+        try:
+            with mock.patch.dict(sys.modules, stubs):
+                plugin_mod = importlib.import_module("src.plugin")
+                plugin_mod.init_commands(types.SimpleNamespace(telegram=None))
+        finally:
+            sys.modules.pop("src.plugin", None)
+            sys.modules.pop("src.core.funpay_events", None)
+            if orig_plugin is not None:
+                sys.modules["src.plugin"] = orig_plugin
+            if orig_events is not None:
+                sys.modules["src.core.funpay_events"] = orig_events
 
 
 if __name__ == "__main__":

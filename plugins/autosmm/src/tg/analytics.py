@@ -87,7 +87,7 @@ def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: Opti
     kb = build_analytics_keyboard(period=period_norm, mode=mode)
     if message_id is not None:
         try:
-            rt.bot.edit_message_text(txt, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
+            rt.STATE.bot.edit_message_text(txt, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
             _safe_answer_callback(call)
             return
         except Exception as e:
@@ -97,7 +97,7 @@ def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: Opti
             rt.logger.error(f"Ошибка при редактировании сообщения аналитики: {e}")
 
     try:
-        sent = rt.bot.send_message(chat_id, txt, parse_mode="HTML", reply_markup=kb)
+        sent = rt.STATE.bot.send_message(chat_id, txt, parse_mode="HTML", reply_markup=kb)
         if sent is not None:
             analytics._set_analytics_view_mode(chat_id, getattr(sent, "message_id", 0), mode)
     except Exception as e2:

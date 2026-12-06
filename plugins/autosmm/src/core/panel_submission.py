@@ -197,10 +197,13 @@ def _handle_unclaimed_submission(
     buyer_chat_id: Optional[int],
     claim_reason: str,
     current_order: Optional[Dict[str, Any]],
+    *,
+    app_state: Optional[rt.AppState] = None,
 ) -> None:
     """Inform the buyer when an order could not be claimed for panel submission."""
-    with rt.CONTEXT_LOCK:
-        rt.waiting_for_link.pop(order_id_funpay, None)
+    target_state = app_state if app_state is not None else rt.STATE
+    with target_state.context_lock:
+        target_state.waiting_for_link.pop(order_id_funpay, None)
     if buyer_chat_id is None:
         return
     if claim_reason == "refunded":
@@ -234,8 +237,11 @@ def _claim_order_before_panel_call(
     existing_order: Optional[Dict[str, Any]],
     order_lot_key: Any,
     order_lot_title: str,
+    *,
+    app_state: Optional[rt.AppState] = None,
 ) -> Optional[Dict[str, Any]]:
     """Atomically claim the order before any external panel call, returning current_order or None."""
+    target_state = app_state if app_state is not None else rt.STATE
     buyer_chat_id = data["chat_id"]
     link_ = data["link"]
     service_number = data["service_number"]
@@ -256,8 +262,8 @@ def _claim_order_before_panel_call(
             },
         )
     except Exception as exc:
-        with rt.CONTEXT_LOCK:
-            rt.waiting_for_link.pop(order_id_str, None)
+        with target_state.context_lock:
+            target_state.waiting_for_link.pop(order_id_str, None)
         rt.logger.exception(f"PRE-ADD CLAIM FAILED (ORDER ABORTED WITHOUT PANEL CALL): order=#{order_id_str}, error={exc}")
         try:
             resolved_chat_id = _normalize_chat_id(buyer_chat_id)
@@ -271,17 +277,30 @@ def _claim_order_before_panel_call(
             )
         return None
 
-    with rt.CONTEXT_LOCK:
-        rt.waiting_for_link.pop(order_id_str, None)
+    with target_state.context_lock:
+        target_state.waiting_for_link.pop(order_id_str, None)
     if not claimed:
         resolved_chat_id = _normalize_chat_id(buyer_chat_id)
-        _handle_unclaimed_submission(c, order_id_str, resolved_chat_id, claim_reason, current_order)
+        _handle_unclaimed_submission(
+            c,
+            order_id_str,
+            resolved_chat_id,
+            claim_reason,
+            current_order,
+            app_state=target_state,
+        )
         return None
     return current_order if current_order is not None else (existing_order or {})
 
 
-def process_link_without_confirmation(c: "Cardinal", data: Dict) -> None:
+def process_link_without_confirmation(
+    c: "Cardinal",
+    data: Dict,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
     """Submit a buyer's link to the primary SMM panel with atomic claim and safe fallback."""
+    target_state = app_state if app_state is not None else rt.STATE
     link_, service_id, real_amount = data["link"], data["service_id"], data["real_amount"]
     order_id_funpay, buyer_chat_id = data["order_id_funpay"], data["chat_id"]
     service_number, lot_price = data["service_number"], data["price"]
@@ -289,7 +308,7 @@ def process_link_without_confirmation(c: "Cardinal", data: Dict) -> None:
 
     cfg = load_config()
     fallback_enabled = bool(cfg.get("fallback_enabled", False))
-    with rt.get_order_lock(order_id_str):
+    with rt.get_order_lock(order_id_str, state=target_state):
         existing_order = get_order_data(order_id_str)
         target_order = existing_order or {"order_id": order_id_str}
 
@@ -302,12 +321,12 @@ def process_link_without_confirmation(c: "Cardinal", data: Dict) -> None:
         )
         if gate_res:
             if getattr(gate_res, "is_refunded", False):
-                with rt.CONTEXT_LOCK:
-                    rt.waiting_for_link.pop(order_id_str, None)
+                with target_state.context_lock:
+                    target_state.waiting_for_link.pop(order_id_str, None)
             return
         if existing_order and _has_panel_order(existing_order):
-            with rt.CONTEXT_LOCK:
-                rt.waiting_for_link.pop(order_id_str, None)
+            with target_state.context_lock:
+                target_state.waiting_for_link.pop(order_id_str, None)
             _send_buyer_message(c, buyer_chat_id, BUYER_PANEL_CREATED_BLOCK_TEXT)
             return
 
@@ -328,6 +347,7 @@ def process_link_without_confirmation(c: "Cardinal", data: Dict) -> None:
             existing_order,
             order_lot_key,
             order_lot_title,
+            app_state=target_state,
         )
         if claimed_order is None:
             return

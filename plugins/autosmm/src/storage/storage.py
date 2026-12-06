@@ -53,7 +53,7 @@ logger = logging.getLogger("FPC.autosmm")
 
 
 class _DynamicDbLock:
-    """Reentrant lock proxy resolving db.get_db_lock() dynamically for the active rt.DB_PATH."""
+    """Reentrant lock proxy resolving db.get_db_lock() dynamically for the active rt.PATHS.db_path."""
 
     def __init__(self) -> None:
         self._local = threading.local()
@@ -98,17 +98,31 @@ ORDERS_LOCK = _DynamicDbLock()
 STATE_LOCK = _DynamicDbLock()
 VALID_LINKS_MIGRATION_STATE_KEY = "valid_links_defaults_migrated"
 
-def _load_autosmm_state() -> Dict[str, Any]:
-    return db_state.load_state()
+def _load_autosmm_state(
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Dict[str, Any]:
+    return db_state.load_state(db_path=db_path, paths=paths)
 
 
-def _save_autosmm_state(state: Dict[str, Any]) -> bool:
-    return db_state.save_state(state)
+def _save_autosmm_state(
+    state: Dict[str, Any],
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
+    return db_state.save_state(state, db_path=db_path, paths=paths)
 
 
-def update_state_fields(**fields: Any) -> Dict[str, Any]:
+def update_state_fields(
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    **fields: Any,
+) -> Dict[str, Any]:
     """Atomically upsert state keys in SQLite kv_state."""
-    return db_state.update_state_fields(**fields)
+    return db_state.update_state_fields(db_path=db_path, paths=paths, **fields)
 
 
 def _normalize_valid_links_list(links: Any, include_defaults: bool = False) -> List[str]:
@@ -135,14 +149,22 @@ def _normalize_valid_links_list(links: Any, include_defaults: bool = False) -> L
     return normalized
 
 
-def _valid_links_defaults_migrated() -> bool:
-    return bool(db_state.load_state().get(VALID_LINKS_MIGRATION_STATE_KEY, False))
+def _valid_links_defaults_migrated(
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
+    return bool(db_state.load_state(db_path=db_path, paths=paths).get(VALID_LINKS_MIGRATION_STATE_KEY, False))
 
 
-def _set_valid_links_defaults_migrated() -> None:
-    if _valid_links_defaults_migrated():
+def _set_valid_links_defaults_migrated(
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> None:
+    if _valid_links_defaults_migrated(db_path=db_path, paths=paths):
         return
-    db_state.update_state_fields(None, **{VALID_LINKS_MIGRATION_STATE_KEY: True})
+    db_state.update_state_fields(db_path=db_path, paths=paths, **{VALID_LINKS_MIGRATION_STATE_KEY: True})
 
 
 def _looks_like_legacy_default_whitelist(links: List[str]) -> bool:
@@ -158,83 +180,130 @@ def _looks_like_legacy_default_whitelist(links: List[str]) -> bool:
     return False
 
 
-def load_valid_links() -> List[str]:
+def load_valid_links(
+    *,
+    valid_links_path: Optional[str] = None,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> List[str]:
     """Load trusted domains without forcing deleted defaults back into the user's list."""
+    target_paths = paths if paths is not None else rt.PATHS
+    links_file = valid_links_path if valid_links_path is not None else target_paths.valid_links_path
     with CONFIG_LOCK:
-        if not os.path.exists(rt.VALID_LINKS_PATH):
+        if not os.path.exists(links_file):
             links = _normalize_valid_links_list(DEFAULT_VALID_LINKS, include_defaults=False)
-            if save_valid_links(links):
-                _set_valid_links_defaults_migrated()
+            if save_valid_links(links, valid_links_path=links_file):
+                _set_valid_links_defaults_migrated(db_path=db_path, paths=target_paths)
             return links
 
-        raw_links = _safe_load_json(rt.VALID_LINKS_PATH, [])
+        raw_links = _safe_load_json(links_file, [])
         links = _normalize_valid_links_list(raw_links, include_defaults=False)
         raw_needs_normalization = not isinstance(raw_links, list) or raw_links != links
 
-        if not _valid_links_defaults_migrated():
+        if not _valid_links_defaults_migrated(db_path=db_path, paths=target_paths):
             saved_ok = True
             if _looks_like_legacy_default_whitelist(links):
                 links = _normalize_valid_links_list(links + DEFAULT_VALID_LINKS, include_defaults=False)
-                saved_ok = save_valid_links(links)
+                saved_ok = save_valid_links(links, valid_links_path=links_file)
             elif raw_needs_normalization:
-                saved_ok = save_valid_links(links)
+                saved_ok = save_valid_links(links, valid_links_path=links_file)
             if saved_ok:
-                _set_valid_links_defaults_migrated()
+                _set_valid_links_defaults_migrated(db_path=db_path, paths=target_paths)
             return links
 
         if raw_needs_normalization:
-            save_valid_links(links)
+            save_valid_links(links, valid_links_path=links_file)
         return links
 
 
-def save_valid_links(links: List[str]) -> bool:
+def save_valid_links(
+    links: List[str],
+    *,
+    valid_links_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
     """Persist normalized allowed-link whitelist to valid_link.json."""
+    target_paths = paths if paths is not None else rt.PATHS
+    links_file = valid_links_path if valid_links_path is not None else target_paths.valid_links_path
     normalized_links = _normalize_valid_links_list(links, include_defaults=False)
     with CONFIG_LOCK:
-        return _safe_write_json(rt.VALID_LINKS_PATH, normalized_links)
+        return _safe_write_json(links_file, normalized_links)
 
 
-def reset_valid_links_to_defaults() -> List[str]:
+def reset_valid_links_to_defaults(
+    *,
+    valid_links_path: Optional[str] = None,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> List[str]:
     """Reset the domain whitelist to built-in defaults and mark migration complete."""
+    target_paths = paths if paths is not None else rt.PATHS
+    links_file = valid_links_path if valid_links_path is not None else target_paths.valid_links_path
     links = _normalize_valid_links_list(DEFAULT_VALID_LINKS, include_defaults=False)
     with CONFIG_LOCK:
-        if save_valid_links(links):
-            _set_valid_links_defaults_migrated()
+        if save_valid_links(links, valid_links_path=links_file):
+            _set_valid_links_defaults_migrated(db_path=db_path, paths=target_paths)
             return links
     return []
 
 
-def load_orders_data() -> List[Dict[str, Any]]:
+def load_orders_data(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> List[Dict[str, Any]]:
     """Return all orders stored in SQLite."""
-    return db_orders.list_orders()
+    return db_orders.list_orders(db_path=db_path, paths=paths)
 
 
-def save_orders_data(orders_list: List[Dict[str, Any]]) -> bool:
+def save_orders_data(
+    orders_list: List[Dict[str, Any]],
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
     """Replace all orders stored in SQLite within a single atomic transaction."""
-    return db_orders.replace_all_orders(orders_list)
+    return db_orders.replace_all_orders(orders_list, db_path=db_path, paths=paths)
 
 
-def order_transaction(db_path: Optional[str] = None):
+def order_transaction(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+):
     """Open a serialized SQLite transaction context for multi-step order writes."""
-    return db.order_transaction(db_path=db_path)
+    return db.order_transaction(db_path=db_path, paths=paths)
 
 
 def get_order_data(
     order_id_funpay: str,
     conn: Optional[sqlite3.Connection] = None,
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Optional[Dict[str, Any]]:
     """Return a single order dictionary by FunPay order ID, or None."""
-    return db_orders.get_order(order_id_funpay, conn=conn)
+    return db_orders.get_order(order_id_funpay, db_path=db_path, conn=conn, paths=paths)
 
 
-def get_order_record(order_id_funpay: str) -> Optional[OrderRecord]:
+def get_order_record(
+    order_id_funpay: str,
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Optional[OrderRecord]:
     """Return a strongly typed OrderRecord by FunPay order ID, or None."""
-    return db_orders.get_order_record(order_id_funpay)
+    return db_orders.get_order_record(order_id_funpay, db_path=db_path, paths=paths)
 
 
-def list_order_records(*, status: Optional[str] = None) -> List[OrderRecord]:
+def list_order_records(
+    *,
+    status: Optional[str] = None,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> List[OrderRecord]:
     """Return all orders as strongly typed OrderRecords."""
-    return db_orders.list_order_records(status=status)
+    return db_orders.list_order_records(db_path=db_path, status=status, paths=paths)
 
 
 def upsert_order_data(
@@ -251,6 +320,8 @@ def upsert_order_data(
     fallback_reason: Optional[str] = None,
     funpay_status: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
     **extra_fields: Any,
 ) -> None:
     """Insert or update an order record in SQLite."""
@@ -267,14 +338,22 @@ def upsert_order_data(
         fallback_used=fallback_used,
         fallback_reason=fallback_reason,
         funpay_status=funpay_status,
+        db_path=db_path,
         conn=conn,
+        paths=paths,
         **extra_fields,
     )
 
 
-def update_order_fields(order_id_funpay: str, **fields: Any) -> bool:
+def update_order_fields(
+    order_id_funpay: str,
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    **fields: Any,
+) -> bool:
     """Update specific fields on an existing order in SQLite."""
-    return db_orders.update_order_fields(order_id_funpay, **fields)
+    return db_orders.update_order_fields(order_id_funpay, db_path=db_path, paths=paths, **fields)
 
 
 def update_order_fields_on_conn(
@@ -286,9 +365,13 @@ def update_order_fields_on_conn(
     return db_orders.update_order_fields(order_id_funpay, conn=conn, **fields)
 
 
-def get_max_status_applied_seq() -> int:
+def get_max_status_applied_seq(
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> int:
     """Return the highest persisted status_applied_seq across stored orders."""
-    return db_orders.get_max_status_applied_seq()
+    return db_orders.get_max_status_applied_seq(db_path=db_path, paths=paths)
 
 
 def claim_order_for_panel_submission(
@@ -298,6 +381,8 @@ def claim_order_for_panel_submission(
     service_number: Any,
     seed_fields: Optional[Mapping[str, Any]] = None,
     attempted_at: Optional[str] = None,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
     """Atomically mark an order as submitted to panel before firing the external add request."""
     return db_orders.claim_order_for_panel_submission(
@@ -306,6 +391,8 @@ def claim_order_for_panel_submission(
         service_number=service_number,
         seed_fields=seed_fields,
         attempted_at=attempted_at,
+        db_path=db_path,
+        paths=paths,
     )
 
 
@@ -326,11 +413,16 @@ def rename_panel_service(
     old_service_idx: int,
     new_service_idx: int,
     new_service_name: str,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
 ) -> Tuple[bool, str]:
     """Rename a panel service number and migrate lot mappings, SQLite orders, and runtime refs."""
+    target_paths = paths if paths is not None else rt.PATHS
+    target_state = state if state is not None else rt.STATE
     old_key, new_key = str(old_service_idx), str(new_service_idx)
     with CONFIG_LOCK, ORDERS_LOCK:
-        cfg = load_config()
+        cfg = load_config(paths=target_paths)
         services = cfg.get("services", {}) or {}
         if old_key not in services:
             return False, "❌ Сервис не найден."
@@ -354,25 +446,25 @@ def rename_panel_service(
                     if safe_int(lot_data.get("fallback_service_number")) == old_service_idx:
                         lot_data["fallback_service_number"] = new_service_idx
 
-            save_config(cfg)
+            save_config(cfg, paths=target_paths, state=target_state)
             try:
-                db_orders.rename_orders_service_number(old_service_idx, new_service_idx)
+                db_orders.rename_orders_service_number(old_service_idx, new_service_idx, paths=target_paths)
             except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
                 logger.exception(
                     f"Ошибка миграции заказов при смене номера панели #{old_service_idx} -> #{new_service_idx}: {exc}"
                 )
                 try:
-                    save_config(old_cfg)
+                    save_config(old_cfg, paths=target_paths, state=target_state)
                 except Exception as rb_exc:
                     logger.exception(f"Не удалось откатить конфигурацию после сбоя миграции БД: {rb_exc}")
                 return False, f"❌ Не удалось обновить заказы при смене номера панели: {exc}"
 
-            with rt.CONTEXT_LOCK:
-                for ctx in list(rt.waiting_for_link.values()):
+            with target_state.context_lock:
+                for ctx in list(target_state.waiting_for_link.values()):
                     if isinstance(ctx, dict) and safe_int(ctx.get("service_number")) == old_service_idx:
                         ctx["service_number"] = new_service_idx
         else:
-            save_config(cfg)
+            save_config(cfg, paths=target_paths, state=target_state)
 
     return True, "OK"
 
@@ -380,32 +472,52 @@ def rename_panel_service(
 def claim_panel_refund_cancel(
     order_id_funpay: str,
     attempted_at: Optional[str] = None,
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> bool:
     """Atomically claim the one-shot panel cancel attempt slot after a FunPay refund."""
-    return db_orders.claim_panel_refund_cancel(order_id_funpay, attempted_at=attempted_at)
+    return db_orders.claim_panel_refund_cancel(
+        order_id_funpay,
+        attempted_at=attempted_at,
+        db_path=db_path,
+        paths=paths,
+    )
 
 
-def delete_orders_data() -> int:
+def delete_orders_data(
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> int:
     """Delete all stored orders from SQLite while keeping config and kv_state."""
-    return db_orders.delete_all_orders()
+    return db_orders.delete_all_orders(db_path=db_path, paths=paths)
 
 
-def wipe_all_autosmm_data() -> Tuple[int, List[str]]:
+def wipe_all_autosmm_data(
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
+    ui: Optional[rt.UiCache] = None,
+) -> Tuple[int, List[str]]:
     """Remove all AutoSMM database, config, and legacy JSON storage files safely under storage locks."""
+    target_paths = paths if paths is not None else rt.PATHS
+    target_state = state if state is not None else rt.STATE
+    target_ui = ui if ui is not None else rt.UI
     removed = 0
     failed: List[str] = []
     with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
         for path_value in (
-            rt.DB_PATH,
-            f"{rt.DB_PATH}-wal",
-            f"{rt.DB_PATH}-shm",
-            rt.CONFIG_PATH,
-            rt.CONFIG_BAK_PATH,
-            rt.VALID_LINKS_PATH,
-            rt.ORDERS_PATH,
-            rt.ORDERS_DATA_PATH,
-            rt.ORDERS_RUNTIME_PATH,
-            rt.AUTOSMM_STATE_PATH,
+            target_paths.db_path,
+            f"{target_paths.db_path}-wal",
+            f"{target_paths.db_path}-shm",
+            target_paths.config_path,
+            target_paths.config_bak_path,
+            target_paths.valid_links_path,
+            target_paths.orders_path,
+            target_paths.orders_data_path,
+            target_paths.orders_runtime_path,
+            target_paths.autosmm_state_path,
         ):
             try:
                 if os.path.exists(path_value):
@@ -414,23 +526,28 @@ def wipe_all_autosmm_data() -> Tuple[int, List[str]]:
             except OSError as exc:
                 failed.append(path_value)
                 logger.error(f"Не удалось удалить файл {path_value}: {exc}")
-        rt.clear_memory_contexts()
-        rt.invalidate_panel_balance_cache()
-        db.invalidate_schema_cache(rt.DB_PATH)
+        rt.clear_memory_contexts(state=target_state, ui=target_ui)
+        rt.invalidate_panel_balance_cache(ui=target_ui)
+        db.invalidate_schema_cache(target_paths.db_path)
     return removed, failed
 
 
-def read_log_export_bytes() -> Tuple[str, bytes, float]:
+def read_log_export_bytes(
+    *,
+    log_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Tuple[str, bytes, float]:
     """Snapshot the active plugin log file safely via a temporary copy and return `(filename, content, size_kb)`."""
     import tempfile
 
-    log_path = str(rt.LOG_PATH or "").strip()
-    if not log_path or not os.path.exists(log_path):
-        raise FileNotFoundError(log_path or "auto_smm.log")
-    filename = os.path.basename(log_path) or "auto_smm.log"
+    target_paths = paths if paths is not None else rt.PATHS
+    resolved_log_path = str((log_path if log_path is not None else target_paths.log_path) or "").strip()
+    if not resolved_log_path or not os.path.exists(resolved_log_path):
+        raise FileNotFoundError(resolved_log_path or "auto_smm.log")
+    filename = os.path.basename(resolved_log_path) or "auto_smm.log"
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_export = os.path.join(tmp_dir, filename)
-        shutil.copy2(log_path, tmp_export)
+        shutil.copy2(resolved_log_path, tmp_export)
         with open(tmp_export, "rb") as log_file:
             data = log_file.read()
     return filename, data, round(len(data) / 1024, 1)

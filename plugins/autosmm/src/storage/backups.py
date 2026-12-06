@@ -43,11 +43,12 @@ LEGACY_BACKUP_DEFAULTS: Dict[str, Any] = {
 }
 
 
-def get_backup_file_map() -> Dict[str, str]:
+def get_backup_file_map(*, paths: Optional[rt.AutoSMMPaths] = None) -> Dict[str, str]:
     """Return mapping of JSON config backup filenames to active storage paths."""
+    target_paths = paths if paths is not None else rt.PATHS
     return {
-        "auto_lots.json": rt.CONFIG_PATH,
-        "valid_link.json": rt.VALID_LINKS_PATH,
+        "auto_lots.json": target_paths.config_path,
+        "valid_link.json": target_paths.valid_links_path,
     }
 
 
@@ -64,9 +65,14 @@ def _read_backup_file_payload(file_name: str, path: str) -> Any:
     return _safe_load_json(path, _backup_default_for_file(file_name))
 
 
-def _build_full_backup_payload(reason: str = "manual_export") -> Dict[str, Any]:
+def _build_full_backup_payload(
+    reason: str = "manual_export",
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Dict[str, Any]:
+    target_paths = paths if paths is not None else rt.PATHS
     with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
-        snapshot = db_state.export_snapshot()
+        snapshot = db_state.export_snapshot(paths=target_paths)
         return {
             "autosmm_backup_version": AUTOSMM_BACKUP_VERSION,
             "plugin": {
@@ -77,7 +83,7 @@ def _build_full_backup_payload(reason: str = "manual_export") -> Dict[str, Any]:
             },
             "files": {
                 file_name: _read_backup_file_payload(file_name, file_path)
-                for file_name, file_path in get_backup_file_map().items()
+                for file_name, file_path in get_backup_file_map(paths=target_paths).items()
             },
             "orders": snapshot["orders"],
             "state": snapshot["state"],
@@ -122,15 +128,20 @@ def _prune_old_backups(backups_dir: str, max_keep: int = MAX_BACKUP_FILES_TO_KEE
         pass
 
 
-def _create_full_backup(reason: str = "manual_export") -> Optional[str]:
+def _create_full_backup(
+    reason: str = "manual_export",
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Optional[str]:
+    target_paths = paths if paths is not None else rt.PATHS
     try:
-        os.makedirs(rt.AUTOSMM_BACKUPS_DIR, exist_ok=True)
+        os.makedirs(target_paths.backups_dir, exist_ok=True)
         prefix = "autosmm_emergency_backup" if str(reason or "").startswith("before_") else "autosmm_backup"
-        backup_path = os.path.join(rt.AUTOSMM_BACKUPS_DIR, _backup_filename(prefix))
-        payload = _build_full_backup_payload(reason=reason)
+        backup_path = os.path.join(target_paths.backups_dir, _backup_filename(prefix))
+        payload = _build_full_backup_payload(reason=reason, paths=target_paths)
         if not _safe_write_json(backup_path, payload):
             return None
-        _prune_old_backups(rt.AUTOSMM_BACKUPS_DIR)
+        _prune_old_backups(target_paths.backups_dir)
         return backup_path
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
         logger.error(f"Не удалось создать полный бэкап AutoSMM: {exc}")
@@ -235,11 +246,20 @@ def _rollback_files(snapshots: Dict[str, Optional[bytes]]) -> None:
             logger.error(f"Не удалось откатить файл {file_path} после сбоя восстановления: {exc}")
 
 
-def _restore_backup_wrapper(payload: Dict[str, Any]) -> Tuple[bool, str]:
+def _restore_backup_wrapper(
+    payload: Dict[str, Any],
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
+    ui: Optional[rt.UiCache] = None,
+) -> Tuple[bool, str]:
+    target_paths = paths if paths is not None else rt.PATHS
+    target_state = state if state is not None else rt.STATE
+    target_ui = ui if ui is not None else rt.UI
     ok, error = _validate_backup_wrapper(payload)
     if not ok:
         return False, error
-    emergency_backup = _create_full_backup(reason="before_restore")
+    emergency_backup = _create_full_backup(reason="before_restore", paths=target_paths)
     if not emergency_backup:
         return False, "Не удалось создать аварийный бэкап. Восстановление отменено."
 
@@ -261,11 +281,11 @@ def _restore_backup_wrapper(payload: Dict[str, Any]) -> Tuple[bool, str]:
         state_snapshot = payload.get("state", {})
 
     try:
-        file_map = get_backup_file_map()
+        file_map = get_backup_file_map(paths=target_paths)
         with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
             snapshot_paths = list(file_map.values())
-            if rt.CONFIG_BAK_PATH:
-                snapshot_paths.append(rt.CONFIG_BAK_PATH)
+            if target_paths.config_bak_path:
+                snapshot_paths.append(target_paths.config_bak_path)
             snapshots = _snapshot_files(snapshot_paths)
             try:
                 for file_name, file_path in file_map.items():
@@ -284,19 +304,19 @@ def _restore_backup_wrapper(payload: Dict[str, Any]) -> Tuple[bool, str]:
                         os.makedirs(parent, exist_ok=True)
                     if not _safe_write_json(file_path, value):
                         raise OSError(f"Не удалось записать {file_name}")
-                    if file_name == "auto_lots.json" and rt.CONFIG_BAK_PATH:
-                        if not _safe_write_json(rt.CONFIG_BAK_PATH, value):
+                    if file_name == "auto_lots.json" and target_paths.config_bak_path:
+                        if not _safe_write_json(target_paths.config_bak_path, value):
                             raise OSError("Не удалось обновить auto_lots.json.bak")
 
-                db_state.restore_snapshot(orders=orders_snapshot, state=state_snapshot)
+                db_state.restore_snapshot(orders=orders_snapshot, state=state_snapshot, paths=target_paths)
             except Exception:
                 _rollback_files(snapshots)
                 raise
 
-            rt.clear_memory_contexts()
-            rt.invalidate_panel_balance_cache()
+            rt.clear_memory_contexts(state=target_state, ui=target_ui)
+            rt.invalidate_panel_balance_cache(ui=target_ui)
             try:
-                load_config()
+                load_config(paths=target_paths, state=target_state)
             except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
                 logger.warning(f"Предупреждение при перечитывании конфига после восстановления бэкапа: {exc}")
         return True, (

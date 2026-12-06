@@ -43,7 +43,7 @@ class AnalyticsTests(unittest.TestCase):
     def test_concurrent_charge_and_net_updates_preserve_all_orders(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with mock.patch.object(rt, "DB_PATH", str(root / "autosmm.db")):
+            with mock.patch.object(rt.PATHS, "db_path", str(root / "autosmm.db")):
                 initial_orders = [
                     {"order_id": f"ORD-{i}", "summa": 100.0 + i, "status": "in progress", "date": "2026-01-01 00:00:00"}
                     for i in range(12)
@@ -214,4 +214,33 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
             )
             self.assertIsInstance(formatted, str)
             self.assertIn("Ожидание", formatted)
+
+    def test_analytics_excludes_refunded_revenue_and_counts_losses(self):
+        orders_list = [
+            {"order_id": "OK1", "status": "completed", "funpay_status": "closed", "summa": 100.0, "spent": 40.0, "currency": "RUB"},
+            {"order_id": "REF1", "status": "completed", "funpay_status": "refunded", "summa": 200.0, "spent": 50.0, "currency": "RUB"},
+        ]
+        summary = analytics._analytics_get_period_analytics("all", load_merged=lambda: orders_list)
+        self.assertAlmostEqual(summary["revenue"], 100.0)
+        self.assertAlmostEqual(summary["spent"], 40.0)
+        self.assertAlmostEqual(summary["profit"], 60.0)
+        self.assertEqual(summary["refunded"], 1)
+        self.assertAlmostEqual(summary["losses"], 50.0)
+
+    def test_analytics_view_modes_round_trip(self):
+        analytics._set_analytics_view_mode(555, 777, "more")
+        self.assertEqual(analytics._get_analytics_view_mode(555, 777), "more")
+
+    def test_analytics_statistics_total_excludes_refunded_orders(self):
+        import time
+
+        now = time.time()
+        orders_list = [
+            {"order_id": "ORD-1", "created_at": now - 100, "summa": 100.0, "chistota": 40.0, "status": "completed"},
+            {"order_id": "ORD-2", "created_at": now - 200, "summa": 50.0, "chistota": 20.0, "status": "canceled", "is_refunded": True},
+        ]
+        stats = analytics._analytics_get_statistics(load_merged=lambda: orders_list)
+        self.assertEqual(stats["day_orders"], 2)
+        self.assertEqual(stats["day_total"], 100.0)
+        self.assertEqual(stats["day_chistota"], 40.0)
 

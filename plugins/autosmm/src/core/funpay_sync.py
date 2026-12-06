@@ -218,15 +218,15 @@ def _apply_funpay_status_update(
                 raise
             rt.logger.warning(f"FUNPAY STATUS SAVE FAILED: order=#{order_id_funpay}, source={source}, error={ex}")
             if normalized_status in ("refunded", "partially_refunded"):
-                with rt.CONTEXT_LOCK:
-                    rt.waiting_for_link.pop(str(order_id_funpay), None)
+                with rt.STATE.context_lock:
+                    rt.STATE.waiting_for_link.pop(str(order_id_funpay), None)
             fallback_record = dict(order_record)
             fallback_record.update(fields)
             return fallback_record
 
         if normalized_status in ("refunded", "partially_refunded"):
-            with rt.CONTEXT_LOCK:
-                rt.waiting_for_link.pop(str(order_id_funpay), None)
+            with rt.STATE.context_lock:
+                rt.STATE.waiting_for_link.pop(str(order_id_funpay), None)
 
         updated_order = get_order_data(order_id_funpay) or dict(order_record)
         updated_order.update(fields)
@@ -519,8 +519,8 @@ def _apply_refund_gate(
             )
         except (sqlite3.Error, OSError) as ex:
             rt.logger.warning(f"REFUND GATE SAVE FAILED: order=#{order_id_funpay}, error={ex}")
-        with rt.CONTEXT_LOCK:
-            rt.waiting_for_link.pop(order_id_funpay, None)
+        with rt.STATE.context_lock:
+            rt.STATE.waiting_for_link.pop(order_id_funpay, None)
 
     if notify_chat_id is not None and c is not None:
         try:
@@ -573,8 +573,14 @@ def _collect_funpay_status_candidates(all_orders: List[Dict], recovery: bool = F
     return (open_candidates + closed_candidates)[:FUNPAY_STATUS_RECOVERY_MAX_ORDERS]
 
 
-def _run_funpay_status_sync(c: "Cardinal", recovery: bool = False) -> None:
+def _run_funpay_status_sync(
+    c: "Cardinal",
+    recovery: bool = False,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
     """Synchronize FunPay order statuses in batches for open (and on recovery, closed) orders."""
+    target_state = app_state if app_state is not None else rt.STATE
     try:
         all_orders = load_orders_data()
     except (sqlite3.Error, OSError, ValueError) as ex:
@@ -589,7 +595,7 @@ def _run_funpay_status_sync(c: "Cardinal", recovery: bool = False) -> None:
     rt.logger.info(f"FUNPAY STATUS SYNC: {sync_type}, orders={len(candidates)}")
 
     for start in range(0, len(candidates), FUNPAY_STATUS_BATCH_SIZE):
-        if not rt.RUNNING:
+        if not target_state.running:
             break
 
         chunk_records = candidates[start : start + FUNPAY_STATUS_BATCH_SIZE]
@@ -598,7 +604,7 @@ def _run_funpay_status_sync(c: "Cardinal", recovery: bool = False) -> None:
         checked_at = rt.now_str()
 
         for order_record, order_id_funpay in zip(chunk_records, chunk_ids):
-            if not rt.RUNNING:
+            if not target_state.running:
                 break
             if not order_id_funpay:
                 continue

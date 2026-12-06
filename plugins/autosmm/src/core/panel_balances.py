@@ -186,34 +186,42 @@ def fetch_service_balance_payload(
     return {**_unavailable_balance(reason), "updated_at": time.time()}
 
 
-def _cache_services_dict_locked() -> Dict[str, Dict[str, Any]]:
-    services = rt.PANEL_BALANCE_CACHE.get("services")
+def _cache_services_dict_locked(ui: Optional[rt.UiCache] = None) -> Dict[str, Dict[str, Any]]:
+    target_ui = ui if ui is not None else rt.UI
+    services = target_ui.panel_balance_cache.get("services")
     if not isinstance(services, dict):
         services = {}
-        rt.PANEL_BALANCE_CACHE["services"] = services
+        target_ui.panel_balance_cache["services"] = services
     return services
 
 
-def _cache_inflight_dict_locked() -> Dict[str, Dict[str, Any]]:
-    inflight = rt.PANEL_BALANCE_CACHE.get("inflight")
+def _cache_inflight_dict_locked(ui: Optional[rt.UiCache] = None) -> Dict[str, Dict[str, Any]]:
+    target_ui = ui if ui is not None else rt.UI
+    inflight = target_ui.panel_balance_cache.get("inflight")
     if not isinstance(inflight, dict):
         inflight = {}
-        rt.PANEL_BALANCE_CACHE["inflight"] = inflight
+        target_ui.panel_balance_cache["inflight"] = inflight
     return inflight
 
 
-def invalidate_panel_balance_cache(service_number: Optional[int] = None) -> None:
+def invalidate_panel_balance_cache(
+    service_number: Optional[int] = None,
+    *,
+    ui: Optional[rt.UiCache] = None,
+) -> None:
     """Invalidate cached panel balances and advance cache generation to drop stale async writes."""
+    target_ui = ui if ui is not None else rt.UI
     if service_number is None:
-        rt.invalidate_panel_balance_cache()
+        rt.invalidate_panel_balance_cache(ui=target_ui)
         return
-    with rt.PANEL_BALANCE_CACHE_LOCK:
-        rt.PANEL_BALANCE_CACHE["generation"] = int(rt.PANEL_BALANCE_CACHE.get("generation") or 0) + 1
-        rt.PANEL_BALANCE_CACHE["timestamp"] = 0.0
-        _cache_inflight_dict_locked().clear()
-        services_map = _cache_services_dict_locked()
+    with target_ui.panel_balance_cache_lock:
+        cache = target_ui.panel_balance_cache
+        cache["generation"] = int(cache.get("generation") or 0) + 1
+        cache["timestamp"] = 0.0
+        _cache_inflight_dict_locked(target_ui).clear()
+        services_map = _cache_services_dict_locked(target_ui)
         services_map.pop(str(service_number), None)
-        rt.PANEL_BALANCE_CACHE["text"] = "недоступно" if not services_map else compute_total_balance_text(
+        cache["text"] = "недоступно" if not services_map else compute_total_balance_text(
             None, services_map
         )
 
@@ -254,14 +262,17 @@ def compute_total_balance_text(
 def get_cached_service_balance(
     service_number: int,
     service_cfg: Optional[Dict[str, Any]] = None,
+    *,
+    ui: Optional[rt.UiCache] = None,
 ) -> Dict[str, Any]:
     """Return cached balance payload for one panel without performing network I/O."""
+    target_ui = ui if ui is not None else rt.UI
     key = str(service_number)
-    with rt.PANEL_BALANCE_CACHE_LOCK:
-        cached = _cache_services_dict_locked().get(key)
+    with target_ui.panel_balance_cache_lock:
+        cached = _cache_services_dict_locked(target_ui).get(key)
         if isinstance(cached, dict):
             return dict(cached)
-        inflight = _cache_inflight_dict_locked()
+        inflight = _cache_inflight_dict_locked(target_ui)
         is_refreshing = "all" in inflight or f"srv:{service_number}" in inflight
 
     if service_cfg is not None:
@@ -279,16 +290,21 @@ def get_cached_service_balance(
     }
 
 
-def get_cached_total_balance_text(cfg: Optional[Dict[str, Any]] = None) -> str:
+def get_cached_total_balance_text(
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    ui: Optional[rt.UiCache] = None,
+) -> str:
     """Return the cached aggregate panel balance string in 0 ms without network I/O."""
+    target_ui = ui if ui is not None else rt.UI
     services_cfg = (cfg or {}).get("services") if isinstance(cfg, dict) else None
-    with rt.PANEL_BALANCE_CACHE_LOCK:
+    with target_ui.panel_balance_cache_lock:
         if services_cfg is not None and not services_cfg:
             return "недоступно"
-        services_map = _cache_services_dict_locked()
+        services_map = _cache_services_dict_locked(target_ui)
         if services_cfg is not None and services_map:
             return compute_total_balance_text(services_cfg, services_map)
-        return str(rt.PANEL_BALANCE_CACHE.get("text") or "недоступно")
+        return str(target_ui.panel_balance_cache.get("text") or "недоступно")
 
 
 def is_panel_balance_cache_stale(
@@ -296,15 +312,17 @@ def is_panel_balance_cache_stale(
     service_number: Optional[int] = None,
     max_age_seconds: int = PANEL_BALANCE_CACHE_TTL_SECONDS,
     now_ts: Optional[float] = None,
+    ui: Optional[rt.UiCache] = None,
 ) -> bool:
     """Return True when target panel balance cache entry is missing or older than TTL."""
+    target_ui = ui if ui is not None else rt.UI
     now_val = float(now_ts if now_ts is not None else time.time())
     ttl = max(0, int(max_age_seconds))
-    with rt.PANEL_BALANCE_CACHE_LOCK:
+    with target_ui.panel_balance_cache_lock:
         if service_number is None:
-            ts = float(rt.PANEL_BALANCE_CACHE.get("timestamp") or 0.0)
+            ts = float(target_ui.panel_balance_cache.get("timestamp") or 0.0)
             return ts <= 0.0 or (now_val - ts) >= ttl
-        entry = _cache_services_dict_locked().get(str(service_number))
+        entry = _cache_services_dict_locked(target_ui).get(str(service_number))
         if not isinstance(entry, dict):
             return True
         ts = float(entry.get("updated_at") or 0.0)
@@ -342,31 +360,35 @@ def refresh_panel_balances_sync(
     force: bool = True,
     max_age_seconds: int = PANEL_BALANCE_CACHE_TTL_SECONDS,
     api_json_fn: Optional[Callable[..., Any]] = None,
+    ui: Optional[rt.UiCache] = None,
 ) -> Tuple[bool, str]:
     """Poll one or all panel balances in parallel and update cache if generation did not advance."""
+    target_ui = ui if ui is not None else rt.UI
     effective_cfg = cfg if isinstance(cfg, dict) else load_config()
     services_cfg = (effective_cfg.get("services") or {}) if isinstance(effective_cfg, dict) else {}
 
-    with rt.PANEL_BALANCE_CACHE_LOCK:
+    with target_ui.panel_balance_cache_lock:
         if not force and not is_panel_balance_cache_stale(
             service_number=service_number,
             max_age_seconds=max_age_seconds,
+            ui=target_ui,
         ):
-            return False, get_cached_total_balance_text(effective_cfg)
-        start_generation = int(rt.PANEL_BALANCE_CACHE.get("generation") or 0)
+            return False, get_cached_total_balance_text(effective_cfg, ui=target_ui)
+        start_generation = int(target_ui.panel_balance_cache.get("generation") or 0)
 
     if not services_cfg:
-        with rt.PANEL_BALANCE_CACHE_LOCK:
-            if int(rt.PANEL_BALANCE_CACHE.get("generation") or 0) != start_generation:
-                return False, str(rt.PANEL_BALANCE_CACHE.get("text") or "недоступно")
-            _cache_services_dict_locked().clear()
-            rt.PANEL_BALANCE_CACHE["timestamp"] = time.time()
-            rt.PANEL_BALANCE_CACHE["text"] = "недоступно"
+        with target_ui.panel_balance_cache_lock:
+            cache = target_ui.panel_balance_cache
+            if int(cache.get("generation") or 0) != start_generation:
+                return False, str(cache.get("text") or "недоступно")
+            _cache_services_dict_locked(target_ui).clear()
+            cache["timestamp"] = time.time()
+            cache["text"] = "недоступно"
             return True, "недоступно"
 
     targets = _collect_service_targets(services_cfg, service_number=service_number)
     if not targets:
-        return False, get_cached_total_balance_text(effective_cfg)
+        return False, get_cached_total_balance_text(effective_cfg, ui=target_ui)
 
     results: Dict[str, Dict[str, Any]] = {}
     if len(targets) == 1:
@@ -402,17 +424,18 @@ def refresh_panel_balances_sync(
                     }
 
     now_ts = time.time()
-    with rt.PANEL_BALANCE_CACHE_LOCK:
-        if int(rt.PANEL_BALANCE_CACHE.get("generation") or 0) != start_generation:
-            return False, str(rt.PANEL_BALANCE_CACHE.get("text") or "недоступно")
-        services_map = _cache_services_dict_locked()
+    with target_ui.panel_balance_cache_lock:
+        cache = target_ui.panel_balance_cache
+        if int(cache.get("generation") or 0) != start_generation:
+            return False, str(cache.get("text") or "недоступно")
+        services_map = _cache_services_dict_locked(target_ui)
         if service_number is None:
             for stale_key in [k for k in list(services_map.keys()) if k not in services_cfg]:
                 services_map.pop(stale_key, None)
-            rt.PANEL_BALANCE_CACHE["timestamp"] = now_ts
+            cache["timestamp"] = now_ts
         services_map.update(results)
         total_text = compute_total_balance_text(services_cfg, services_map)
-        rt.PANEL_BALANCE_CACHE["text"] = total_text
+        cache["text"] = total_text
         return True, total_text
 
 
@@ -425,22 +448,27 @@ def schedule_panel_balances_refresh(
     service_number: Optional[int] = None,
     on_complete: Optional[Callable[[bool, str], Any]] = None,
     api_json_fn: Optional[Callable[..., Any]] = None,
+    ui: Optional[rt.UiCache] = None,
+    state: Optional[rt.AppState] = None,
 ) -> bool:
     """Start a deduplicated background balance poll when stale/forced and invoke callbacks on completion."""
+    target_ui = ui if ui is not None else rt.UI
+    target_state = state if state is not None else rt.STATE
     effective_cfg = cfg if isinstance(cfg, dict) else load_config()
     services_cfg = (effective_cfg.get("services") or {}) if isinstance(effective_cfg, dict) else {}
     if not services_cfg:
         return False
 
     inflight_key = "all" if service_number is None else f"srv:{int(service_number)}"
-    with rt.PANEL_BALANCE_CACHE_LOCK:
+    with target_ui.panel_balance_cache_lock:
         if not force and not is_panel_balance_cache_stale(
             service_number=service_number,
             max_age_seconds=max_age_seconds,
+            ui=target_ui,
         ):
             return False
 
-        inflight = _cache_inflight_dict_locked()
+        inflight = _cache_inflight_dict_locked(target_ui)
         existing = inflight.get(inflight_key)
         if existing is None and service_number is not None and not force:
             existing = inflight.get("all")
@@ -466,12 +494,13 @@ def schedule_panel_balances_refresh(
                 force=True,
                 max_age_seconds=max_age_seconds,
                 api_json_fn=api_json_fn,
+                ui=target_ui,
             )
         except Exception as ex:
             rt.logger.warning(f"{rt.LOGGER_PREFIX} Фоновое обновление балансов завершилось ошибкой: {ex}")
         finally:
-            with rt.PANEL_BALANCE_CACHE_LOCK:
-                inflight_map = _cache_inflight_dict_locked()
+            with target_ui.panel_balance_cache_lock:
+                inflight_map = _cache_inflight_dict_locked(target_ui)
                 if inflight_map.get(inflight_key) is inflight_entry:
                     entry = inflight_map.pop(inflight_key, None)
                 else:
@@ -485,7 +514,7 @@ def schedule_panel_balances_refresh(
                 rt.logger.debug(f"{rt.LOGGER_PREFIX} Ошибка callback после обновления баланса: {ex}")
 
     thread = threading.Thread(target=_worker, name=f"autosmm-balance-{inflight_key}", daemon=True)
-    rt.register_background_thread(thread)
+    rt.register_background_thread(thread, state=target_state)
     thread.start()
     return True
 

@@ -222,8 +222,8 @@ def finalize_created_order(
         )
         return
 
-    with rt.CONTEXT_LOCK:
-        rt.waiting_for_link.pop(str(order_id_funpay), None)
+    with rt.STATE.context_lock:
+        rt.STATE.waiting_for_link.pop(str(order_id_funpay), None)
     try:
         schedule_single_panel_balance_refresh(int(service_number or 1), cfg=cfg)
     except Exception as balance_ex:
@@ -270,8 +270,11 @@ def handle_transport_error_after_add(
     lot_title: str = "",
     fallback_reason: Optional[str] = None,
     wait_before_balance_check: bool = False,
+    *,
+    app_state: Optional[rt.AppState] = None,
 ) -> Optional[threading.Thread]:
     """Block refunds/retries and move the order to manual verification after an ambiguous add error."""
+    target_state = app_state if app_state is not None else rt.STATE
     rt.logger.error("MANUAL CHECK REQUIRED")
     rt.logger.error("REFUND BLOCKED")
     rt.logger.error("FALLBACK BLOCKED")
@@ -315,9 +318,9 @@ def handle_transport_error_after_add(
             resolved_after = None
             try:
                 delay = float(_TRANSPORT_RISK_DELAY_SECONDS or 0.0)
-                if delay > 0 and not rt.STOP_EVENT.is_set():
-                    rt.STOP_EVENT.wait(timeout=delay)
-                if not rt.STOP_EVENT.is_set():
+                if delay > 0 and not target_state.stop_event.is_set():
+                    target_state.stop_event.wait(timeout=delay)
+                if not target_state.stop_event.is_set():
                     resolved_after = _get_panel_balance_for_risk_check(int(service_number or 1))
             except Exception as ex:
                 rt.logger.warning(f"Отложенная проверка баланса после transport-error #{order_id_str} не удалась: {ex}")
@@ -331,7 +334,7 @@ def handle_transport_error_after_add(
             name=f"autosmm-transport-alert-{order_id_str}",
             daemon=True,
         )
-        rt.register_background_thread(worker)
+        rt.register_background_thread(worker, state=target_state)
         worker.start()
         return worker
 

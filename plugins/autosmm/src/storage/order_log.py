@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+from .. import runtime as rt
 from ..models import optional_float, safe_float
 from . import db, db_orders
 
 logger = logging.getLogger("FPC.autosmm")
 
 
-def load_orders_log() -> List[Dict[str, Any]]:
+def load_orders_log(
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> List[Dict[str, Any]]:
     """Return log-style order accounting entries derived from SQLite."""
     entries: List[Dict[str, Any]] = []
-    for rec in db_orders.list_orders():
+    for rec in db_orders.list_orders(db_path=db_path, paths=paths):
         date_val = rec.get("date") or rec.get("date_str") or ""
         service_name = rec.get("service_name") or ""
         if not date_val and not service_name and safe_float(rec.get("summa"), 0.0) == 0.0:
@@ -37,17 +42,22 @@ def load_orders_log() -> List[Dict[str, Any]]:
     return entries
 
 
-def save_orders_log(log_entries: List[Dict[str, Any]]) -> bool:
+def save_orders_log(
+    log_entries: List[Dict[str, Any]],
+    *,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
     """Merge a list of legacy log entries into SQLite orders."""
     try:
-        with db.get_db_lock():
+        with db.get_db_lock(db_path=db_path, paths=paths):
             for entry in log_entries or []:
                 if not isinstance(entry, dict):
                     continue
                 oid = str(entry.get("order_id") or "").strip()
                 if not oid:
                     continue
-                existing = db_orders.get_order(oid)
+                existing = db_orders.get_order(oid, db_path=db_path, paths=paths)
                 spent_val = optional_float(entry.get("spent"))
                 spent_rub_val = optional_float(entry.get("spent_rub"))
                 fx_rate_val = optional_float(entry.get("fx_rate_to_rub"))
@@ -57,6 +67,8 @@ def save_orders_log(log_entries: List[Dict[str, Any]]) -> bool:
                 if existing is not None:
                     db_orders.update_order_fields(
                         oid,
+                        db_path=db_path,
+                        paths=paths,
                         date=entry.get("date") or existing.get("date"),
                         summa=summa_val if summa_val is not None else existing.get("summa"),
                         spent=spent_val if spent_val is not None else existing.get("spent"),
@@ -84,7 +96,9 @@ def save_orders_log(log_entries: List[Dict[str, Any]]) -> bool:
                             "completed_notification_sent": bool(entry.get("completed_notification_sent", False)),
                             "status": "unknown",
                             "funpay_status": None,
-                        }
+                        },
+                        db_path=db_path,
+                        paths=paths,
                     )
         return True
     except (sqlite3.Error, OSError, ValueError, TypeError) as exc:

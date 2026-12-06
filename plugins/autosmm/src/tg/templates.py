@@ -197,7 +197,7 @@ def _show_template_editor_screen(chat_id: int, message_id: Optional[int], templa
     )
     text_ = _render_template_view_text(template_key)
     if message_id is None:
-        rt.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb)
+        rt.STATE.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb)
     else:
         _safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
 
@@ -266,7 +266,7 @@ def template_reset_confirm_callback(call: types.CallbackQuery) -> None:
     with CONFIG_LOCK:
         cfg = load_config()
         cfg.setdefault("messages", {})[template_key] = meta.get("default") or ""
-        save_config(cfg)
+        save_config(cfg, state=rt.STATE)
     _safe_answer_callback(call, "Текст сброшен")
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is not None:
@@ -280,14 +280,14 @@ def process_template_text_change(message: types.Message, template_key: str) -> N
         return
     if template_key not in TEMPLATE_EDITOR_DEFS:
         _clear_ui_input_state(message.chat.id)
-        rt.bot.send_message(message.chat.id, "❌ Неизвестный текст сообщения.", reply_markup=_inline_kb(("◀️ Назад", "asmm:edit_messages")))
+        rt.STATE.bot.send_message(message.chat.id, "❌ Неизвестный текст сообщения.", reply_markup=_inline_kb(("◀️ Назад", "asmm:edit_messages")))
         return
     with CONFIG_LOCK:
         cfg = load_config()
         cfg.setdefault("messages", {})[template_key] = new_text
-        save_config(cfg)
+        save_config(cfg, state=rt.STATE)
     _clear_ui_input_state(message.chat.id)
-    rt.bot.send_message(message.chat.id, "✅ Текст обновлён.")
+    rt.STATE.bot.send_message(message.chat.id, "✅ Текст обновлён.")
     _show_template_editor_screen(message.chat.id, None, template_key)
 
 
@@ -339,7 +339,7 @@ def reset_message_texts_confirm(call: types.CallbackQuery) -> None:
         for key, meta in TEMPLATE_EDITOR_DEFS.items():
             cfg["messages"][key] = meta.get("default") or ""
         _ensure_config_defaults(cfg)
-        save_config(cfg)
+        save_config(cfg, state=rt.STATE)
     _safe_answer_callback(call, "Тексты сброшены")
     edit_messages_menu(call)
 

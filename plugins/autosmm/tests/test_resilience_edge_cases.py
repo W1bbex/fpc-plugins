@@ -119,89 +119,101 @@ class ResilienceEdgeCasesTests(TestCase):
     def test_delete_service_prompts_confirmation_with_bound_lots_quote_and_confirm_deletes(self):
         import tempfile
         from pathlib import Path
-        from types import SimpleNamespace
+        from types import ModuleType, SimpleNamespace
         from unittest import mock
 
-        from src import plugin, runtime as rt
-        from src.storage import storage
-        from src.tg import panels as tg_panels
+        added_modules = {}
+        if "FunPayAPI" not in sys.modules:
+            for name in ("FunPayAPI", "FunPayAPI.updater", "FunPayAPI.updater.events", "FunPayAPI.enums"):
+                added_modules[name] = ModuleType(name)
+            events_mod = added_modules["FunPayAPI.updater.events"]
+            for cls_name in ("NewMessageEvent", "NewOrderEvent", "OrderStatusChangedEvent"):
+                setattr(events_mod, cls_name, type(cls_name, (), {}))
+        orig_plugin_mod = sys.modules.get("src.plugin") if added_modules else None
 
-        orig_cfg_path = rt.CONFIG_PATH
-        orig_bot = rt.bot
-        sent_messages = []
-        edited_messages = []
-        answered_callbacks = []
+        with mock.patch.dict(sys.modules, added_modules):
+            from src import plugin, runtime as rt
+            from src.storage import storage
+            from src.tg import panels as tg_panels
 
-        class _Bot:
-            def clear_step_handler_by_chat_id(self, _chat_id):
-                return None
+            orig_cfg_path = rt.PATHS.config_path
+            orig_bot = rt.STATE.bot
+            sent_messages = []
+            edited_messages = []
+            answered_callbacks = []
 
-            def send_message(self, chat_id, text, **kwargs):
-                sent_messages.append((chat_id, text, kwargs))
-                return SimpleNamespace(message_id=700 + len(sent_messages))
+            class _Bot:
+                def clear_step_handler_by_chat_id(self, _chat_id):
+                    return None
 
-            def edit_message_text(self, text, chat_id, message_id, **kwargs):
-                edited_messages.append((chat_id, message_id, text, kwargs))
-                return SimpleNamespace(message_id=message_id)
+                def send_message(self, chat_id, text, **kwargs):
+                    sent_messages.append((chat_id, text, kwargs))
+                    return SimpleNamespace(message_id=700 + len(sent_messages))
 
-            def answer_callback_query(self, call_id, text=None, **kwargs):
-                answered_callbacks.append((call_id, text))
+                def edit_message_text(self, text, chat_id, message_id, **kwargs):
+                    edited_messages.append((chat_id, message_id, text, kwargs))
+                    return SimpleNamespace(message_id=message_id)
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            rt.CONFIG_PATH = str(Path(tmpdir) / "config.json")
-            rt.bot = _Bot()
-            try:
-                lot_mapping = {
-                    "lot_1": {"name": "Primary <Lot>", "service_number": 2, "service_id": 10, "quantity": 100},
-                    "lot_2": {"name": "Fallback Lot", "service_number": 1, "fallback_service_number": 2, "service_id": 20, "quantity": 50},
-                    "lot_3": {"name": "Other Lot", "service_number": 1, "service_id": 30, "quantity": 10},
-                }
-                for idx in range(4, 90):
-                    lot_mapping[f"lot_{idx}"] = {
-                        "name": f"Long bound lot title number {idx} with extra description",
-                        "service_number": 2,
-                        "service_id": idx,
-                        "quantity": 10,
+                def answer_callback_query(self, call_id, text=None, **kwargs):
+                    answered_callbacks.append((call_id, text))
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                rt.PATHS.config_path = str(Path(tmpdir) / "config.json")
+                rt.STATE.bot = _Bot()
+                try:
+                    lot_mapping = {
+                        "lot_1": {"name": "Primary <Lot>", "service_number": 2, "service_id": 10, "quantity": 100},
+                        "lot_2": {"name": "Fallback Lot", "service_number": 1, "fallback_service_number": 2, "service_id": 20, "quantity": 50},
+                        "lot_3": {"name": "Other Lot", "service_number": 1, "service_id": 30, "quantity": 10},
                     }
-                storage.save_config(
-                    {
-                        "services": {
-                            "1": {"name": "Main #1", "api_url": "https://one.example/api/v2", "api_key": "KEY1_123456"},
-                            "2": {"name": "Panel Two #2", "api_url": "https://two.example/api/v2", "api_key": "KEY2_123456"},
-                        },
-                        "lot_mapping": lot_mapping,
-                    }
-                )
-
-                tg_panels.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
-                self.assertIn("2", storage.load_config()["services"])
-                self.assertEqual(len(sent_messages), 1)
-                _chat, text, kwargs = sent_messages[0]
-                self.assertIn("Вы уверены", text)
-                self.assertIn("<blockquote expandable>", text)
-                self.assertIn("Primary &lt;Lot&gt;", text)
-                self.assertIn("Fallback Lot", text)
-                self.assertIn("резервная", text)
-                self.assertNotIn("Other Lot", text)
-                self.assertLessEqual(len(text), 4096)
-                cb_values = [btn.callback_data for row in kwargs["reply_markup"].keyboard for btn in row]
-                self.assertIn("asmm:confirm_delete_service_2", cb_values)
-                self.assertIn("asmm:api_settings", cb_values)
-
-                with mock.patch.object(tg_panels.core_panel_balances, "schedule_panel_balances_refresh", return_value=None):
-                    tg_panels.confirm_delete_service_callback(
-                        SimpleNamespace(
-                            id="cb_confirm_srv",
-                            data="asmm:confirm_delete_service_2",
-                            message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=701),
-                            from_user=SimpleNamespace(id=42),
-                        )
+                    for idx in range(4, 90):
+                        lot_mapping[f"lot_{idx}"] = {
+                            "name": f"Long bound lot title number {idx} with extra description",
+                            "service_number": 2,
+                            "service_id": idx,
+                            "quantity": 10,
+                        }
+                    storage.save_config(
+                        {
+                            "services": {
+                                "1": {"name": "Main #1", "api_url": "https://one.example/api/v2", "api_key": "KEY1_123456"},
+                                "2": {"name": "Panel Two #2", "api_url": "https://two.example/api/v2", "api_key": "KEY2_123456"},
+                            },
+                            "lot_mapping": lot_mapping,
+                        }
                     )
-                self.assertNotIn("2", storage.load_config()["services"])
-                self.assertTrue(any("asmm:confirm_delete_service_" == prefix for prefix, _ in plugin._PREFIX_CALLBACK_ROUTES))
-            finally:
-                rt.CONFIG_PATH = orig_cfg_path
-                rt.bot = orig_bot
+
+                    tg_panels.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
+                    self.assertIn("2", storage.load_config()["services"])
+                    self.assertEqual(len(sent_messages), 1)
+                    _chat, text, kwargs = sent_messages[0]
+                    self.assertIn("Вы уверены", text)
+                    self.assertIn("<blockquote expandable>", text)
+                    self.assertIn("Primary &lt;Lot&gt;", text)
+                    self.assertIn("Fallback Lot", text)
+                    self.assertIn("резервная", text)
+                    self.assertNotIn("Other Lot", text)
+                    self.assertLessEqual(len(text), 4096)
+                    cb_values = [btn.callback_data for row in kwargs["reply_markup"].keyboard for btn in row]
+                    self.assertIn("asmm:confirm_delete_service_2", cb_values)
+                    self.assertIn("asmm:api_settings", cb_values)
+
+                    with mock.patch.object(tg_panels.core_panel_balances, "schedule_panel_balances_refresh", return_value=None):
+                        tg_panels.confirm_delete_service_callback(
+                            SimpleNamespace(
+                                id="cb_confirm_srv",
+                                data="asmm:confirm_delete_service_2",
+                                message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=701),
+                                from_user=SimpleNamespace(id=42),
+                            )
+                        )
+                    self.assertNotIn("2", storage.load_config()["services"])
+                    self.assertTrue(any("asmm:confirm_delete_service_" == prefix for prefix, _ in plugin._PREFIX_CALLBACK_ROUTES))
+                finally:
+                    rt.PATHS.config_path = orig_cfg_path
+                    rt.STATE.bot = orig_bot
+                    if added_modules and orig_plugin_mod is None:
+                        sys.modules.pop("src.plugin", None)
 
     def test_manage_websites_has_no_duplicate_button_and_lots_keyboard_returns_to_lot_settings(self):
         from types import SimpleNamespace
@@ -209,7 +221,7 @@ class ResilienceEdgeCasesTests(TestCase):
         from src import runtime as rt
         from src.tg import lots as tg_lots, settings as tg_settings
 
-        orig_bot = rt.bot
+        orig_bot = rt.STATE.bot
         edited = []
 
         class _Bot:
@@ -219,7 +231,7 @@ class ResilienceEdgeCasesTests(TestCase):
             def edit_message_text(self, text, chat_id, message_id, **kwargs):
                 edited.append((chat_id, message_id, text, kwargs))
 
-        rt.bot = _Bot()
+        rt.STATE.bot = _Bot()
         try:
             tg_settings.manage_websites(
                 SimpleNamespace(
@@ -242,7 +254,7 @@ class ResilienceEdgeCasesTests(TestCase):
                 ],
             )
         finally:
-            rt.bot = orig_bot
+            rt.STATE.bot = orig_bot
 
         kb_lots = tg_lots.generate_lots_keyboard(0)
         lot_callbacks = [btn.callback_data for row in kb_lots.keyboard for btn in row]

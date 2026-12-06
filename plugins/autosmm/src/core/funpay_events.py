@@ -358,8 +358,8 @@ def _persist_and_notify_matched_order(
         return
 
     now_ts = time.time()
-    with rt.CONTEXT_LOCK:
-        rt.waiting_for_link[str(order_id)] = {
+    with rt.STATE.context_lock:
+        rt.STATE.waiting_for_link[str(order_id)] = {
             "buyer_id": buyer_id,
             "chat_id": buyer_chat_id,
             "buyer_username": buyer_username,
@@ -648,14 +648,20 @@ def stop_event_workers(*, drain: bool = True, timeout: float = 5.0) -> None:
             join_fn(timeout=max(0.05, remaining))
 
 
-def auto_smm_handler(c: Cardinal, e: Any, *args: Any) -> None:
+def auto_smm_handler(
+    c: Cardinal,
+    e: Any,
+    *args: Any,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
     """Enqueue FunPay NewMessageEvent, NewOrderEvent, and OrderStatusChangedEvent without blocking Runner."""
     del args
-    if not rt.RUNNING or not _is_supported_event(e):
+    target_state = app_state if app_state is not None else rt.STATE
+    if not target_state.running or not _is_supported_event(e):
         return
     shard_key = _resolve_event_shard_key(e)
     with _EVENT_WORKERS_LOCK:
-        if not rt.RUNNING:
+        if not target_state.running:
             return
         _ensure_event_workers_locked()
         shard_idx = zlib.crc32(shard_key.encode("utf-8")) % len(_SHARD_QUEUES)

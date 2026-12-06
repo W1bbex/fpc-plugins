@@ -17,7 +17,7 @@ from src.storage import db, storage
 
 @pytest.mark.parametrize("startup", ["init_commands", "start_runtime"])
 def test_fresh_process_accepts_status_after_persisted_sequence(tmp_path, startup):
-    db.init_db(rt.DB_PATH)
+    db.init_db(rt.PATHS.db_path)
     storage.upsert_order_data(77, "RESTART", 9001, "pending", 100, "https://example.test", 100, 1)
     storage.update_order_fields("RESTART", status_applied_seq=1000)
     script = textwrap.dedent(
@@ -40,7 +40,7 @@ def test_fresh_process_accepts_status_after_persisted_sequence(tmp_path, startup
         from src.storage import storage
 
         rt.configure_paths(Path(sys.argv[2]) / 'plugins' / 'AutoSMM.py')
-        rt.DB_PATH = sys.argv[3]
+        rt.PATHS.db_path = sys.argv[3]
         cardinal = SimpleNamespace(telegram=SimpleNamespace(bot=SimpleNamespace()), add_telegram_commands=Mock())
         result = {'ok': True, 'status': 'completed', 'charge': 20, 'currency': 'RUB', 'remains': 0}
         notifications = []
@@ -70,7 +70,7 @@ def test_fresh_process_accepts_status_after_persisted_sequence(tmp_path, startup
     )
     result = subprocess.run(
         [sys.executable, "-u", "-c", script, str(Path(__file__).resolve().parents[1]),
-         str(tmp_path / "child"), rt.DB_PATH, startup],
+         str(tmp_path / "child"), rt.PATHS.db_path, startup],
         cwd=tmp_path,
         env={**os.environ, "PYTEST_CURRENT_TEST": "status_restart"},
         capture_output=True,

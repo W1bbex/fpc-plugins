@@ -234,7 +234,7 @@ def render_api_service_card(
 
 def _send_or_edit_plain(chat_id: int, text_: str, kb: InlineKeyboardMarkup, message_id: Optional[int] = None) -> Optional[int]:
     if message_id is None:
-        sent = rt.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb)
+        sent = rt.STATE.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb)
         return getattr(sent, "message_id", None)
     _safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
     return int(message_id)
@@ -345,7 +345,7 @@ def _abort_if_service_missing(chat_id: int, service_idx: int) -> bool:
     if (cfg.get("services") or {}).get(str(service_idx)):
         return False
     _clear_ui_input_state(chat_id)
-    rt.bot.send_message(chat_id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
+    rt.STATE.bot.send_message(chat_id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
     return True
 
 
@@ -373,11 +373,11 @@ def process_apiurl_change(message: types.Message, service_idx: int) -> None:
             service_cfg["api_url"] = normalized_url
             if _service_name_is_default(old_name, service_idx, old_url):
                 service_cfg["name"] = build_service_display_name(service_idx, normalized_url, None)
-            save_config(cfg)
+            save_config(cfg, state=rt.STATE)
 
     if not found:
         _clear_ui_input_state(message.chat.id)
-        rt.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
+        rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
 
     _invalidate_balance_cache()
@@ -413,11 +413,11 @@ def process_apikey_change(message: types.Message, service_idx: int) -> None:
             found = False
         else:
             service_cfg["api_key"] = new_key
-            save_config(cfg)
+            save_config(cfg, state=rt.STATE)
 
     if not found:
         _clear_ui_input_state(message.chat.id)
-        rt.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
+        rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
 
     _invalidate_balance_cache()
@@ -441,11 +441,11 @@ def process_apiname_change(message: types.Message, service_idx: int) -> None:
             found = False
         else:
             service_cfg["name"] = new_name
-            save_config(cfg)
+            save_config(cfg, state=rt.STATE)
 
     if not found:
         _clear_ui_input_state(message.chat.id)
-        rt.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
+        rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
 
     _clear_ui_input_state(message.chat.id)
@@ -470,7 +470,7 @@ def process_apinum_change(message: types.Message, service_idx: int) -> None:
 
     if old_key not in services:
         _clear_ui_input_state(message.chat.id)
-        rt.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
+        rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
     if new_key != old_key and new_key in services:
         _repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{new_service_idx} уже существует.")
@@ -482,7 +482,7 @@ def process_apinum_change(message: types.Message, service_idx: int) -> None:
     if not ok:
         if error_text == "❌ Сервис не найден.":
             _clear_ui_input_state(message.chat.id)
-            rt.bot.send_message(message.chat.id, error_text, reply_markup=_panels_back_kb())
+            rt.STATE.bot.send_message(message.chat.id, error_text, reply_markup=_panels_back_kb())
         else:
             _repeat_ui_input_flow(message.chat.id, h(error_text))
         return
@@ -626,7 +626,7 @@ def process_add_service(message: types.Message) -> None:
                 "api_key": "YOUR_API_KEY",
             }
             cfg["services"] = {k: v for k, v in sort_service_items(services)}
-            save_config(cfg)
+            save_config(cfg, state=rt.STATE)
     if duplicate:
         _repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{srv_num} уже существует.")
         return
@@ -737,7 +737,7 @@ def process_delete_service(message: types.Message) -> None:
         ("✅ Да, удалить", f"asmm:confirm_delete_service_{srv_num}"),
         ("◀️ Отмена", "asmm:api_settings"),
     )
-    rt.bot.send_message(message.chat.id, confirm_text, parse_mode="HTML", reply_markup=confirm_kb)
+    rt.STATE.bot.send_message(message.chat.id, confirm_text, parse_mode="HTML", reply_markup=confirm_kb)
 
 
 def confirm_delete_service_callback(call: types.CallbackQuery) -> None:
@@ -764,7 +764,7 @@ def confirm_delete_service_callback(call: types.CallbackQuery) -> None:
         if service_key in services:
             del services[service_key]
             cfg["services"] = {k: v for k, v in sort_service_items(services)}
-            save_config(cfg)
+            save_config(cfg, state=rt.STATE)
             removed = True
 
     if removed:

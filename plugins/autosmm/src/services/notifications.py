@@ -63,13 +63,16 @@ def _send_admin_order_alert(
 def _send_manual_check_alert_once(
     order_record: Dict,
     reason: str = "не удалось подтвердить состояние заказа",
+    *,
+    state: Optional[rt.AppState] = None,
 ) -> None:
     """Emit at most one manual-check alert per order record."""
     if not order_record or order_record.get("manual_check_alert_sent", False):
         return
 
+    target_state = state if state is not None else rt.STATE
     cfg = load_config()
-    if not cfg.get("notification_chat_id") or rt.bot is None:
+    if not cfg.get("notification_chat_id") or target_state.bot is None:
         return
 
     order_id_funpay = str(order_record.get("order_id") or "").strip()
@@ -380,11 +383,18 @@ def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -
         )
 
 
-def _send_lot_match_manual_alert(order_id_funpay: Any, description: Any, resolve_result: Dict[str, Any]) -> None:
+def _send_lot_match_manual_alert(
+    order_id_funpay: Any,
+    description: Any,
+    resolve_result: Dict[str, Any],
+    *,
+    state: Optional[rt.AppState] = None,
+) -> None:
     """Alert admin chat when incoming order description matches zero or multiple lots."""
+    target_state = state if state is not None else rt.STATE
     cfg = load_config()
     notification_chat_id = cfg.get("notification_chat_id")
-    if not notification_chat_id or rt.bot is None:
+    if not notification_chat_id or target_state.bot is None:
         return
 
     error_code = str(resolve_result.get("error") or "unknown")

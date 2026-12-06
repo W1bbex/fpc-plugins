@@ -89,7 +89,7 @@ def _render_search_results(
     per_page = 10
     total_pages = max(1, ((len(found_lots) - 1) // per_page) + 1) if found_lots else 1
     current_page = max(0, min(int(page or 0), total_pages - 1))
-    rt.SEARCH_RESULT_CONTEXT[int(chat_id)] = {
+    rt.UI.search_result_context[int(chat_id)] = {
         "term": term,
         "page": current_page,
         "created_ts": time.time(),
@@ -128,7 +128,7 @@ def _render_search_results(
     if message_id is not None:
         _safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
     else:
-        rt.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb)
+        rt.STATE.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb)
 
 
 def search_results_back(call: types.CallbackQuery) -> None:
@@ -136,7 +136,7 @@ def search_results_back(call: types.CallbackQuery) -> None:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None:
         return
-    ctx = rt.SEARCH_RESULT_CONTEXT.get(int(chat_id))
+    ctx = rt.UI.search_result_context.get(int(chat_id))
     if not ctx or not ctx.get("term"):
         lot_settings(call)
         return
@@ -155,7 +155,7 @@ def search_page_navigation(call: types.CallbackQuery) -> None:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None:
         return
-    ctx = rt.SEARCH_RESULT_CONTEXT.get(int(chat_id))
+    ctx = rt.UI.search_result_context.get(int(chat_id))
     if not ctx or not ctx.get("term"):
         lot_settings(call)
         return
@@ -239,7 +239,7 @@ def delete_one_lot(call: types.CallbackQuery, lot_key: str) -> None:
         if lot_key in lot_map:
             del lot_map[lot_key]
             cfg["lot_mapping"] = lot_map
-            reindex_lots(cfg)
+            reindex_lots(cfg, state=rt.STATE)
             total_lots = len(cfg.get("lot_mapping", {}))
             max_page = max(0, ((total_lots - 1) // 10)) if total_lots else 0
             page_ = min(_get_lot_page_context(chat_id), max_page)
@@ -276,7 +276,7 @@ def lot_settings(call: types.CallbackQuery) -> None:
         return
     _clear_step_handler(chat_id)
     _clear_navigation_states(chat_id)
-    rt.SEARCH_RESULT_CONTEXT.pop(int(chat_id), None)
+    rt.UI.search_result_context.pop(int(chat_id), None)
 
     kb = InlineKeyboardMarkup(row_width=1)
     kb.add(
@@ -293,7 +293,7 @@ def show_lots_list(call: types.CallbackQuery) -> None:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
-    rt.SEARCH_RESULT_CONTEXT.pop(int(chat_id), None)
+    rt.UI.search_result_context.pop(int(chat_id), None)
     _open_lots_page(chat_id, message_id, 0)
 
 

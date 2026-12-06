@@ -184,15 +184,28 @@ def _build_waiting_context_from_order(order_record: Dict) -> Optional[Dict[str, 
     }
 
 
-def _set_selected_order_for_buyer(buyer_id: Any, chat_id: Any, order_id: Any) -> None:
+def _set_selected_order_for_buyer(
+    buyer_id: Any,
+    chat_id: Any,
+    order_id: Any,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
+    target_state = app_state if app_state is not None else rt.STATE
     if order_id not in (None, ""):
-        with rt.CONTEXT_LOCK:
-            rt.BUYER_ORDER_SELECTION[_buyer_selection_key(buyer_id, chat_id)] = str(order_id)
+        with target_state.context_lock:
+            target_state.buyer_order_selection[_buyer_selection_key(buyer_id, chat_id)] = str(order_id)
 
 
-def _clear_selected_order_for_buyer(buyer_id: Any, chat_id: Any) -> None:
-    with rt.CONTEXT_LOCK:
-        rt.BUYER_ORDER_SELECTION.pop(_buyer_selection_key(buyer_id, chat_id), None)
+def _clear_selected_order_for_buyer(
+    buyer_id: Any,
+    chat_id: Any,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
+    target_state = app_state if app_state is not None else rt.STATE
+    with target_state.context_lock:
+        target_state.buyer_order_selection.pop(_buyer_selection_key(buyer_id, chat_id), None)
 
 
 def _transition_waiting_state(
@@ -203,21 +216,24 @@ def _transition_waiting_state(
     state: str,
     saved_link_marker: Any = "__keep__",
     select_order: bool = True,
+    *,
+    app_state: Optional[rt.AppState] = None,
 ) -> None:
     """Update waiting context, persist buyer flow state, and update active selection."""
+    target_state = app_state if app_state is not None else rt.STATE
     local_ctx = dict(ctx)
     now_ts = time.time()
     local_ctx.setdefault("created_ts", now_ts)
     local_ctx["updated_ts"] = now_ts
     _save_waiting_context(local_ctx, state=state, saved_link_marker=saved_link_marker)
-    with rt.CONTEXT_LOCK:
-        rt.waiting_for_link[order_id] = dict(local_ctx)
+    with target_state.context_lock:
+        target_state.waiting_for_link[order_id] = dict(local_ctx)
     ctx.clear()
     ctx.update(local_ctx)
     if select_order:
-        _set_selected_order_for_buyer(buyer_id, chat_id, order_id)
+        _set_selected_order_for_buyer(buyer_id, chat_id, order_id, app_state=target_state)
     else:
-        _clear_selected_order_for_buyer(buyer_id, chat_id)
+        _clear_selected_order_for_buyer(buyer_id, chat_id, app_state=target_state)
 
 
 def _buyer_owns_order(order_record: Dict, buyer_id: Any, chat_id: Any) -> bool:
@@ -264,10 +280,17 @@ def _get_waiting_candidates_for_message(buyer_id: Any, chat_id: int) -> List[Dic
     ]
 
 
-def _choose_waiting_candidate(buyer_id: Any, chat_id: int, candidates: List[Dict]) -> Optional[Dict]:
+def _choose_waiting_candidate(
+    buyer_id: Any,
+    chat_id: int,
+    candidates: List[Dict],
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> Optional[Dict]:
     """Select the active waiting order matching explicit selection or a sole candidate."""
-    with rt.CONTEXT_LOCK:
-        selected = rt.BUYER_ORDER_SELECTION.get(_buyer_selection_key(buyer_id, chat_id))
+    target_state = app_state if app_state is not None else rt.STATE
+    with target_state.context_lock:
+        selected = target_state.buyer_order_selection.get(_buyer_selection_key(buyer_id, chat_id))
     if selected:
         for order_record in candidates:
             if str(order_record.get("order_id")) == str(selected):

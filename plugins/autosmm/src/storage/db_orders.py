@@ -292,6 +292,7 @@ def get_order(
     db_path: Optional[str] = None,
     *,
     conn: Optional[sqlite3.Connection] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Optional[Dict[str, Any]]:
     """Fetch a single order by FunPay order ID."""
     target_id = str(order_id or "").strip()
@@ -300,7 +301,7 @@ def get_order(
     if conn is not None:
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         return _row_to_order_dict(row) if row is not None else None
-    with _connect(db_path, read_only=True) as owned_conn:
+    with _connect(db_path, read_only=True, paths=paths) as owned_conn:
         row = owned_conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         return _row_to_order_dict(row) if row is not None else None
 
@@ -310,6 +311,7 @@ def list_orders(
     *,
     status: Optional[str] = None,
     exclude_statuses: Optional[Iterable[str]] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> List[Dict[str, Any]]:
     """Return orders ordered by creation timestamp, optionally filtered by status."""
     clauses: List[str] = []
@@ -324,14 +326,19 @@ def list_orders(
         params.extend(excluded)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"SELECT * FROM orders {where_sql} ORDER BY created_at ASC, rowid ASC"
-    with _connect(db_path, read_only=True) as conn:
+    with _connect(db_path, read_only=True, paths=paths) as conn:
         rows = conn.execute(sql, params).fetchall()
         return [_row_to_order_dict(row) for row in rows]
 
 
-def get_order_record(order_id: str, db_path: Optional[str] = None) -> Optional[OrderRecord]:
+def get_order_record(
+    order_id: str,
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Optional[OrderRecord]:
     """Fetch a single order and return a strongly typed OrderRecord."""
-    data = get_order(order_id, db_path=db_path)
+    data = get_order(order_id, db_path=db_path, paths=paths)
     return OrderRecord.from_dict(data) if data is not None else None
 
 
@@ -340,17 +347,23 @@ def list_order_records(
     *,
     status: Optional[str] = None,
     exclude_statuses: Optional[Iterable[str]] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> List[OrderRecord]:
     """Return orders as strongly typed OrderRecords."""
     return [
         OrderRecord.from_dict(d)
-        for d in list_orders(db_path=db_path, status=status, exclude_statuses=exclude_statuses)
+        for d in list_orders(db_path=db_path, status=status, exclude_statuses=exclude_statuses, paths=paths)
     ]
 
 
-def replace_all_orders(orders: Iterable[Mapping[str, Any]], db_path: Optional[str] = None) -> bool:
+def replace_all_orders(
+    orders: Iterable[Mapping[str, Any]],
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
     """Replace all rows in the orders table within one atomic transaction."""
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         conn.execute("DELETE FROM orders")
         params_list = [
             prepared
@@ -362,13 +375,18 @@ def replace_all_orders(orders: Iterable[Mapping[str, Any]], db_path: Optional[st
     return True
 
 
-def upsert_order_dict(order: Mapping[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def upsert_order_dict(
+    order: Mapping[str, Any],
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Optional[Dict[str, Any]]:
     """Insert or update an order row from a full dictionary."""
     prepared = _prepare_order_params(order)
     if prepared is None:
         return None
     target_id = str(prepared[0])
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         conn.execute(_UPSERT_ORDER_SQL, prepared)
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         return _row_to_order_dict(row) if row is not None else None
@@ -475,6 +493,7 @@ def upsert_order(
     funpay_status: Optional[str] = None,
     db_path: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
     **extra_fields: Any,
 ) -> Dict[str, Any]:
     """Create or update an order while preserving existing accounting/runtime attributes."""
@@ -497,7 +516,7 @@ def upsert_order(
             **extra_fields,
         )
     else:
-        with _connect(db_path) as owned_conn:
+        with _connect(db_path, paths=paths) as owned_conn:
             result = _upsert_order_on_conn(
                 owned_conn,
                 chat_id,
@@ -582,6 +601,7 @@ def update_order_fields(
     order_id: str,
     db_path: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
     **fields: Any,
 ) -> bool:
     """Partially update selected fields on an existing order row."""
@@ -590,14 +610,18 @@ def update_order_fields(
         return False
     if conn is not None:
         return _update_order_fields_on_conn(conn, target_id, fields)
-    with _connect(db_path) as owned_conn:
+    with _connect(db_path, paths=paths) as owned_conn:
         return _update_order_fields_on_conn(owned_conn, target_id, fields)
 
 
-def get_max_status_applied_seq(db_path: Optional[str] = None) -> int:
+def get_max_status_applied_seq(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> int:
     """Return the highest persisted status_applied_seq across all orders."""
     max_seq = 0
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         rows = conn.execute(
             "SELECT extra_json FROM orders WHERE extra_json LIKE '%status_applied_seq%'"
         ).fetchall()
@@ -616,6 +640,7 @@ def mark_order_refunded_atomic(
     detected_at: Optional[str] = None,
     source: Optional[str] = None,
     db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Tuple[bool, Optional[Dict[str, Any]], bool]:
     """Atomically mark an order refunded and return (updated, snapshot, found)."""
     target_id = str(order_id or "").strip()
@@ -624,7 +649,7 @@ def mark_order_refunded_atomic(
 
     ts_now = detected_at or rt.now_str()
     src = source or "refund_mark"
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         if row is None:
             return False, None, False
@@ -652,13 +677,15 @@ def mark_order_refunded_atomic(
 def claim_completion_notification(
     order_id: str,
     db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """Atomically claim one-shot buyer completion notification for a completed open order."""
     target_id = str(order_id or "").strip()
     if not target_id:
         return False, None
     ts_now = rt.now_str()
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         if row is None:
             return False, None
@@ -685,13 +712,15 @@ def claim_completion_notification(
 def claim_manual_check_alert(
     order_id: str,
     db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """Atomically claim one-shot admin manual-check alert for an order."""
     target_id = str(order_id or "").strip()
     if not target_id:
         return False, None
     ts_now = rt.now_str()
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         if row is None:
             return False, None
@@ -717,6 +746,7 @@ def claim_order_for_panel_submission(
     seed_fields: Optional[Mapping[str, Any]] = None,
     attempted_at: Optional[str] = None,
     db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
     """Atomically claim a pre-panel order and persist in-flight submission state before API add."""
     target_id = str(order_id or "").strip()
@@ -731,7 +761,7 @@ def claim_order_for_panel_submission(
         BuyerFlowState.FAILED.value,
         BuyerFlowState.REFUNDED.value,
     }
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         if row is not None:
             current = _row_to_order_dict(row)
@@ -804,6 +834,8 @@ def rename_orders_service_number(
     old_service_number: int,
     new_service_number: int,
     db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> int:
     """Update order service_number references atomically when a panel number is renamed."""
     old_num = safe_int(old_service_number)
@@ -812,7 +844,7 @@ def rename_orders_service_number(
         return 0
     ts_now = rt.now_str()
     updated = 0
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         rows = conn.execute("SELECT * FROM orders").fetchall()
         for row in rows:
             order = _row_to_order_dict(row)
@@ -837,13 +869,15 @@ def claim_panel_refund_cancel(
     order_id: str,
     attempted_at: Optional[str] = None,
     db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
 ) -> bool:
     """Atomically claim the one-shot panel cancel attempt slot after a FunPay refund."""
     target_id = str(order_id or "").strip()
     if not target_id:
         return False
     ts_value = str(attempted_at or rt.now_str())
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         cursor = conn.execute(
             """
             UPDATE orders
@@ -856,8 +890,12 @@ def claim_panel_refund_cancel(
         return int(cursor.rowcount or 0) > 0
 
 
-def delete_all_orders(db_path: Optional[str] = None) -> int:
+def delete_all_orders(
+    db_path: Optional[str] = None,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> int:
     """Delete all rows from orders while preserving kv_state entries."""
-    with _connect(db_path) as conn:
+    with _connect(db_path, paths=paths) as conn:
         cursor = conn.execute("DELETE FROM orders")
         return int(cursor.rowcount or 0)

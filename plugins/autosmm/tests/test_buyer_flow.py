@@ -28,7 +28,7 @@ class BuyerFlowTests(unittest.TestCase):
     def test_concurrent_upsert_buyer_flow_order_record_preserves_all_orders(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
-            with mock.patch.object(rt, "DB_PATH", str(db_path)):
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
                 storage.save_orders_data([])
                 errors = []
 
@@ -68,7 +68,7 @@ class BuyerFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
                 mock.patch.object(panel_submission_outcomes, "refund_order") as mock_refund,
             ):
                 storage.save_orders_data([{"order_id": "FP77", "funpay_status": "open"}])
@@ -97,10 +97,10 @@ class BuyerFlowTests(unittest.TestCase):
             waiting = {}
             selection = {}
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "VALID_LINKS_PATH", str(Path(tmp) / "valid_link.json")),
-                mock.patch.object(rt, "waiting_for_link", waiting),
-                mock.patch.object(rt, "BUYER_ORDER_SELECTION", selection),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "valid_links_path", str(Path(tmp) / "valid_link.json")),
+                mock.patch.object(rt.STATE, "waiting_for_link", waiting),
+                mock.patch.object(rt.STATE, "buyer_order_selection", selection),
             ):
                 storage.save_orders_data([{"order_id": "FP88", "funpay_status": "open"}])
                 ctx = {"order_id_funpay": "FP88", "buyer_id": 42, "chat_id": 777}
@@ -148,10 +148,10 @@ class BuyerFlowTests(unittest.TestCase):
                 return False, None, {"error": "timeout", "detail": "read timed out"}
 
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "VALID_LINKS_PATH", str(Path(tmp) / "valid_link.json")),
-                mock.patch.object(rt, "waiting_for_link", waiting),
-                mock.patch.object(rt, "BUYER_ORDER_SELECTION", selection),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "valid_links_path", str(Path(tmp) / "valid_link.json")),
+                mock.patch.object(rt.STATE, "waiting_for_link", waiting),
+                mock.patch.object(rt.STATE, "buyer_order_selection", selection),
                 mock.patch.object(panel_submission, "load_config", return_value=cfg),
                 mock.patch.object(panel_submission, "send_order_to_service", side_effect=fake_send),
                 mock.patch.object(
@@ -227,10 +227,10 @@ class BuyerFlowTests(unittest.TestCase):
                 return True, 991001, {"order": 991001}
 
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "VALID_LINKS_PATH", str(Path(tmp) / "valid_link.json")),
-                mock.patch.object(rt, "waiting_for_link", waiting),
-                mock.patch.object(rt, "BUYER_ORDER_SELECTION", selection),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "valid_links_path", str(Path(tmp) / "valid_link.json")),
+                mock.patch.object(rt.STATE, "waiting_for_link", waiting),
+                mock.patch.object(rt.STATE, "buyer_order_selection", selection),
                 mock.patch.object(panel_submission, "load_config", return_value=cfg),
                 mock.patch.object(panel_submission, "send_order_to_service", side_effect=fake_add),
                 mock.patch.object(
@@ -289,10 +289,10 @@ class BuyerFlowTests(unittest.TestCase):
 
             add_calls.clear()
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "VALID_LINKS_PATH", str(Path(tmp) / "valid_link.json")),
-                mock.patch.object(rt, "waiting_for_link", {}),
-                mock.patch.object(rt, "BUYER_ORDER_SELECTION", {}),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "valid_links_path", str(Path(tmp) / "valid_link.json")),
+                mock.patch.object(rt.STATE, "waiting_for_link", {}),
+                mock.patch.object(rt.STATE, "buyer_order_selection", {}),
                 mock.patch.object(panel_submission, "load_config", return_value=cfg),
                 mock.patch.object(panel_submission, "send_order_to_service", side_effect=fake_add),
                 mock.patch.object(
@@ -380,10 +380,10 @@ class BuyerFlowTests(unittest.TestCase):
                 return True, 5050, {"order": 5050}
 
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "VALID_LINKS_PATH", str(Path(tmp) / "valid_link.json")),
-                mock.patch.object(rt, "waiting_for_link", {}),
-                mock.patch.object(rt, "BUYER_ORDER_SELECTION", {}),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "valid_links_path", str(Path(tmp) / "valid_link.json")),
+                mock.patch.object(rt.STATE, "waiting_for_link", {}),
+                mock.patch.object(rt.STATE, "buyer_order_selection", {}),
                 mock.patch.object(panel_submission, "load_config", return_value=cfg),
                 mock.patch.object(panel_submission, "send_order_to_service", side_effect=fake_add),
                 mock.patch.object(
@@ -433,12 +433,12 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from src.core import buyer_state, engine
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
-        orig_wait = dict(rt.waiting_for_link)
+        orig_db = rt.PATHS.db_path
+        orig_wait = dict(rt.STATE.waiting_for_link)
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
 
                 db_orders.upsert_order(
                     101,
@@ -536,13 +536,13 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                 self.assertEqual(engine._get_buyer_flow_state(act_row), engine.BUYER_STATE_PANEL_CREATED)
                 self.assertEqual(act_row["panel_order_id"], 501)
         finally:
-            rt.DB_PATH = orig_db
-            rt.waiting_for_link.clear()
-            rt.waiting_for_link.update(orig_wait)
+            rt.PATHS.db_path = orig_db
+            rt.STATE.waiting_for_link.clear()
+            rt.STATE.waiting_for_link.update(orig_wait)
 
     def test_duplicate_order_event_keeps_manual_check_after_panel_add(self):
         order_id = "FP-MANUAL"
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rt, "DB_PATH", str(Path(tmp) / "autosmm.db")):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rt.PATHS, "db_path", str(Path(tmp) / "autosmm.db")):
             storage.save_orders_data([{
                 "order_id": order_id,
                 "buyer_flow_state": engine.BUYER_STATE_WAITING_LINK,
@@ -577,11 +577,11 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from src.core import panel_submission_store
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
+        orig_db = rt.PATHS.db_path
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(
                     77,
                     "FP-CHIST-1",
@@ -636,7 +636,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                 row2 = db_orders.get_order("FP-CHIST-REF")
                 self.assertEqual(row2["funpay_status"], "refunded")
         finally:
-            rt.DB_PATH = orig_db
+            rt.PATHS.db_path = orig_db
 
     def test_chitchat_messages_without_links_are_ignored_when_no_waiting_orders(self):
         from types import SimpleNamespace
@@ -644,9 +644,9 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from src import runtime as rt
         from src.core import buyer_flow
 
-        orig_wait = dict(rt.waiting_for_link)
+        orig_wait = dict(rt.STATE.waiting_for_link)
         try:
-            rt.waiting_for_link.clear()
+            rt.STATE.waiting_for_link.clear()
             get_order_mock = mock.MagicMock()
             send_msg_mock = mock.MagicMock()
             cardinal = SimpleNamespace(
@@ -659,8 +659,8 @@ class BuyerFlowEdgeTests(unittest.TestCase):
             get_order_mock.assert_not_called()
             send_msg_mock.assert_not_called()
         finally:
-            rt.waiting_for_link.clear()
-            rt.waiting_for_link.update(orig_wait)
+            rt.STATE.waiting_for_link.clear()
+            rt.STATE.waiting_for_link.update(orig_wait)
 
     def test_cancel_command_does_not_revert_or_report_failure_if_db_write_fails_after_refund(self):
         import sqlite3
@@ -672,12 +672,12 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from src.core import buyer_state, engine
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
-        orig_wait = dict(rt.waiting_for_link)
+        orig_db = rt.PATHS.db_path
+        orig_wait = dict(rt.STATE.waiting_for_link)
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(
                     9001,
                     "FP-CANCEL-DBFAIL",
@@ -692,8 +692,8 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     buyer_username="buyer1",
                     buyer_flow_state=engine.BUYER_STATE_LINK_PAUSED,
                 )
-                rt.waiting_for_link.clear()
-                rt.waiting_for_link["FP-CANCEL-DBFAIL"] = {
+                rt.STATE.waiting_for_link.clear()
+                rt.STATE.waiting_for_link["FP-CANCEL-DBFAIL"] = {
                     "chat_id": 9001,
                     "buyer_id": 77,
                     "order_id_funpay": "FP-CANCEL-DBFAIL",
@@ -720,14 +720,14 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     handled = buyer_commands._handle_buyer_cancel_command(cardinal, "!отмена", 77, 9001)
                 self.assertTrue(handled)
                 self.assertEqual(refund_calls, ["FP-CANCEL-DBFAIL"])
-                self.assertNotIn("FP-CANCEL-DBFAIL", rt.waiting_for_link)
+                self.assertNotIn("FP-CANCEL-DBFAIL", rt.STATE.waiting_for_link)
                 combined = "\n".join(txt for _, txt in sent_messages).lower()
                 self.assertNotIn("не удалось оформить возврат", combined)
                 self.assertIn("отменён", combined)
         finally:
-            rt.DB_PATH = orig_db
-            rt.waiting_for_link.clear()
-            rt.waiting_for_link.update(orig_wait)
+            rt.PATHS.db_path = orig_db
+            rt.STATE.waiting_for_link.clear()
+            rt.STATE.waiting_for_link.update(orig_wait)
 
     def test_startup_recovery_does_not_block_and_verifies_refunds_async(self):
         import tempfile
@@ -740,17 +740,17 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from src.core import buyer_state, engine
         from src.storage import db, db_orders
 
-        orig_db = rt.DB_PATH
-        orig_wait = dict(rt.waiting_for_link)
-        orig_running = rt.RUNNING
-        rt.STOP_EVENT.clear()
-        rt.RUNNING = True
+        orig_db = rt.PATHS.db_path
+        orig_wait = dict(rt.STATE.waiting_for_link)
+        orig_running = rt.STATE.running
+        rt.STATE.stop_event.clear()
+        rt.STATE.running = True
         gate = threading.Event()
         batch_called = threading.Event()
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                rt.DB_PATH = str(Path(tmp) / "autosmm.db")
-                db.init_db(rt.DB_PATH)
+                rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
+                db.init_db(rt.PATHS.db_path)
                 db_orders.upsert_order(
                     7001,
                     "FP-RECOV-ASYNC",
@@ -777,7 +777,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                     buyer_recovery._recover_buyer_flow_runtime(cardinal)
                     elapsed = time.monotonic() - t0
                     self.assertLess(elapsed, 0.25)
-                    self.assertIn("FP-RECOV-ASYNC", rt.waiting_for_link)
+                    self.assertIn("FP-RECOV-ASYNC", rt.STATE.waiting_for_link)
                     self.assertTrue(batch_called.wait(timeout=1.5))
                     gate.set()
                     rt.join_background_threads(timeout=2.0)
@@ -785,15 +785,15 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                 stored = db_orders.get_order("FP-RECOV-ASYNC")
                 self.assertEqual(stored["funpay_status"], "refunded")
                 self.assertEqual(stored["buyer_flow_state"], "refunded")
-                self.assertNotIn("FP-RECOV-ASYNC", rt.waiting_for_link)
+                self.assertNotIn("FP-RECOV-ASYNC", rt.STATE.waiting_for_link)
         finally:
             gate.set()
             rt.join_background_threads(timeout=2.0)
-            rt.RUNNING = orig_running
-            rt.STOP_EVENT.clear()
-            rt.DB_PATH = orig_db
-            rt.waiting_for_link.clear()
-            rt.waiting_for_link.update(orig_wait)
+            rt.STATE.running = orig_running
+            rt.STATE.stop_event.clear()
+            rt.PATHS.db_path = orig_db
+            rt.STATE.waiting_for_link.clear()
+            rt.STATE.waiting_for_link.update(orig_wait)
 
     def test_finalize_created_order_aborts_notifications_when_persist_fails(self):
         with (
@@ -830,8 +830,8 @@ class BuyerFlowEdgeTests(unittest.TestCase):
             db_path = Path(tmp) / "autosmm.db"
             waiting = {"FP-TR-STATE": {"link": "https://t.me/test"}}
             with (
-                mock.patch.object(rt, "DB_PATH", str(db_path)),
-                mock.patch.object(rt, "waiting_for_link", waiting),
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.STATE, "waiting_for_link", waiting),
             ):
                 storage.save_orders_data([])
                 panel_submission_store.mark_transport_error_state(
@@ -866,3 +866,396 @@ class BuyerFlowEdgeTests(unittest.TestCase):
             self.assertFalse(buyer_commands._handle_buyer_smm_command(cardinal, "обычное сообщение", 10, 200))
         self.assertEqual(len(sent), 2)
         self.assertEqual(sent[1], (200, "Help!"))
+
+    def _build_fake_funpay_modules(self):
+        import re
+        import types
+
+        funpay = types.ModuleType("FunPayAPI")
+        common = types.ModuleType("FunPayAPI.common")
+        utils = types.ModuleType("FunPayAPI.common.utils")
+        updater = types.ModuleType("FunPayAPI.updater")
+        events = types.ModuleType("FunPayAPI.updater.events")
+        enums = types.ModuleType("FunPayAPI.enums")
+
+        class _FakeRegularExpressions:
+            ORDER_ID = re.compile(r"#[A-Z0-9]{8}")
+
+        utils.RegularExpressions = _FakeRegularExpressions
+        events.NewMessageEvent = type("NewMessageEvent", (), {})
+        events.NewOrderEvent = type("NewOrderEvent", (), {})
+        events.OrderStatusChangedEvent = type("OrderStatusChangedEvent", (), {})
+        enums.OrderStatuses = SimpleNamespace(
+            PAID="PAID",
+            CLOSED="CLOSED",
+            REFUNDED="REFUNDED",
+            PARTIALLY_REFUNDED="PARTIALLY_REFUNDED",
+        )
+        enums.MessageTypes = SimpleNamespace(
+            ORDER_CONFIRMED="ORDER_CONFIRMED",
+            ORDER_CONFIRMED_BY_ADMIN="ORDER_CONFIRMED_BY_ADMIN",
+            REFUND="REFUND",
+            REFUND_BY_ADMIN="REFUND_BY_ADMIN",
+            PARTIAL_REFUND="PARTIAL_REFUND",
+            ORDER_REOPENED="ORDER_REOPENED",
+        )
+        common.utils = utils
+        updater.events = events
+        funpay.common = common
+        funpay.updater = updater
+        funpay.enums = enums
+        return {
+            "FunPayAPI": funpay,
+            "FunPayAPI.common": common,
+            "FunPayAPI.common.utils": utils,
+            "FunPayAPI.updater": updater,
+            "FunPayAPI.updater.events": events,
+            "FunPayAPI.enums": enums,
+        }
+
+    def test_refill_command_rejects_empty_api_url(self):
+        import importlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {
+                            "order_id": "FP-REFILL-EMPTY",
+                            "buyer_id": 555,
+                            "chat_id": 5550,
+                            "panel_order_id": 321,
+                            "id_zakaz": 321,
+                            "service_number": 1,
+                            "funpay_status": "open",
+                        }
+                    ]
+                )
+                sent_buyer = []
+                cardinal = SimpleNamespace(
+                    account=SimpleNamespace(get_order=lambda oid: SimpleNamespace(status="PAID")),
+                    send_message=lambda cid, text: sent_buyer.append((cid, text)),
+                )
+                stubs = self._build_fake_funpay_modules() if "FunPayAPI" not in sys.modules else {}
+                orig_events_mod = sys.modules.pop("src.core.funpay_events", None)
+                try:
+                    with mock.patch.dict(sys.modules, stubs):
+                        funpay_events = importlib.import_module("src.core.funpay_events")
+                        with (
+                            mock.patch.object(
+                                funpay_events,
+                                "load_config",
+                                return_value={"services": {"1": {"api_url": "", "api_key": "k"}}},
+                            ),
+                            mock.patch.object(funpay_events, "_panel_api_json") as panel_json_mock,
+                        ):
+                            handled = funpay_events._handle_buyer_refill_command(
+                                cardinal, "рефилл 321", 555, 5550
+                            )
+                        self.assertTrue(handled)
+                        panel_json_mock.assert_not_called()
+                        self.assertEqual(sent_buyer, [(5550, funpay_events._REFILL_UNAVAILABLE_TEXT)])
+                finally:
+                    sys.modules.pop("src.core.funpay_events", None)
+                    if orig_events_mod is not None:
+                        sys.modules["src.core.funpay_events"] = orig_events_mod
+
+    def test_refill_command_rejects_invalid_api_url_scheme(self):
+        import importlib
+
+        sent_buyer = []
+        cardinal = SimpleNamespace(
+            account=SimpleNamespace(get_order=lambda oid: SimpleNamespace(status="PAID")),
+            send_message=lambda cid, text: sent_buyer.append((cid, text)),
+        )
+        stubs = self._build_fake_funpay_modules() if "FunPayAPI" not in sys.modules else {}
+        orig_events_mod = sys.modules.pop("src.core.funpay_events", None)
+        try:
+            with mock.patch.dict(sys.modules, stubs):
+                funpay_events = importlib.import_module("src.core.funpay_events")
+                with (
+                    mock.patch.object(
+                        funpay_events,
+                        "_resolve_buyer_command_order",
+                        return_value={"order_id": "FP-REF-SSRF", "buyer_id": 55, "chat_id": 550, "id_zakaz": 321, "service_number": 1, "funpay_status": "open"},
+                    ),
+                    mock.patch.object(
+                        funpay_events,
+                        "load_config",
+                        return_value={"services": {"1": {"api_url": "ftp://panel.example/api/v2", "api_key": "KEY123456"}}},
+                    ),
+                    mock.patch.object(funpay_events, "_panel_api_json") as panel_json_mock,
+                ):
+                    handled = funpay_events._handle_buyer_refill_command(cardinal, "рефилл 321", 55, 550)
+                self.assertTrue(handled)
+                panel_json_mock.assert_not_called()
+                self.assertEqual(sent_buyer, [(550, funpay_events._REFILL_UNAVAILABLE_TEXT)])
+        finally:
+            sys.modules.pop("src.core.funpay_events", None)
+            if orig_events_mod is not None:
+                sys.modules["src.core.funpay_events"] = orig_events_mod
+
+    def test_buyer_flow_link_command_recovers_paused_and_waiting_confirm_orders(self):
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            orig_wait = dict(rt.STATE.waiting_for_link)
+            try:
+                with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                    db.init_db(str(db_path))
+                    db_orders.upsert_order_dict(
+                        {
+                            "order_id": "FP-PAUSE-NO-CACHE",
+                            "buyer_id": 70,
+                            "chat_id": 700,
+                            "buyer_username": "buyer70",
+                            "service_id": 11,
+                            "service_number": 1,
+                            "quantity": 100,
+                            "summa": 50.0,
+                            "status": "pending",
+                            "funpay_status": "open",
+                            "buyer_flow_state": engine.BUYER_STATE_LINK_PAUSED,
+                        }
+                    )
+                    db_orders.upsert_order_dict(
+                        {
+                            "order_id": "FP-CONF-NO-CACHE",
+                            "buyer_id": 71,
+                            "chat_id": 701,
+                            "buyer_username": "buyer71",
+                            "service_id": 11,
+                            "service_number": 1,
+                            "quantity": 100,
+                            "summa": 50.0,
+                            "status": "pending",
+                            "funpay_status": "open",
+                            "buyer_flow_state": engine.BUYER_STATE_WAITING_CONFIRM,
+                            "saved_link": "https://t.me/old_link",
+                        }
+                    )
+                    db_orders.upsert_order_dict(
+                        {
+                            "order_id": "FP-WAIT-TOGGLE",
+                            "buyer_id": 72,
+                            "chat_id": 702,
+                            "buyer_username": "buyer72",
+                            "service_id": 11,
+                            "service_number": 1,
+                            "quantity": 100,
+                            "summa": 50.0,
+                            "status": "pending",
+                            "funpay_status": "open",
+                            "buyer_flow_state": engine.BUYER_STATE_WAITING_LINK,
+                        }
+                    )
+                    rt.STATE.waiting_for_link.clear()
+                    sent = []
+                    cardinal = SimpleNamespace(
+                        account=SimpleNamespace(get_order=lambda oid: SimpleNamespace(status="PAID")),
+                        send_message=lambda cid, text, **kw: sent.append((cid, text)),
+                    )
+                    with mock.patch.object(buyer_commands, "load_config", return_value={}):
+                        buyer_commands._handle_buyer_link_command(cardinal, "!ссылка", 70, 700)
+                        self.assertEqual(
+                            storage.get_order_data("FP-PAUSE-NO-CACHE")["buyer_flow_state"],
+                            engine.BUYER_STATE_WAITING_LINK,
+                        )
+                        self.assertIn("возобновлено", sent[-1][1])
+                        cached_resumed = rt.STATE.waiting_for_link["FP-PAUSE-NO-CACHE"]
+                        self.assertIn("created_ts", cached_resumed)
+                        self.assertIn("updated_ts", cached_resumed)
+
+                        buyer_commands._handle_buyer_link_command(cardinal, "!ссылка", 71, 701)
+                        conf_row = storage.get_order_data("FP-CONF-NO-CACHE")
+                        self.assertEqual(conf_row["buyer_flow_state"], engine.BUYER_STATE_WAITING_LINK)
+                        self.assertIsNone(conf_row.get("saved_link"))
+                        self.assertIn("сброшена", sent[-1][1])
+
+                        buyer_commands._handle_buyer_link_command(cardinal, "!ссылка", 72, 702)
+                        self.assertEqual(
+                            storage.get_order_data("FP-WAIT-TOGGLE")["buyer_flow_state"],
+                            engine.BUYER_STATE_LINK_PAUSED,
+                        )
+                        self.assertIn("приостановлено", sent[-1][1])
+            finally:
+                rt.STATE.waiting_for_link.clear()
+                rt.STATE.waiting_for_link.update(orig_wait)
+
+    def test_transition_waiting_state_copies_caller_context(self):
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            orig_wait = dict(rt.STATE.waiting_for_link)
+            try:
+                with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                    db.init_db(str(db_path))
+                    db_orders.upsert_order_dict(
+                        {
+                            "order_id": "FP-WAIT-COPY",
+                            "buyer_id": 72,
+                            "chat_id": 702,
+                            "buyer_username": "buyer72",
+                            "service_id": 11,
+                            "service_number": 1,
+                            "quantity": 100,
+                            "summa": 50.0,
+                            "status": "pending",
+                            "funpay_status": "open",
+                            "buyer_flow_state": engine.BUYER_STATE_WAITING_LINK,
+                        }
+                    )
+                    rt.STATE.waiting_for_link.clear()
+                    caller_ctx = {"buyer_id": 72, "chat_id": 702, "order_id_funpay": "FP-WAIT-COPY"}
+                    buyer_state._transition_waiting_state(
+                        caller_ctx,
+                        "FP-WAIT-COPY",
+                        72,
+                        702,
+                        engine.BUYER_STATE_WAITING_LINK,
+                    )
+                    self.assertIsNot(rt.STATE.waiting_for_link["FP-WAIT-COPY"], caller_ctx)
+            finally:
+                rt.STATE.waiting_for_link.clear()
+                rt.STATE.waiting_for_link.update(orig_wait)
+
+    def test_buyer_orders_sorts_float_created_at_and_order_price_without_value_error(self):
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                db.init_db(str(db_path))
+                ok = buyer_state._upsert_buyer_flow_order_record(
+                    chat_id=123,
+                    buyer_id=456,
+                    buyer_username="buyer1",
+                    order_id_funpay="FP-TEST-1",
+                    lot_title="Followers",
+                    order_price="150,50",
+                    order_amount=1,
+                    service_id=10,
+                    real_amount=100,
+                    service_number=1,
+                )
+                self.assertTrue(ok)
+                record = db_orders.get_order("FP-TEST-1")
+                self.assertEqual(record["summa"], 150.50)
+
+                record2 = dict(record)
+                record2["order_id"] = "FP-TEST-2"
+                record2["created_at"] = "2000000000.5"
+                db_orders.upsert_order_dict(record2)
+
+                orders_list = buyer_state._get_buyer_orders(456, 123)
+                self.assertEqual(len(orders_list), 2)
+                self.assertEqual(orders_list[0]["order_id"], "FP-TEST-2")
+
+    def test_buyer_flow_unpauses_paused_order_when_link_is_received(self):
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                db.init_db(str(db_path))
+                db_orders.upsert_order_dict(
+                    {
+                        "order_id": "ORD-PAUSED-1",
+                        "buyer_id": 999,
+                        "chat_id": 888,
+                        "buyer_flow_state": buyer_flow.BUYER_STATE_LINK_PAUSED,
+                        "service_number": 1,
+                        "service_id": 10,
+                        "quantity": 100,
+                        "summa": 50.0,
+                        "lot_title": "Telegram Followers",
+                        "status": "pending",
+                    }
+                )
+                fake_cardinal = SimpleNamespace(account=None, send_message=mock.MagicMock())
+                with mock.patch.object(buyer_flow, "is_valid_buyer_target", return_value=(True, "valid")):
+                    handled = buyer_flow._handle_buyer_flow_message(
+                        fake_cardinal,
+                        "https://t.me/test_channel",
+                        999,
+                        888,
+                    )
+                    self.assertTrue(handled)
+                updated = db_orders.get_order("ORD-PAUSED-1")
+                self.assertEqual(updated["buyer_flow_state"], buyer_flow.BUYER_STATE_WAITING_CONFIRM)
+                self.assertEqual(updated["saved_link"], "https://t.me/test_channel")
+
+    def test_buyer_link_command_blocks_when_panel_add_submitted_or_final(self):
+        c = mock.MagicMock()
+        order_record = {
+            "order_id": "ABC12345",
+            "order_id_funpay": "ABC12345",
+            "buyer_id": "buyer_1",
+            "chat_id": 999,
+            "panel_add_submitted": 1,
+            "funpay_status": "closed",
+        }
+        with (
+            mock.patch("src.core.buyer_commands._resolve_buyer_order_for_action", return_value=order_record),
+            mock.patch("src.core.buyer_commands.get_order_data", return_value=order_record),
+            mock.patch("src.core.buyer_commands._send_buyer_message") as mock_send,
+        ):
+            res = buyer_commands._handle_buyer_link_command(c, "!ссылка", "buyer_1", 999)
+            self.assertTrue(res)
+            mock_send.assert_called_once()
+            self.assertIn("передан в работу", mock_send.call_args[0][2])
+
+    def test_funpay_check_timeout_halts_panel_order_creation_and_notifies_buyer(self):
+        import requests
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {
+                            "order_id": "FPFAIL1",
+                            "chat_id": 999,
+                            "buyer_username": "buyer99",
+                            "status": "pending",
+                            "funpay_status": "open",
+                            "service_number": 1,
+                            "lot_title": "Test Lot",
+                        }
+                    ]
+                )
+                sent_buyer_messages = []
+                fake_cardinal = SimpleNamespace(
+                    account=SimpleNamespace(
+                        get_order=mock.MagicMock(side_effect=requests.exceptions.Timeout("FunPay timeout"))
+                    ),
+                    send_message=lambda chat_id, text: sent_buyer_messages.append((chat_id, text)),
+                )
+
+                with (
+                    mock.patch("src.core.panel_submission.send_order_to_service") as mock_panel_api,
+                    mock.patch("src.core.panel_submission.load_config", return_value={"fallback_enabled": False}),
+                ):
+                    panel_submission.process_link_without_confirmation(
+                        fake_cardinal,
+                        {
+                            "order_id_funpay": "FPFAIL1",
+                            "chat_id": 999,
+                            "buyer_id": "buyer99",
+                            "buyer_username": "buyer99",
+                            "link": "https://t.me/testchannel",
+                            "service_id": 10,
+                            "service_number": 1,
+                            "real_amount": 100,
+                            "price": 50.0,
+                        },
+                    )
+
+                mock_panel_api.assert_not_called()
+                self.assertTrue(any(999 == cid and "временно недоступен" in txt for cid, txt in sent_buyer_messages))
+                fresh = storage.get_order_data("FPFAIL1")
+                self.assertNotEqual(fresh.get("buyer_flow_state"), engine.BUYER_STATE_REFUNDED)
+                self.assertEqual(fresh.get("status"), "pending")

@@ -23,24 +23,30 @@ from .funpay_sync import (
 )
 
 
-def _verify_recovered_orders_refund_async(c: "Cardinal", order_ids: List[str]) -> None:
+def _verify_recovered_orders_refund_async(
+    c: "Cardinal",
+    order_ids: List[str],
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
     """Verify FunPay refund status in the background for orders restored at startup."""
-    if not order_ids or not rt.RUNNING or rt.STOP_EVENT.is_set():
+    target_state = app_state if app_state is not None else rt.STATE
+    if not order_ids or not target_state.running or target_state.stop_event.is_set():
         return
     try:
         for start in range(0, len(order_ids), FUNPAY_STATUS_BATCH_SIZE):
-            if not rt.RUNNING or rt.STOP_EVENT.is_set():
+            if not target_state.running or target_state.stop_event.is_set():
                 return
             chunk = order_ids[start : start + FUNPAY_STATUS_BATCH_SIZE]
             batch_results = _fetch_funpay_statuses_batch(c, chunk)
             checked_at = rt.now_str()
             for order_id in chunk:
-                if not rt.RUNNING or rt.STOP_EVENT.is_set():
+                if not target_state.running or target_state.stop_event.is_set():
                     return
                 res = batch_results.get(order_id) or {}
                 if not res.get("ok"):
                     continue
-                with rt.get_order_lock(order_id):
+                with rt.get_order_lock(order_id, state=target_state):
                     latest = get_order_data(order_id)
                     if not latest or _has_panel_order(latest):
                         continue
@@ -59,10 +65,15 @@ def _verify_recovered_orders_refund_async(c: "Cardinal", order_ids: List[str]) -
         rt.logger.warning(f"BUYER FLOW ASYNC REFUND CHECK FAILED: {exc}")
 
 
-def _recover_buyer_flow_runtime(c: Optional["Cardinal"] = None) -> None:
+def _recover_buyer_flow_runtime(
+    c: Optional["Cardinal"] = None,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
     """Restore in-memory waiting contexts on startup without synchronous FunPay HTTP blocking."""
-    with rt.CONTEXT_LOCK:
-        rt.waiting_for_link.clear()
+    target_state = app_state if app_state is not None else rt.STATE
+    with target_state.context_lock:
+        target_state.waiting_for_link.clear()
     recovered = 0
     pending_refund_check_ids: List[str] = []
     try:
@@ -94,18 +105,19 @@ def _recover_buyer_flow_runtime(c: Optional["Cardinal"] = None) -> None:
             continue
         ctx = _build_waiting_context_from_order(order_record)
         if ctx:
-            with rt.CONTEXT_LOCK:
-                rt.waiting_for_link[order_id] = ctx
+            with target_state.context_lock:
+                target_state.waiting_for_link[order_id] = ctx
             recovered += 1
             pending_refund_check_ids.append(order_id)
     if recovered:
         rt.logger.info(f"BUYER FLOW RECOVERY: restored {recovered} active waiting orders")
-    if c is not None and pending_refund_check_ids and rt.RUNNING and not rt.STOP_EVENT.is_set():
+    if c is not None and pending_refund_check_ids and target_state.running and not target_state.stop_event.is_set():
         worker = threading.Thread(
             target=_verify_recovered_orders_refund_async,
             args=(c, pending_refund_check_ids),
+            kwargs={"app_state": target_state},
             name="autosmm-recovery-refund-check",
             daemon=True,
         )
-        rt.register_background_thread(worker)
+        rt.register_background_thread(worker, state=target_state)
         worker.start()

@@ -141,10 +141,13 @@ def mark_persist_failure_state(
     service_number: int,
     link_: str,
     exc: Exception,
+    *,
+    app_state: Optional[rt.AppState] = None,
 ) -> None:
     """Clear in-memory waiting state and lock the order into manual_check after DB persist failure."""
-    with rt.CONTEXT_LOCK:
-        rt.waiting_for_link.pop(order_id_str, None)
+    target_state = app_state if app_state is not None else rt.STATE
+    with target_state.context_lock:
+        target_state.waiting_for_link.pop(order_id_str, None)
     try:
         update_order_fields(
             order_id_str,
@@ -174,8 +177,11 @@ def mark_transport_error_state(
     lot_price: Any = 0,
     lot_title: str = "",
     fallback_reason: Optional[str] = None,
+    *,
+    app_state: Optional[rt.AppState] = None,
 ) -> None:
     """Ensure an order record exists and mark it manual_check after an ambiguous add error."""
+    target_state = app_state if app_state is not None else rt.STATE
     order_record = get_order_data(order_id_str)
     if not order_record:
         try:
@@ -208,5 +214,5 @@ def mark_transport_error_state(
     if fallback_reason:
         update_kwargs["fallback_reason"] = fallback_reason
     update_order_fields(order_id_str, **update_kwargs)
-    with rt.CONTEXT_LOCK:
-        rt.waiting_for_link.pop(order_id_str, None)
+    with target_state.context_lock:
+        target_state.waiting_for_link.pop(order_id_str, None)

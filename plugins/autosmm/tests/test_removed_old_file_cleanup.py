@@ -25,7 +25,7 @@ class CleanupMenuBehaviorTests(unittest.TestCase):
                 "_maybe_send_telemetry_ping",
                 side_effect=lambda *args, **kwargs: events.append(("telemetry",)),
             ),
-            mock.patch.object(rt, "cardinal_instance", object()),
+            mock.patch.object(rt.STATE, "cardinal_instance", object()),
         ):
             settings.auto_smm_settings(message)
         self.assertEqual(events, [("menu", 42), ("telemetry",)])
@@ -44,7 +44,7 @@ class CleanupMenuBehaviorTests(unittest.TestCase):
             message=SimpleNamespace(chat=SimpleNamespace(id=200), message_id=300),
         )
         with (
-            mock.patch.object(rt, "bot", fake_bot),
+            mock.patch.object(rt.STATE, "bot", fake_bot),
             mock.patch.object(files, "_is_authorized_tg_user", return_value=True),
             mock.patch.object(files, "_safe_answer_callback"),
         ):

@@ -58,15 +58,21 @@ _STATUS_SEQ_COUNTER = 0
 _STATUS_SEQ_SEEDED_DB: Optional[str] = None
 
 
-def sync_status_seq_floor(*, force: bool = False) -> int:
+def sync_status_seq_floor(
+    *,
+    force: bool = False,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> int:
     """Seed the in-process sequence counter from the highest persisted status_applied_seq."""
     global _STATUS_SEQ_COUNTER, _STATUS_SEQ_SEEDED_DB
-    raw_db = getattr(rt, "DB_PATH", None)
+    target_paths = paths if paths is not None else rt.PATHS
+    raw_db = db_path if db_path is not None else target_paths.db_path
     db_key = os.path.normcase(os.path.abspath(str(raw_db))) if raw_db else None
     with _STATUS_SEQ_LOCK:
         if db_key and (force or _STATUS_SEQ_SEEDED_DB != db_key):
             try:
-                max_seq = get_max_status_applied_seq()
+                max_seq = get_max_status_applied_seq(db_path=raw_db, paths=target_paths)
                 if max_seq > _STATUS_SEQ_COUNTER:
                     _STATUS_SEQ_COUNTER = max_seq
                 _STATUS_SEQ_SEEDED_DB = db_key
@@ -131,7 +137,7 @@ def _mark_order_unknown(
     request_seq: Optional[int] = None,
 ) -> None:
     order_id_funpay = str(order_record.get("order_id"))
-    fields = {
+    fields: Dict[str, Any] = {
         "status": "unknown",
         "status_stop_reason": stop_reason,
         "status_last_error": stop_reason,
@@ -412,13 +418,21 @@ _NON_FALLBACK_BATCH_ERRORS = frozenset({
 })
 
 
-def _fallback_chunk_to_single_status(c: "Cardinal", chunk: List[Dict], error_code: Any, detail: Any) -> None:
+def _fallback_chunk_to_single_status(
+    c: "Cardinal",
+    chunk: List[Dict],
+    error_code: Any,
+    detail: Any,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
+    target_state = app_state if app_state is not None else rt.STATE
     _save_batch_failure_for_chunk(chunk, error_code, detail)
     normalized_error = str(error_code or "").strip().lower()
     if normalized_error in _NON_FALLBACK_BATCH_ERRORS:
         return
     for order_record in chunk:
-        if not rt.RUNNING:
+        if not target_state.running:
             break
         try:
             _sync_single_order_status(c, order_record, background_sync=True)
@@ -428,7 +442,12 @@ def _fallback_chunk_to_single_status(c: "Cardinal", chunk: List[Dict], error_cod
             )
 
 
-def _check_pending_orders_batch(c: "Cardinal") -> None:
+def _check_pending_orders_batch(
+    c: "Cardinal",
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
+    target_state = app_state if app_state is not None else rt.STATE
     try:
         all_orders = load_orders_data()
     except (sqlite3.Error, OSError, ValueError) as ex:
@@ -449,10 +468,10 @@ def _check_pending_orders_batch(c: "Cardinal") -> None:
         grouped.setdefault(int(order_record.get("service_number") or 1), []).append(order_record)
 
     for service_number, orders_group in grouped.items():
-        if rt.STOP_EVENT.is_set():
+        if target_state.stop_event.is_set():
             return
         for start_idx in range(0, len(orders_group), STATUS_BATCH_SIZE):
-            if rt.STOP_EVENT.is_set():
+            if target_state.stop_event.is_set():
                 return
             chunk = orders_group[start_idx:start_idx + STATUS_BATCH_SIZE]
             order_ids = [oid for oid in (_safe_int(r.get("id_zakaz")) for r in chunk) if oid is not None]
@@ -461,7 +480,7 @@ def _check_pending_orders_batch(c: "Cardinal") -> None:
 
             batch_seq = _next_order_status_seq()
             result = _fetch_batch_order_status(service_number, order_ids)
-            if rt.STOP_EVENT.is_set():
+            if target_state.stop_event.is_set():
                 return
             if not result.get("ok"):
                 error_code = result.get("error", "unknown")
@@ -470,7 +489,7 @@ def _check_pending_orders_batch(c: "Cardinal") -> None:
                     rt.logger.warning(f"BATCH STATUS RETRY: service=#{service_number}, orders={order_ids}, error={error_code}, detail={detail}")
                     batch_seq = _next_order_status_seq()
                     retry_result = _fetch_batch_order_status(service_number, order_ids)
-                    if rt.STOP_EVENT.is_set():
+                    if target_state.stop_event.is_set():
                         return
                     if not retry_result.get("ok"):
                         _fallback_chunk_to_single_status(
@@ -478,16 +497,19 @@ def _check_pending_orders_batch(c: "Cardinal") -> None:
                             chunk,
                             retry_result.get("error", error_code),
                             retry_result.get("detail", detail),
+                            app_state=target_state,
                         )
                         continue
                     result = retry_result
                 else:
-                    _fallback_chunk_to_single_status(c, chunk, error_code, detail)
+                    _fallback_chunk_to_single_status(
+                        c, chunk, error_code, detail, app_state=target_state
+                    )
                     continue
 
             entries = result.get("entries", {}) or {}
             for order_record in chunk:
-                if rt.STOP_EVENT.is_set():
+                if target_state.stop_event.is_set():
                     return
                 order_oid = _safe_int(order_record.get("id_zakaz"))
                 if order_oid is None:
@@ -537,31 +559,36 @@ def check_order_status(
     _sync_single_order_status(c, order_record)
 
 
-def start_order_checking(c: "Cardinal") -> None:
+def start_order_checking(
+    c: "Cardinal",
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> None:
     """Run startup recovery sync followed by the periodic batch status polling loop."""
+    target_state = app_state if app_state is not None else rt.STATE
     rt.logger.info("Запуск batch status мониторинга pending-заказов")
     _record_plugin_start_state()
 
     try:
-        _run_funpay_status_sync(c, recovery=True)
+        _run_funpay_status_sync(c, recovery=True, app_state=target_state)
     except Exception as ex:
         rt.logger.error(f"Ошибка в recovery-check funpay status: {ex}")
 
     last_funpay_status_sync_ts = time.time()
 
-    while rt.RUNNING and not rt.STOP_EVENT.is_set():
+    while target_state.running and not target_state.stop_event.is_set():
         try:
-            _check_pending_orders_batch(c)
+            _check_pending_orders_batch(c, app_state=target_state)
         except Exception as ex:
             rt.logger.error(f"Ошибка в batch status мониторинге: {ex}")
-        if not rt.RUNNING or rt.STOP_EVENT.is_set():
+        if not target_state.running or target_state.stop_event.is_set():
             break
 
-        rt.prune_stale_contexts()
+        rt.prune_stale_contexts(state=target_state)
 
         try:
             if time.time() - last_funpay_status_sync_ts >= FUNPAY_STATUS_SYNC_INTERVAL_SECONDS:
-                _run_funpay_status_sync(c, recovery=False)
+                _run_funpay_status_sync(c, recovery=False, app_state=target_state)
                 last_funpay_status_sync_ts = time.time()
         except Exception as ex:
             rt.logger.error(f"Ошибка в background funpay status sync: {ex}")
@@ -571,7 +598,7 @@ def start_order_checking(c: "Cardinal") -> None:
         except Exception as ex:
             rt.logger.error(f"Ошибка проверки гостевого режима телеметрии: {ex}")
 
-        rt.wait_with_stop(STATUS_BATCH_INTERVAL_SECONDS, step=1.0)
+        rt.wait_with_stop(STATUS_BATCH_INTERVAL_SECONDS, step=1.0, state=target_state)
 
 
 def _normalize_order_ref_for_lookup(raw_ref: Any) -> str:
