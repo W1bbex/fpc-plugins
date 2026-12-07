@@ -746,6 +746,142 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
         self.assertEqual(call_order, ["resolve_target", "lock_enter", "lock_exit"])
         self.assertEqual(lock_held_during_resolve, [False])
 
+    def test_stop_event_workers_prevents_lingering_worker_from_running_queued_event(self):
+        funpay_events.stop_event_workers(drain=False, timeout=2.0)
+        first_started = threading.Event()
+        release_first = threading.Event()
+        dispatched = []
+        dispatched_lock = threading.Lock()
+
+        def fake_dispatch(c, event):
+            eid = event.order.id
+            if eid == "EV-SLOW-1":
+                first_started.set()
+                release_first.wait(timeout=3.0)
+            with dispatched_lock:
+                dispatched.append(eid)
+
+        ev1 = _NewOrderEvent(SimpleNamespace(id="EV-SLOW-1", buyer_username="u1", chat_id=1))
+        ev2 = _NewOrderEvent(SimpleNamespace(id="EV-QUEUED-2", buyer_username="u1", chat_id=1))
+        cardinal = SimpleNamespace(account=SimpleNamespace(id=1))
+
+        try:
+            with (
+                mock.patch.object(funpay_events, "_resolve_event_shard_key", return_value="user:same_shard"),
+                mock.patch.object(funpay_events, "_dispatch_event_sync", side_effect=fake_dispatch),
+            ):
+                funpay_events.auto_smm_handler(cardinal, ev1)
+                self.assertTrue(first_started.wait(timeout=1.5))
+                funpay_events.auto_smm_handler(cardinal, ev2)
+
+                stopped = funpay_events.stop_event_workers(drain=True, timeout=0.1)
+                self.assertFalse(stopped)
+                release_first.set()
+                time.sleep(0.15)
+        finally:
+            release_first.set()
+            funpay_events.stop_event_workers(drain=False, timeout=2.0)
+
+        self.assertEqual(dispatched, ["EV-SLOW-1"])
+
+    def test_stop_event_workers_drain_preserves_all_queued_events_when_queue_is_full(self):
+        funpay_events.stop_event_workers(drain=False, timeout=2.0)
+        first_started = threading.Event()
+        release_first = threading.Event()
+        dispatched = []
+        dispatched_lock = threading.Lock()
+
+        def fake_dispatch(c, event):
+            eid = event.order.id
+            if eid == "EV-DRAIN-1":
+                first_started.set()
+                release_first.wait(timeout=3.0)
+            with dispatched_lock:
+                dispatched.append(eid)
+
+        ev1 = _NewOrderEvent(SimpleNamespace(id="EV-DRAIN-1", buyer_username="u1", chat_id=1))
+        ev2 = _NewOrderEvent(SimpleNamespace(id="EV-DRAIN-2", buyer_username="u1", chat_id=1))
+        ev3 = _NewOrderEvent(SimpleNamespace(id="EV-DRAIN-3", buyer_username="u1", chat_id=1))
+        cardinal = SimpleNamespace(account=SimpleNamespace(id=1))
+
+        try:
+            with (
+                mock.patch.object(funpay_events, "_EVENT_SHARD_QUEUE_MAXSIZE", 2),
+                mock.patch.object(funpay_events, "_EVENT_CRITICAL_OVERFLOW_MAXSIZE", 0),
+                mock.patch.object(funpay_events, "_EVENT_ENQUEUE_TIMEOUT_SECONDS", 0.01),
+                mock.patch.object(funpay_events, "_resolve_event_shard_key", return_value="user:drain_shard"),
+                mock.patch.object(funpay_events, "_dispatch_event_sync", side_effect=fake_dispatch),
+            ):
+                funpay_events.auto_smm_handler(cardinal, ev1)
+                self.assertTrue(first_started.wait(timeout=1.5))
+                funpay_events.auto_smm_handler(cardinal, ev2)
+                funpay_events.auto_smm_handler(cardinal, ev3)
+
+                releaser = threading.Timer(0.05, release_first.set)
+                releaser.start()
+                try:
+                    stopped = funpay_events.stop_event_workers(drain=True, timeout=3.0)
+                finally:
+                    releaser.cancel()
+                self.assertTrue(stopped)
+        finally:
+            release_first.set()
+            funpay_events.stop_event_workers(drain=False, timeout=2.0)
+
+        self.assertEqual(dispatched, ["EV-DRAIN-1", "EV-DRAIN-2", "EV-DRAIN-3"])
+
+    def test_auto_smm_handler_backpressure_and_critical_overflow_preserve_critical_events(self):
+        funpay_events.stop_event_workers(drain=False, timeout=2.0)
+        first_started = threading.Event()
+        release_first = threading.Event()
+        dispatched = []
+        dispatched_lock = threading.Lock()
+
+        def fake_dispatch(c, event):
+            if isinstance(event, _NewMessageEvent):
+                tag = event.message.text
+            else:
+                tag = event.order.id
+            if tag == "EV-BP-1":
+                first_started.set()
+                release_first.wait(timeout=3.0)
+            with dispatched_lock:
+                dispatched.append(tag)
+
+        ev1 = _NewOrderEvent(SimpleNamespace(id="EV-BP-1", buyer_username="u1", chat_id=1))
+        msg_fill = _NewMessageEvent(SimpleNamespace(author="u1", author_id=11, chat_id=1, text="MSG-FILL"))
+        msg_drop = _NewMessageEvent(SimpleNamespace(author="u1", author_id=12, chat_id=1, text="MSG-DROP"))
+        ord_crit = _NewOrderEvent(SimpleNamespace(id="ORD-CRIT", buyer_username="u1", chat_id=1))
+        status_crit = _OrderStatusChangedEvent(SimpleNamespace(id="STATUS-CRIT", buyer_username="u1", chat_id=1))
+        cardinal = SimpleNamespace(account=SimpleNamespace(id=1))
+
+        try:
+            with (
+                mock.patch.object(funpay_events, "_EVENT_SHARD_QUEUE_MAXSIZE", 1),
+                mock.patch.object(funpay_events, "_EVENT_CRITICAL_OVERFLOW_MAXSIZE", 2),
+                mock.patch.object(funpay_events, "_EVENT_ENQUEUE_TIMEOUT_SECONDS", 0.02),
+                mock.patch.object(funpay_events, "_resolve_event_shard_key", return_value="user:bp_shard"),
+                mock.patch.object(funpay_events, "_dispatch_event_sync", side_effect=fake_dispatch),
+            ):
+                funpay_events.auto_smm_handler(cardinal, ev1)
+                self.assertTrue(first_started.wait(timeout=1.5))
+                funpay_events.auto_smm_handler(cardinal, msg_fill)
+                funpay_events.auto_smm_handler(cardinal, msg_drop)
+                funpay_events.auto_smm_handler(cardinal, ord_crit)
+                funpay_events.auto_smm_handler(cardinal, status_crit)
+
+                release_first.set()
+                self.assertTrue(funpay_events.flush_event_queue(timeout=3.0))
+        finally:
+            release_first.set()
+            funpay_events.stop_event_workers(drain=False, timeout=2.0)
+
+        self.assertIn("EV-BP-1", dispatched)
+        self.assertIn("MSG-FILL", dispatched)
+        self.assertNotIn("MSG-DROP", dispatched)
+        self.assertIn("ORD-CRIT", dispatched)
+        self.assertIn("STATUS-CRIT", dispatched)
+
 
 class TelegramFileUploadStateTests(unittest.TestCase):
     def test_file_upload_uses_cardinal_state_and_rejects_non_dict_json(self):

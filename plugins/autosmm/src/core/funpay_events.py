@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import collections
 import logging
-import queue
 import re
 import threading
 import time
 import zlib
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
@@ -500,16 +500,127 @@ def _handle_new_order_event(c: Cardinal, e: NewOrderEvent) -> None:
 
 _EVENT_WORKER_COUNT = 4
 _EVENT_SHARD_QUEUE_MAXSIZE = 512
-_STOP_SENTINEL = object()
+_EVENT_CRITICAL_OVERFLOW_MAXSIZE = 512
+_EVENT_ENQUEUE_TIMEOUT_SECONDS = 0.25
 _EVENT_WORKERS_LOCK = threading.RLock()
-_SHARD_QUEUES: List[queue.Queue] = []
+
+
+class _ShardMailbox:
+    """Thread-safe bounded shard mailbox with backpressure, drain, and post-timeout abort."""
+
+    def __init__(self, maxsize: int, critical_overflow: int) -> None:
+        self._maxsize = max(1, int(maxsize))
+        self._hard_limit = self._maxsize + max(0, int(critical_overflow))
+        self._cond = threading.Condition()
+        self._items: Deque[Tuple[Cardinal, Any]] = collections.deque()
+        self._unfinished = 0
+        self._closed = False
+        self._draining = False
+        self._aborted = False
+
+    def qsize(self) -> int:
+        with self._cond:
+            return len(self._items)
+
+    def enqueue(
+        self,
+        item: Tuple[Cardinal, Any],
+        *,
+        timeout: float = 0.0,
+        allow_critical_overflow: bool = False,
+    ) -> str:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._cond:
+            while len(self._items) >= self._maxsize and not self._closed and not self._aborted:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=remaining)
+
+            if self._closed or self._aborted:
+                return "closed"
+
+            if len(self._items) < self._maxsize:
+                self._items.append(item)
+                self._unfinished += 1
+                self._cond.notify_all()
+                return "ok"
+
+            if allow_critical_overflow and len(self._items) < self._hard_limit:
+                self._items.append(item)
+                self._unfinished += 1
+                self._cond.notify_all()
+                return "overflow"
+
+            return "full"
+
+    def pop_next(self) -> Optional[Tuple[Cardinal, Any]]:
+        with self._cond:
+            while True:
+                if self._aborted:
+                    return None
+                if self._items:
+                    item = self._items.popleft()
+                    self._cond.notify_all()
+                    return item
+                if self._draining or self._closed:
+                    return None
+                self._cond.wait()
+
+    def task_done(self) -> None:
+        with self._cond:
+            if self._unfinished > 0:
+                self._unfinished -= 1
+            self._cond.notify_all()
+
+    def wait_all_done(self, deadline: float) -> bool:
+        with self._cond:
+            while self._unfinished > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(timeout=remaining)
+            return True
+
+    def begin_drain(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._draining = True
+            self._cond.notify_all()
+
+    def abort(self) -> int:
+        with self._cond:
+            self._closed = True
+            self._draining = True
+            self._aborted = True
+            dropped = len(self._items)
+            if dropped:
+                self._items.clear()
+                self._unfinished = max(0, self._unfinished - dropped)
+            self._cond.notify_all()
+            return dropped
+
+
+_SHARD_QUEUES: List[_ShardMailbox] = []
 _EVENT_WORKERS: List[threading.Thread] = []
+_LINGERING_WORKERS: List[threading.Thread] = []
 
 
 def _is_supported_event(e: Any) -> bool:
     if isinstance(e, (NewMessageEvent, NewOrderEvent)):
         return True
     return OrderStatusChangedEvent is not None and isinstance(e, OrderStatusChangedEvent)
+
+
+def _is_critical_event(e: Any) -> bool:
+    if isinstance(e, NewOrderEvent):
+        return True
+    if OrderStatusChangedEvent is not None and isinstance(e, OrderStatusChangedEvent):
+        return True
+    if isinstance(e, NewMessageEvent):
+        msg = getattr(e, "message", None)
+        return getattr(msg, "author_id", None) == 0
+    return False
 
 
 def _resolve_event_shard_key(e: Any) -> str:
@@ -553,18 +664,18 @@ def _dispatch_event_sync(c: Cardinal, e: Any) -> None:
         _sync_funpay_status_from_order_event(c, e)
 
 
-def _shard_worker_loop(shard_queue: queue.Queue) -> None:
+def _shard_worker_loop(mailbox: _ShardMailbox) -> None:
     while True:
-        item = shard_queue.get()
+        item = mailbox.pop_next()
+        if item is None:
+            return
         try:
-            if item is _STOP_SENTINEL:
-                return
             c, e = item
             _dispatch_event_sync(c, e)
         except Exception as exc:
             logger.exception(f"Unhandled exception in AutoSMM event worker: {exc}")
         finally:
-            shard_queue.task_done()
+            mailbox.task_done()
 
 
 def _ensure_event_workers_locked() -> None:
@@ -572,7 +683,10 @@ def _ensure_event_workers_locked() -> None:
         if all(worker.is_alive() for worker in _EVENT_WORKERS):
             return
     if not _SHARD_QUEUES or len(_SHARD_QUEUES) != _EVENT_WORKER_COUNT:
-        _SHARD_QUEUES[:] = [queue.Queue(maxsize=_EVENT_SHARD_QUEUE_MAXSIZE) for _ in range(_EVENT_WORKER_COUNT)]
+        _SHARD_QUEUES[:] = [
+            _ShardMailbox(_EVENT_SHARD_QUEUE_MAXSIZE, _EVENT_CRITICAL_OVERFLOW_MAXSIZE)
+            for _ in range(_EVENT_WORKER_COUNT)
+        ]
     rebuilt_workers: List[threading.Thread] = []
     for idx in range(_EVENT_WORKER_COUNT):
         existing = _EVENT_WORKERS[idx] if idx < len(_EVENT_WORKERS) else None
@@ -599,50 +713,39 @@ def start_event_workers() -> None:
 def flush_event_queue(timeout: float = 5.0) -> bool:
     """Wait up to `timeout` seconds for all currently queued FunPay events to complete."""
     with _EVENT_WORKERS_LOCK:
-        queues = list(_SHARD_QUEUES)
+        mailboxes = list(_SHARD_QUEUES)
     deadline = time.monotonic() + max(0.0, float(timeout))
-    for shard_queue in queues:
-        with shard_queue.all_tasks_done:
-            while shard_queue.unfinished_tasks > 0:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-                shard_queue.all_tasks_done.wait(timeout=remaining)
+    for mailbox in mailboxes:
+        if not mailbox.wait_all_done(deadline):
+            return False
     return True
 
 
-def stop_event_workers(*, drain: bool = True, timeout: float = 5.0) -> None:
-    """Stop all sharded FunPay event workers cleanly and wait up to `timeout` seconds for exit."""
+def stop_event_workers(*, drain: bool = True, timeout: float = 5.0) -> bool:
+    """Stop all sharded FunPay event workers cleanly and prevent post-timeout execution."""
     with _EVENT_WORKERS_LOCK:
-        queues = list(_SHARD_QUEUES)
+        mailboxes = list(_SHARD_QUEUES)
         workers = list(_EVENT_WORKERS)
         _SHARD_QUEUES.clear()
         _EVENT_WORKERS.clear()
+        live_lingering = [
+            worker
+            for worker in _LINGERING_WORKERS
+            if callable(getattr(worker, "is_alive", None)) and worker.is_alive()
+        ]
+        _LINGERING_WORKERS[:] = live_lingering
+        wait_workers = workers + [w for w in live_lingering if w not in workers]
 
-    if not drain:
-        for shard_queue in queues:
-            while True:
-                try:
-                    shard_queue.get_nowait()
-                    shard_queue.task_done()
-                except queue.Empty:
-                    break
-
-    for shard_queue in queues:
-        while True:
-            try:
-                shard_queue.put_nowait(_STOP_SENTINEL)
-                break
-            except queue.Full:
-                try:
-                    shard_queue.get_nowait()
-                    shard_queue.task_done()
-                except queue.Empty:
-                    continue
+    if drain:
+        for mailbox in mailboxes:
+            mailbox.begin_drain()
+    else:
+        for mailbox in mailboxes:
+            mailbox.abort()
 
     deadline = time.monotonic() + max(0.0, float(timeout))
     current = threading.current_thread()
-    for worker in workers:
+    for worker in wait_workers:
         is_alive_fn = getattr(worker, "is_alive", None)
         if worker is current or (callable(is_alive_fn) and not is_alive_fn()):
             continue
@@ -652,6 +755,28 @@ def stop_event_workers(*, drain: bool = True, timeout: float = 5.0) -> None:
         join_fn = getattr(worker, "join", None)
         if callable(join_fn):
             join_fn(timeout=max(0.05, remaining))
+
+    total_dropped = 0
+    for mailbox in mailboxes:
+        total_dropped += mailbox.abort()
+    if total_dropped > 0:
+        logger.warning(
+            "Aborted %s queued FunPay event(s) during worker shutdown (drain=%s)",
+            total_dropped,
+            drain,
+        )
+
+    still_alive: List[threading.Thread] = []
+    for worker in wait_workers:
+        is_alive_fn = getattr(worker, "is_alive", None)
+        if worker is not current and callable(is_alive_fn) and is_alive_fn():
+            still_alive.append(worker)
+    if still_alive:
+        with _EVENT_WORKERS_LOCK:
+            for worker in still_alive:
+                if worker not in _LINGERING_WORKERS:
+                    _LINGERING_WORKERS.append(worker)
+    return not still_alive
 
 
 def auto_smm_handler(
@@ -671,13 +796,30 @@ def auto_smm_handler(
             return
         _ensure_event_workers_locked()
         shard_idx = zlib.crc32(shard_key.encode("utf-8")) % len(_SHARD_QUEUES)
-        target_queue = _SHARD_QUEUES[shard_idx]
-        try:
-            target_queue.put_nowait((c, e))
-        except queue.Full:
-            logger.error(
-                "EVENT QUEUE FULL (shard=%s, size=%s): dropping %s",
-                shard_idx,
-                target_queue.qsize(),
-                type(e).__name__,
-            )
+        target_mailbox = _SHARD_QUEUES[shard_idx]
+
+    outcome = target_mailbox.enqueue(
+        (c, e),
+        timeout=_EVENT_ENQUEUE_TIMEOUT_SECONDS,
+        allow_critical_overflow=_is_critical_event(e),
+    )
+    if outcome == "overflow":
+        logger.warning(
+            "EVENT QUEUE OVERFLOW (shard=%s, size=%s): accepted critical %s",
+            shard_idx,
+            target_mailbox.qsize(),
+            type(e).__name__,
+        )
+    elif outcome == "full":
+        logger.error(
+            "EVENT QUEUE FULL (shard=%s, size=%s): dropping %s",
+            shard_idx,
+            target_mailbox.qsize(),
+            type(e).__name__,
+        )
+    elif outcome == "closed":
+        logger.debug(
+            "EVENT QUEUE CLOSED (shard=%s): skipped %s during shutdown",
+            shard_idx,
+            type(e).__name__,
+        )
