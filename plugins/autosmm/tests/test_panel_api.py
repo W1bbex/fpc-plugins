@@ -363,3 +363,96 @@ class PanelApiHardeningTests(unittest.TestCase):
                         res = panel_http._panel_api_request("https://example.invalid", {"action": action, "key": "test"})
                     self.assertIs(res, accepted)
                     get_mock.assert_called_once()
+
+    def test_panel_status_parser_edge_variants(self):
+        self.assertEqual(panel_status_parser._normalize_runtime_status(""), "unknown")
+        self.assertEqual(panel_status_parser._normalize_runtime_status("Partial"), "partial")
+        self.assertEqual(panel_status_parser._normalize_runtime_status("Cancelled"), "canceled")
+        self.assertEqual(panel_status_parser._normalize_runtime_status("Error: bad"), "fail")
+        self.assertEqual(panel_status_parser._normalize_runtime_status("In progress"), "pending")
+        self.assertEqual(panel_status_parser._normalize_runtime_status("SomethingElse"), "unknown")
+
+        inc = panel_status_parser._build_status_result_from_entry({"error": "Incorrect order ID"})
+        self.assertFalse(inc["ok"])
+        self.assertEqual(inc["error"], "incorrect_order_id")
+
+        funds = panel_status_parser._build_status_result_from_entry({"error": "Not enough funds"})
+        self.assertFalse(funds["ok"])
+        self.assertEqual(funds["error"], "insufficient_funds")
+
+        str_ok = panel_status_parser._build_status_result_from_entry("Completed")
+        self.assertTrue(str_ok["ok"])
+        self.assertEqual(str_ok["status"], "completed")
+
+        unknown_entry = panel_status_parser._build_status_result_from_entry({"foo": "bar"})
+        self.assertFalse(unknown_entry["ok"])
+        self.assertEqual(unknown_entry["error"], "unknown")
+
+        nested = panel_status_parser._extract_batch_status_entries({"orders": {"10": {"status": "Completed"}}}, [10, 20])
+        self.assertEqual(nested, {"10": {"status": "Completed"}})
+
+        mapped_dict = panel_status_parser._extract_batch_status_entries({"a": {"order": 10, "status": "Pending"}}, [10])
+        self.assertEqual(mapped_dict, {"10": {"order": 10, "status": "Pending"}})
+
+        mapped_list = panel_status_parser._extract_batch_status_entries([{"id": 20, "status": "Partial"}, "bad"], [20])
+        self.assertEqual(mapped_list, {"20": {"id": 20, "status": "Partial"}})
+        self.assertEqual(panel_status_parser._extract_batch_status_entries("oops", [10]), {})
+
+    def test_panel_single_and_batch_status_and_balance_risk_check(self):
+        cfg = {"services": {"1": {"api_url": "https://example.invalid/api/v2", "api_key": "valid-key-123"}}}
+        ok_resp = SimpleNamespace(status_code=200)
+
+        with patch.object(panel_api, "_panel_api_json", return_value=(ok_resp, {"error": "Incorrect order ID"}, "", False)):
+            res_inc = panel_api._panel_single_status(1, 55, config=cfg)
+        self.assertEqual(res_inc["error"], "incorrect_order_id")
+
+        with patch.object(panel_api, "_panel_api_json", side_effect=panel_http.requests.exceptions.Timeout("t")):
+            res_to = panel_api._panel_single_status(1, 55, config=cfg)
+        self.assertEqual(res_to["error"], "timeout")
+
+        with patch.object(panel_api, "_panel_api_json", side_effect=panel_http.requests.exceptions.ConnectionError("net")):
+            res_net = panel_api._panel_single_status(1, 55, config=cfg)
+        self.assertEqual(res_net["error"], "network_error")
+
+        with patch.object(panel_api, "_panel_api_json", return_value=(ok_resp, {"error": "Invalid API key"}, "", False)):
+            res_err = panel_api._panel_single_status(1, 55, config=cfg)
+        self.assertFalse(res_err["ok"])
+
+        with patch.object(
+            panel_api,
+            "_panel_api_json",
+            return_value=(ok_resp, {"1": {"status": "Completed"}, "2": {"status": "Pending"}}, "", False),
+        ):
+            batch_ok = panel_api._panel_batch_status(1, [1, 2], config=cfg)
+        self.assertTrue(batch_ok["ok"])
+        self.assertIn("1", batch_ok["entries"])
+
+        with patch.object(panel_api, "_panel_api_json", return_value=(ok_resp, {"error": "Incorrect order ID"}, "", False)):
+            batch_inc = panel_api._panel_batch_status(1, [1, 2], config=cfg)
+        self.assertEqual(batch_inc["error"], "incorrect_order_id")
+
+        with patch.object(panel_api, "_panel_api_json", side_effect=panel_http.requests.exceptions.Timeout("t")):
+            batch_to = panel_api._panel_batch_status(1, [1, 2], config=cfg)
+        self.assertEqual(batch_to["error"], "timeout")
+
+        with patch.object(panel_api, "load_config", return_value={"services": {}}):
+            self.assertEqual(panel_api._get_panel_balance_for_risk_check(9)["error"], "service_not_found")
+
+        with patch.object(panel_api, "load_config", return_value={"services": {"1": {"api_url": "ftp://bad", "api_key": "k"}}}):
+            self.assertEqual(panel_api._get_panel_balance_for_risk_check(1)["error"], "invalid_api_url")
+
+        with (
+            patch.object(panel_api, "load_config", return_value=cfg),
+            patch.object(panel_api, "_panel_api_json", return_value=(ok_resp, {"balance": "42.5", "currency": "usd"}, "", False)),
+        ):
+            bal_ok = panel_api._get_panel_balance_for_risk_check(1)
+        self.assertTrue(bal_ok["ok"])
+        self.assertEqual(bal_ok["text"], "42.50 USD")
+
+        with (
+            patch.object(panel_api, "load_config", return_value=cfg),
+            patch.object(panel_api, "_panel_api_json", return_value=(ok_resp, {}, "", True)),
+        ):
+            bal_bad = panel_api._get_panel_balance_for_risk_check(1)
+        self.assertFalse(bal_bad["ok"])
+

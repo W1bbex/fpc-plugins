@@ -1302,3 +1302,139 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                 fresh = storage.get_order_data("FPFAIL1")
                 self.assertNotEqual(fresh.get("buyer_flow_state"), engine.BUYER_STATE_REFUNDED)
                 self.assertEqual(fresh.get("status"), "pending")
+
+    def test_waiting_link_without_confirm_submits_immediately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {
+                            "order_id": "FP-NOCONF",
+                            "chat_id": 101,
+                            "buyer_id": 201,
+                            "buyer_username": "buyer201",
+                            "lot_title": "Test Lot",
+                            "service_id": 10,
+                            "service_number": 1,
+                            "quantity": 100,
+                            "summa": 50.0,
+                            "funpay_status": "open",
+                            "buyer_flow_state": engine.BUYER_STATE_WAITING_LINK,
+                        }
+                    ]
+                )
+                order_rec = storage.get_order_data("FP-NOCONF")
+                fake_c = SimpleNamespace(send_message=mock.MagicMock())
+                with (
+                    mock.patch.object(buyer_flow, "_apply_refund_gate", return_value=False),
+                    mock.patch.object(buyer_flow, "load_config", return_value={"confirm_link": False}),
+                    mock.patch.object(buyer_flow, "process_link_without_confirmation") as submit_mock,
+                    mock.patch.object(buyer_flow, "_clear_selected_order_for_buyer") as clear_mock,
+                ):
+                    handled = buyer_flow._handle_waiting_link_message(
+                        fake_c, order_rec, "https://t.me/test_channel", 201, 101
+                    )
+                self.assertTrue(handled)
+                submit_mock.assert_called_once()
+                self.assertEqual(submit_mock.call_args.args[1]["link"], "https://t.me/test_channel")
+                clear_mock.assert_called_once_with(201, 101, app_state=rt.STATE)
+
+    def test_waiting_confirm_yes_no_replace_invalid_and_reminder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {
+                            "order_id": "FP-CONF1",
+                            "chat_id": 102,
+                            "buyer_id": 202,
+                            "buyer_username": "buyer202",
+                            "lot_title": "Test Lot",
+                            "service_id": 10,
+                            "service_number": 1,
+                            "quantity": 100,
+                            "summa": 50.0,
+                            "funpay_status": "open",
+                            "buyer_flow_state": engine.BUYER_STATE_WAITING_CONFIRM,
+                            "saved_link": "https://t.me/initial",
+                        }
+                    ]
+                )
+                sent = []
+                fake_c = SimpleNamespace(send_message=lambda cid, txt: sent.append((cid, txt)))
+                order_rec = storage.get_order_data("FP-CONF1")
+
+                # Link without https:// triggers invalid scheme notice
+                with mock.patch.object(buyer_flow, "_send_buyer_message", side_effect=lambda c, cid, txt: sent.append((cid, txt))):
+                    self.assertTrue(
+                        buyer_flow._handle_waiting_confirm_message(fake_c, order_rec, "example.com/no_scheme", 202, 102)
+                    )
+                self.assertIn(buyer_flow.INVALID_LINK_SCHEME_TEXT, [txt for _, txt in sent])
+                sent.clear()
+
+                # Arbitrary non-confirm text delegates to reminder helper
+                with mock.patch.object(buyer_flow, "_maybe_send_confirm_reminder", return_value=True) as rem_mock:
+                    self.assertTrue(buyer_flow._handle_waiting_confirm_message(fake_c, order_rec, "привет", 202, 102))
+                rem_mock.assert_called_once()
+
+                # Replacement link updates saved_link and re-prompts confirmation
+                with (
+                    mock.patch.object(buyer_flow, "_apply_refund_gate", return_value=False),
+                    mock.patch.object(buyer_flow, "_send_link_confirmation_prompt") as prompt_mock,
+                ):
+                    self.assertTrue(
+                        buyer_flow._handle_waiting_confirm_message(fake_c, order_rec, "https://t.me/replaced", 202, 102)
+                    )
+                prompt_mock.assert_called_once_with(fake_c, 102, "FP-CONF1", "https://t.me/replaced")
+
+                # "-" resets waiting state back to waiting_link
+                with (
+                    mock.patch.object(buyer_flow, "_apply_refund_gate", return_value=False),
+                    mock.patch.object(buyer_flow, "_send_buyer_message", side_effect=lambda c, cid, txt: sent.append((cid, txt))),
+                ):
+                    self.assertTrue(buyer_flow._handle_waiting_confirm_message(fake_c, order_rec, "-", 202, 102))
+                self.assertEqual(storage.get_order_data("FP-CONF1")["buyer_flow_state"], engine.BUYER_STATE_WAITING_LINK)
+                self.assertTrue(any("сброшены" in txt for _, txt in sent))
+                sent.clear()
+
+                # "+" without saved link asks for link again
+                storage.update_order_fields("FP-CONF1", buyer_flow_state=engine.BUYER_STATE_WAITING_CONFIRM, saved_link=None)
+                with (
+                    mock.patch.object(buyer_flow, "_apply_refund_gate", return_value=False),
+                    mock.patch.object(buyer_flow, "_send_buyer_message", side_effect=lambda c, cid, txt: sent.append((cid, txt))),
+                ):
+                    self.assertTrue(
+                        buyer_flow._handle_waiting_confirm_message(fake_c, storage.get_order_data("FP-CONF1"), "+", 202, 102)
+                    )
+                self.assertTrue(any("не найдены" in txt for _, txt in sent))
+
+                # "+" with saved link submits order
+                storage.update_order_fields("FP-CONF1", buyer_flow_state=engine.BUYER_STATE_WAITING_CONFIRM, saved_link="https://t.me/final")
+                with (
+                    mock.patch.object(buyer_flow, "_apply_refund_gate", return_value=False),
+                    mock.patch.object(buyer_flow, "process_link_without_confirmation") as submit_mock,
+                    mock.patch.object(buyer_flow, "_clear_selected_order_for_buyer") as clear_mock,
+                ):
+                    self.assertTrue(
+                        buyer_flow._handle_waiting_confirm_message(fake_c, storage.get_order_data("FP-CONF1"), "+", 202, 102)
+                    )
+                submit_mock.assert_called_once()
+                self.assertEqual(submit_mock.call_args.args[1]["link"], "https://t.me/final")
+                clear_mock.assert_called_once_with(202, 102)
+
+    def test_buyer_flow_message_lists_multiple_waiting_candidates(self):
+        cands = [{"order_id": "FP-1"}, {"order_id": "FP-2"}]
+        sent = []
+        fake_c = SimpleNamespace()
+        with (
+            mock.patch.object(buyer_flow, "_get_waiting_candidates_for_message", return_value=cands),
+            mock.patch.object(buyer_flow, "_choose_waiting_candidate", return_value=None),
+            mock.patch.object(buyer_flow, "_send_buyer_message", side_effect=lambda c, cid, txt: sent.append((cid, txt))),
+        ):
+            self.assertFalse(buyer_flow._handle_buyer_flow_message(fake_c, "просто вопрос", 301, 401))
+            self.assertEqual(sent, [])
+            self.assertTrue(buyer_flow._handle_buyer_flow_message(fake_c, "https://t.me/multi", 301, 401))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("!ссылка", sent[0][1])

@@ -163,6 +163,15 @@ class BuildTests(unittest.TestCase):
         built_path = self._run_build()
         self.assertEqual(built_path, self._bundle_target)
         self.assertTrue(built_path.is_file())
+
+    def test_committed_autosmm_bundle_matches_build_output(self):
+        built_path = self._run_build()
+        committed_path = ROOT / "AutoSMM.py"
+        self.assertTrue(committed_path.is_file())
+        self.assertEqual(
+            committed_path.read_text(encoding="utf-8").replace("\r\n", "\n"),
+            built_path.read_text(encoding="utf-8").replace("\r\n", "\n"),
+        )
         source = built_path.read_text(encoding="utf-8")
         compile(source, str(built_path), "exec")
 
