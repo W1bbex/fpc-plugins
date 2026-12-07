@@ -952,3 +952,50 @@ def test_reinstall_after_deferred_delete_survives_next_pre_init(
     assert bin_dir.is_dir()
     assert any(bin_dir.iterdir())
     assert stub_path.is_file()
+
+
+def test_delete_plugin_files_rolls_back_stub_and_bin_dir_on_config_write_error(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime.PLUGINS_CACHE["items"] = [
+        {
+            "id": "demo",
+            "name": "Demo",
+            "filename": "DemoPlugin.py",
+            "version": "1.0.0",
+            "latest_version": "1.0.0",
+        }
+    ]
+    content = b"NAME = 'Demo'\nVERSION = '1.0.0'\nUUID = '11111111-1111-1111-1111-111111111111'\nBIND_TO_PRE_INIT = []\n"
+    fake_resp = SimpleNamespace(
+        status_code=200,
+        headers={"Content-Type": "text/plain", "X-File-SHA256": hashlib.sha256(content).hexdigest()},
+        content=content,
+    )
+    monkeypatch.setattr(installer, "get_plugins", lambda: runtime.PLUGINS_CACHE["items"])
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
+
+    cardinal = make_fake_cardinal()
+    ok, _msg = installer.download_plugin(cardinal, "demo", None, SimpleNamespace(id=42, username="u"))
+    assert ok is True
+
+    installed_info = storage.load_data()["installed"]["demo"]
+    bin_dir = Path(installed_info["bin_dir"])
+    stub_path = Path(installed_info["stub_path"])
+    expected_stub_bytes = stub_path.read_bytes()
+
+    monkeypatch.setattr(
+        installer,
+        "update_data",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    with pytest.raises(OSError, match="disk full"):
+        installer.delete_plugin_files("demo")
+
+    assert stub_path.is_file()
+    assert stub_path.read_bytes() == expected_stub_bytes
+    assert bin_dir.is_dir()
+    assert any(bin_dir.iterdir())
+    assert list((Path(runtime.PATHS.plugins_dir) / "w1bbex").glob(".del_*")) == []
+    assert "demo" in storage.load_data().get("installed", {})
+

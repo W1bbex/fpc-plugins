@@ -46,6 +46,7 @@ from .runtime import (
     UUID as HUB_UUID,
 )
 from .storage import (
+    _is_within_managed_plugins_dir,
     atomic_write_bytes,
     clear_pending_deletion,
     load_data,
@@ -734,6 +735,25 @@ def download_and_update_hub(target_path: Optional[str] = None, *, force: bool = 
     return True, "W1bbex HUB успешно обновлен!"
 
 
+def _rollback_delete_files(
+    stub_path: Optional[str],
+    stub_bytes: Optional[bytes],
+    bin_dir: Optional[str],
+    staged_bin_dir: Optional[str],
+) -> None:
+    """Restore removed stub and staged plugin directory when config update fails."""
+    if staged_bin_dir and bin_dir and os.path.exists(staged_bin_dir) and not os.path.exists(bin_dir):
+        try:
+            os.rename(staged_bin_dir, bin_dir)
+        except OSError:
+            logger.warning("Rollback failed restoring plugin dir %s from %s", bin_dir, staged_bin_dir, exc_info=True)
+    if stub_path and stub_bytes is not None and not os.path.exists(stub_path):
+        try:
+            atomic_write_bytes(stub_path, stub_bytes)
+        except OSError:
+            logger.warning("Rollback failed restoring loader stub %s", stub_path, exc_info=True)
+
+
 def delete_plugin_files(plugin_name: str) -> dict[str, Any]:
     """Remove Hub loader stub, delete or defer plugin binaries, and preserve license/user storage."""
     with PLUGIN_FS_LOCK:
@@ -749,12 +769,45 @@ def delete_plugin_files(plugin_name: str) -> dict[str, Any]:
         stub_path = info.get("stub_path")
         bin_dir = info.get("bin_dir")
 
+        stub_bytes: Optional[bytes] = None
+        if isinstance(stub_path, str) and stub_path and os.path.isfile(stub_path):
+            try:
+                with open(stub_path, "rb") as sf:
+                    stub_bytes = sf.read()
+            except OSError:
+                stub_bytes = None
+
         stub_ok, denial_reason = remove_hub_stub(stub_path)
         if not stub_ok and denial_reason:
             return {"ok": False, "error": denial_reason}
 
-        locked = queue_pending_deletion(bin_dir)
-        update_data(lambda cur: (cur.get("installed") or {}).pop(plugin_name, None))
+        staged_bin_dir: Optional[str] = None
+        if isinstance(bin_dir, str) and bin_dir and os.path.exists(bin_dir) and _is_within_managed_plugins_dir(bin_dir):
+            abs_bin = os.path.abspath(bin_dir)
+            candidate_stage = os.path.join(
+                os.path.dirname(abs_bin),
+                f".del_{os.path.basename(abs_bin)}_{uuid.uuid4().hex[:8]}",
+            )
+            try:
+                os.rename(abs_bin, candidate_stage)
+                staged_bin_dir = candidate_stage
+            except OSError:
+                staged_bin_dir = None
+
+        try:
+            update_data(lambda cur: (cur.get("installed") or {}).pop(plugin_name, None))
+        except OSError:
+            _rollback_delete_files(stub_path, stub_bytes, bin_dir, staged_bin_dir)
+            raise
+
+        locked = False
+        delete_target = staged_bin_dir or (bin_dir if isinstance(bin_dir, str) and bin_dir and os.path.exists(bin_dir) else None)
+        if delete_target:
+            try:
+                locked = queue_pending_deletion(delete_target)
+            except OSError:
+                logger.warning("Failed queuing deletion for %s after config update", delete_target, exc_info=True)
+                locked = True
 
         return {
             "ok": True,
