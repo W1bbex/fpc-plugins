@@ -795,3 +795,44 @@ def test_reload_restarts_update_loop_survives_oserror_and_cancels_timer(
     if t2 is not None:
         t2.join(timeout=2)
     time.sleep(0.01)
+
+
+def test_post_init_cardinal_automatically_retries_notice_after_telegram_recovery(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cardinal = make_fake_cardinal(authorized_users={42})
+    storage.save_pending_restart(
+        {
+            "action": "hub",
+            "chat_id": 777,
+            "target_version": runtime.VERSION,
+        }
+    )
+
+    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(lifecycle, "POST_RESTART_INITIAL_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(lifecycle, "POST_RESTART_INTERNAL_RETRY_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(lifecycle, "POST_RESTART_RETRY_DELAYS_SECONDS", (0.02, 0.02))
+
+    attempts = 0
+    cleared = threading.Event()
+    real_clear = lifecycle.clear_pending_restart
+
+    def tracked_clear() -> None:
+        real_clear()
+        cleared.set()
+
+    def flaky_send(chat_id, text, **kw):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            raise RuntimeError("Telegram temporarily unavailable")
+        return SimpleNamespace(chat=SimpleNamespace(id=chat_id), text=text, message_id=505)
+
+    monkeypatch.setattr(lifecycle, "clear_pending_restart", tracked_clear)
+    cardinal.telegram.bot.send_message.side_effect = flaky_send
+
+    lifecycle.post_init_cardinal(cardinal)
+    assert cleared.wait(timeout=2.0)
+    assert attempts == 3
+    assert storage.peek_pending_restart(300) is None
