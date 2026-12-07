@@ -64,6 +64,9 @@ def _format_panel_http_trace(response: Optional[requests.Response]) -> str:
     return f"HTTP {trace}" if trace else ""
 
 
+_NON_IDEMPOTENT_ACTIONS = frozenset({"add", "refill", "cancel"})
+
+
 def _should_retry_panel_via_get(
     action: str,
     response: Optional[requests.Response],
@@ -71,9 +74,10 @@ def _should_retry_panel_via_get(
     invalid_json: bool,
     post_exception: Optional[Exception],
 ) -> bool:
-    # Never retry action=add except when the panel clearly rejected POST as a method.
-    # Timeout / ConnectionError / HTML after POST can mean the order already exists.
-    if action == "add":
+    # Never retry non-idempotent actions except when the panel clearly rejected POST as a method.
+    # Timeout / ConnectionError / HTML after POST can mean the action was already accepted.
+    normalized_action = str(action or "").strip().lower()
+    if normalized_action in _NON_IDEMPOTENT_ACTIONS:
         if post_exception is not None or response is None:
             return False
         return response.status_code in (405, 501)

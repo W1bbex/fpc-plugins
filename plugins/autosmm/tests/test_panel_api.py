@@ -328,3 +328,38 @@ class PanelApiHardeningTests(unittest.TestCase):
         self.assertEqual(serialized["order_id"], "ORD-99")
         self.assertEqual(serialized["quantity"], 100)
 
+    def test_refill_and_cancel_do_not_retry_with_get_on_network_or_invalid_response(self):
+        for action in ("refill", "cancel"):
+            for exc_cls in (panel_http.requests.exceptions.Timeout, panel_http.requests.exceptions.ConnectionError):
+                with self.subTest(action=action, exc=exc_cls.__name__):
+                    with (
+                        patch.object(panel_http.requests, "post", side_effect=exc_cls("network fail")),
+                        patch.object(panel_http.requests, "get") as get_mock,
+                    ):
+                        with self.assertRaises(exc_cls):
+                            panel_http._panel_api_request("https://example.invalid", {"action": action, "key": "test"})
+                    get_mock.assert_not_called()
+
+            html_resp = SimpleNamespace(status_code=200, text="<html>502 Bad Gateway</html>", json=lambda: (_ for _ in ()).throw(ValueError("not json")))
+            with self.subTest(action=action, case="invalid_json_html"):
+                with (
+                    patch.object(panel_http.requests, "post", return_value=html_resp),
+                    patch.object(panel_http.requests, "get") as get_mock,
+                ):
+                    res = panel_http._panel_api_request("https://example.invalid", {"action": action, "key": "test"})
+                self.assertIs(res, html_resp)
+                get_mock.assert_not_called()
+
+    def test_refill_and_cancel_use_get_only_when_post_method_is_rejected(self):
+        for action in ("refill", "cancel"):
+            for status_code in (405, 501):
+                with self.subTest(action=action, status_code=status_code):
+                    rejected = SimpleNamespace(status_code=status_code, text="", json=lambda: {})
+                    accepted = SimpleNamespace(status_code=200, text='{"ok": true}', json=lambda: {"ok": True})
+                    with (
+                        patch.object(panel_http.requests, "post", return_value=rejected),
+                        patch.object(panel_http.requests, "get", return_value=accepted) as get_mock,
+                    ):
+                        res = panel_http._panel_api_request("https://example.invalid", {"action": action, "key": "test"})
+                    self.assertIs(res, accepted)
+                    get_mock.assert_called_once()
