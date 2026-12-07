@@ -13,6 +13,9 @@ if TYPE_CHECKING:
 
 from .. import runtime as rt
 from ..models import (
+    get_effective_funpay_status as _get_effective_funpay_status,
+)
+from ..models import (
     is_order_refundedish as _is_order_refundedish,
 )
 from ..models import (
@@ -52,6 +55,9 @@ from .panel_status_parser import _build_status_result_from_entry
 STATUS_BATCH_SIZE = 50
 STATUS_BATCH_INTERVAL_SECONDS = 300
 INCORRECT_ORDER_ID_MAX_ATTEMPTS = 3
+COMPLETION_NOTIFY_MAX_RETRY_ATTEMPTS = 5
+COMPLETION_NOTIFY_RETRY_BASE_SECONDS = 60.0
+COMPLETION_NOTIFY_RETRY_MAX_SECONDS = 3600.0
 
 _STATUS_SEQ_LOCK = threading.RLock()
 _STATUS_SEQ_COUNTER = 0
@@ -559,6 +565,94 @@ def check_order_status(
     _sync_single_order_status(c, order_record)
 
 
+def _retry_pending_completion_notifications(
+    c: "Cardinal",
+    *,
+    app_state: Optional[rt.AppState] = None,
+    now_monotonic: Optional[float] = None,
+) -> int:
+    """Retry buyer completion notifications for completed open orders that failed to deliver."""
+    target_state = app_state if app_state is not None else rt.STATE
+    try:
+        all_orders = load_orders_data()
+    except (sqlite3.Error, OSError, ValueError) as ex:
+        rt.logger.error(f"Ошибка при загрузке orders для доотправки completion-уведомлений: {ex}")
+        return 0
+
+    candidates: List[Dict[str, Any]] = []
+    candidate_ids = set()
+    for order_record in all_orders:
+        if not isinstance(order_record, dict):
+            continue
+        order_id = str(order_record.get("order_id") or "").strip()
+        if not order_id:
+            continue
+        if str(order_record.get("status") or "").strip().lower() != "completed":
+            continue
+        if bool(order_record.get("completed_notification_sent", False)):
+            continue
+        if _is_order_refundedish(order_record) or _get_effective_funpay_status(order_record) != "open":
+            continue
+        if order_record.get("chat_id") in (None, ""):
+            continue
+        candidates.append(order_record)
+        candidate_ids.add(order_id)
+
+    with target_state.context_lock:
+        stale_ids = [oid for oid in target_state.completion_notify_retries if oid not in candidate_ids]
+        for stale_id in stale_ids:
+            target_state.completion_notify_retries.pop(stale_id, None)
+
+    if not candidates:
+        return 0
+
+    now_ts = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    delivered = 0
+    for order_record in candidates:
+        if not target_state.running or target_state.stop_event.is_set():
+            break
+        order_id = str(order_record.get("order_id") or "").strip()
+        with target_state.context_lock:
+            retry_info = dict(target_state.completion_notify_retries.get(order_id) or {})
+        prev_attempts = int(retry_info.get("attempts", 0) or 0)
+        if prev_attempts >= COMPLETION_NOTIFY_MAX_RETRY_ATTEMPTS:
+            continue
+        if now_ts < float(retry_info.get("next_retry_at", 0.0) or 0.0):
+            continue
+
+        sent = _send_completion_notification_if_needed(c, order_record)
+        if sent is True or bool(order_record.get("completed_notification_sent", False)):
+            with target_state.context_lock:
+                target_state.completion_notify_retries.pop(order_id, None)
+            delivered += 1
+            continue
+
+        latest = get_order_data(order_id)
+        if (
+            latest is None
+            or bool(latest.get("completed_notification_sent", False))
+            or _is_order_refundedish(latest)
+            or _get_effective_funpay_status(latest) != "open"
+            or str(latest.get("status") or "").strip().lower() != "completed"
+        ):
+            with target_state.context_lock:
+                target_state.completion_notify_retries.pop(order_id, None)
+            continue
+
+        attempts = prev_attempts + 1
+        backoff = min(
+            COMPLETION_NOTIFY_RETRY_MAX_SECONDS,
+            COMPLETION_NOTIFY_RETRY_BASE_SECONDS * (2 ** max(0, attempts - 1)),
+        )
+        with target_state.context_lock:
+            target_state.completion_notify_retries[order_id] = {
+                "attempts": attempts,
+                "next_retry_at": now_ts + backoff,
+            }
+
+    return delivered
+
+
 def start_order_checking(
     c: "Cardinal",
     *,
@@ -577,6 +671,13 @@ def start_order_checking(
     last_funpay_status_sync_ts = time.time()
 
     while target_state.running and not target_state.stop_event.is_set():
+        try:
+            _retry_pending_completion_notifications(c, app_state=target_state)
+        except Exception as ex:
+            rt.logger.error(f"Ошибка при повторной отправке completion-уведомлений: {ex}")
+        if not target_state.running or target_state.stop_event.is_set():
+            break
+
         try:
             _check_pending_orders_batch(c, app_state=target_state)
         except Exception as ex:

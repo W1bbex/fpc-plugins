@@ -1063,3 +1063,126 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     call_currency = profit_spy.call_args[0][2]
                     self.assertEqual(call_currency, "USD")
 
+    def test_retry_pending_completion_notifications_delivers_after_transient_send_failure(self):
+        import os
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            test_db = os.path.join(tmp_dir, "test.db")
+            db.init_db(test_db)
+            with mock.patch.object(rt.PATHS, "db_path", test_db):
+                db_orders.upsert_order(
+                    chat_id=777,
+                    order_id="FP-COMP-RETRY",
+                    panel_order_id=901,
+                    status="completed",
+                    chistota=0.0,
+                    customer_url="https://t.me/ch",
+                    quantity=100,
+                    service_number=1,
+                    funpay_status="open",
+                )
+                db_orders.upsert_order(
+                    chat_id=778,
+                    order_id="FP-COMP-CLOSED",
+                    panel_order_id=902,
+                    status="completed",
+                    chistota=0.0,
+                    customer_url="https://t.me/ch",
+                    quantity=100,
+                    service_number=1,
+                    funpay_status="closed",
+                )
+                db_orders.upsert_order(
+                    chat_id=779,
+                    order_id="FP-COMP-REF",
+                    panel_order_id=903,
+                    status="completed",
+                    chistota=0.0,
+                    customer_url="https://t.me/ch",
+                    quantity=100,
+                    service_number=1,
+                    funpay_status="refunded",
+                )
+
+                state = rt.AppState(running=True)
+                sent = []
+                should_fail = True
+
+                def fake_send(cid, text):
+                    if should_fail:
+                        raise RuntimeError("temporary FunPay error")
+                    sent.append((cid, text))
+
+                fake_c = SimpleNamespace(send_message=fake_send)
+
+                delivered_1 = orders._retry_pending_completion_notifications(
+                    fake_c, app_state=state, now_monotonic=100.0
+                )
+                self.assertEqual(delivered_1, 0)
+                self.assertFalse(db_orders.get_order("FP-COMP-RETRY")["completed_notification_sent"])
+                self.assertEqual(state.completion_notify_retries["FP-COMP-RETRY"]["attempts"], 1)
+
+                # Before backoff expires, no retry should happen even if sending would succeed.
+                should_fail = False
+                delivered_early = orders._retry_pending_completion_notifications(
+                    fake_c, app_state=state, now_monotonic=110.0
+                )
+                self.assertEqual(delivered_early, 0)
+                self.assertEqual(sent, [])
+
+                # After backoff expires, notification is delivered once and state is cleared.
+                delivered_2 = orders._retry_pending_completion_notifications(
+                    fake_c, app_state=state, now_monotonic=170.0
+                )
+                self.assertEqual(delivered_2, 1)
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(sent[0][0], 777)
+                self.assertTrue(db_orders.get_order("FP-COMP-RETRY")["completed_notification_sent"])
+                self.assertNotIn("FP-COMP-RETRY", state.completion_notify_retries)
+
+                # Subsequent pass must not duplicate.
+                delivered_3 = orders._retry_pending_completion_notifications(
+                    fake_c, app_state=state, now_monotonic=500.0
+                )
+                self.assertEqual(delivered_3, 0)
+                self.assertEqual(len(sent), 1)
+
+    def test_retry_pending_completion_notifications_respects_max_retry_attempts(self):
+        import os
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            test_db = os.path.join(tmp_dir, "test.db")
+            db.init_db(test_db)
+            with mock.patch.object(rt.PATHS, "db_path", test_db):
+                db_orders.upsert_order(
+                    chat_id=888,
+                    order_id="FP-COMP-MAX",
+                    panel_order_id=904,
+                    status="completed",
+                    chistota=0.0,
+                    customer_url="https://t.me/ch",
+                    quantity=100,
+                    service_number=1,
+                    funpay_status="open",
+                )
+                state = rt.AppState(running=True)
+                attempts_seen = 0
+
+                def always_fail(cid, text):
+                    nonlocal attempts_seen
+                    attempts_seen += 1
+                    raise RuntimeError("persistent error")
+
+                fake_c = SimpleNamespace(send_message=always_fail)
+                now_ts = 0.0
+                for _ in range(orders.COMPLETION_NOTIFY_MAX_RETRY_ATTEMPTS + 3):
+                    orders._retry_pending_completion_notifications(
+                        fake_c, app_state=state, now_monotonic=now_ts
+                    )
+                    now_ts += orders.COMPLETION_NOTIFY_RETRY_MAX_SECONDS + 10.0
+
+                self.assertEqual(attempts_seen, orders.COMPLETION_NOTIFY_MAX_RETRY_ATTEMPTS)
+                self.assertFalse(db_orders.get_order("FP-COMP-MAX")["completed_notification_sent"])
+

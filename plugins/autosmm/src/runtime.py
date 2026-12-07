@@ -106,6 +106,7 @@ class AppState:
     lot_mapping: Dict[str, Any] = field(default_factory=dict)
     waiting_for_link: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     buyer_order_selection: Dict[str, str] = field(default_factory=dict)
+    completion_notify_retries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -432,6 +433,7 @@ def clear_memory_contexts(
     with target_state.context_lock:
         target_state.waiting_for_link.clear()
         target_state.buyer_order_selection.clear()
+        target_state.completion_notify_retries.clear()
     with target_ui.context_lock:
         for container in (
             target_ui.lot_page_context,

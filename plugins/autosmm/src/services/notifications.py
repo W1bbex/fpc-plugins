@@ -325,17 +325,17 @@ def send_order_started_notification(
         rt.logger.error(f"Ошибка при отправке уведомления о начале заказа: {exc}")
 
 
-def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -> None:
+def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -> bool:
     """Notify buyer in FunPay chat once a completed order awaits confirmation."""
     if not order_record:
-        return
+        return False
     if str(order_record.get("status", "") or "").lower() != "completed":
-        return
+        return False
     if bool(order_record.get("completed_notification_sent", False)):
-        return
+        return False
     order_id_funpay = str(order_record.get("order_id") or "").strip()
     if not order_id_funpay:
-        return
+        return False
 
     claimed, latest_snapshot = db_orders.claim_completion_notification(order_id_funpay)
     if not claimed:
@@ -348,13 +348,13 @@ def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -
                 f"funpay_status={get_effective_funpay_status(latest_snapshot)}, "
                 f"sent={order_record['completed_notification_sent']}"
             )
-        return
+        return False
 
     active_record = latest_snapshot or order_record
     buyer_chat_id = active_record.get("chat_id")
     if buyer_chat_id in (None, ""):
         update_order_fields(order_id_funpay, completed_notification_sent=False)
-        return
+        return False
     panel_order_id = active_record.get("id_zakaz")
     cfg = load_config()
     template_text = (cfg.get("messages") or {}).get("after_completed") or DEFAULT_AFTER_COMPLETED_TEMPLATE
@@ -375,12 +375,14 @@ def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -
         rt.logger.info(
             f"Уведомление о завершении отправлено покупателю {buyer_chat_id} (заказ #{panel_order_id})."
         )
+        return True
     except Exception as exc:
         update_order_fields(order_id_funpay, completed_notification_sent=False)
         order_record["completed_notification_sent"] = False
         rt.logger.error(
             f"Не удалось отправить уведомление о завершении для заказа #{order_id_funpay}: {exc}"
         )
+        return False
 
 
 def _send_lot_match_manual_alert(
