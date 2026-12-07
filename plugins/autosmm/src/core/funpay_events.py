@@ -175,7 +175,13 @@ def _handle_buyer_refill_command(
     found = _resolve_buyer_command_order(c, match.group(1).strip(), msg_author_id, msg_chat_id)
     if not found:
         return True
-    if _apply_refund_gate(c, found, notify_chat_id=msg_chat_id, force_check=True):
+    if _apply_refund_gate(
+        c,
+        found,
+        notify_chat_id=msg_chat_id,
+        force_check=True,
+        block_on_error=True,
+    ):
         return True
 
     panel_order_id = _get_panel_order_id(found)

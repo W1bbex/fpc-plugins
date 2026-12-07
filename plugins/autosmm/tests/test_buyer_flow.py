@@ -996,6 +996,49 @@ class BuyerFlowEdgeTests(unittest.TestCase):
             if orig_events_mod is not None:
                 sys.modules["src.core.funpay_events"] = orig_events_mod
 
+    def test_refill_command_blocks_fail_closed_when_funpay_check_fails(self):
+        import importlib
+
+        sent_buyer = []
+        cardinal = SimpleNamespace(
+            account=SimpleNamespace(get_order=mock.MagicMock(side_effect=RuntimeError("FunPay timeout"))),
+            send_message=lambda cid, text: sent_buyer.append((cid, text)),
+        )
+        stubs = self._build_fake_funpay_modules() if "FunPayAPI" not in sys.modules else {}
+        orig_events_mod = sys.modules.pop("src.core.funpay_events", None)
+        try:
+            with mock.patch.dict(sys.modules, stubs):
+                funpay_events = importlib.import_module("src.core.funpay_events")
+                with (
+                    mock.patch.object(
+                        funpay_events,
+                        "_resolve_buyer_command_order",
+                        return_value={
+                            "order_id": "FP-REF-ERR",
+                            "buyer_id": 55,
+                            "chat_id": 550,
+                            "id_zakaz": 321,
+                            "service_number": 1,
+                            "status": "completed",
+                            "funpay_status": "open",
+                        },
+                    ),
+                    mock.patch.object(
+                        funpay_events,
+                        "load_config",
+                        return_value={"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "KEY123456"}}},
+                    ),
+                    mock.patch.object(funpay_events, "_panel_api_json") as panel_json_mock,
+                ):
+                    handled = funpay_events._handle_buyer_refill_command(cardinal, "рефилл 321", 55, 550)
+                self.assertTrue(handled)
+                panel_json_mock.assert_not_called()
+                self.assertTrue(any(cid == 550 and "временно недоступен" in txt for cid, txt in sent_buyer))
+        finally:
+            sys.modules.pop("src.core.funpay_events", None)
+            if orig_events_mod is not None:
+                sys.modules["src.core.funpay_events"] = orig_events_mod
+
     def test_buyer_flow_link_command_recovers_paused_and_waiting_confirm_orders(self):
         from src.storage import db, db_orders
 
