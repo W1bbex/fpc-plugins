@@ -893,3 +893,62 @@ def test_installer_rollback_restores_config_metadata_on_failure(isolated_hub: Pa
     cfg2 = storage.load_data()
     assert "fresh_plugin" not in cfg2.get("installed", {})
 
+
+def test_reinstall_after_deferred_delete_survives_next_pre_init(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime.PLUGINS_CACHE["items"] = [
+        {
+            "id": "demo",
+            "name": "Demo",
+            "filename": "DemoPlugin.py",
+            "version": "1.0.0",
+            "latest_version": "1.0.0",
+        }
+    ]
+    content = b"NAME = 'Demo'\nVERSION = '1.0.0'\nUUID = '11111111-1111-1111-1111-111111111111'\nBIND_TO_PRE_INIT = []\n"
+    fake_resp = SimpleNamespace(
+        status_code=200,
+        headers={"Content-Type": "text/plain", "X-File-SHA256": hashlib.sha256(content).hexdigest()},
+        content=content,
+    )
+    monkeypatch.setattr(installer, "get_plugins", lambda: runtime.PLUGINS_CACHE["items"])
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
+
+    cardinal = make_fake_cardinal()
+    tg_user = SimpleNamespace(id=42, username="u")
+    ok, _msg = installer.download_plugin(cardinal, "demo", None, tg_user)
+    assert ok is True
+
+    installed_info = storage.load_data()["installed"]["demo"]
+    bin_dir = Path(installed_info["bin_dir"])
+    stub_path = Path(installed_info["stub_path"])
+
+    # Simulate locked plugin directory during uninstall before Cardinal restart
+    monkeypatch.setattr(
+        installer.os,
+        "rename",
+        lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("locked dir")),
+    )
+    monkeypatch.setattr(
+        storage.shutil,
+        "rmtree",
+        lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("locked dir")),
+    )
+    del_res = installer.delete_plugin_files("demo")
+    assert del_res["ok"] is True
+    assert del_res["bin_deferred"] is True
+    assert Path(runtime.PATHS.pending_delete_file).exists()
+
+    # Lock clears and user reinstalls before restart into the same plugin directory
+    monkeypatch.undo()
+    monkeypatch.setattr(installer, "get_plugins", lambda: runtime.PLUGINS_CACHE["items"])
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
+    ok2, _msg2 = installer.download_plugin(cardinal, "demo", None, tg_user)
+    assert ok2 is True
+
+    # Next PRE_INIT runs process_pending_deletions() -> must NOT delete reinstalled files
+    storage.process_pending_deletions()
+    assert bin_dir.is_dir()
+    assert any(bin_dir.iterdir())
+    assert stub_path.is_file()

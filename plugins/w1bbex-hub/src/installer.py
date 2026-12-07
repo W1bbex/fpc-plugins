@@ -47,6 +47,7 @@ from .runtime import (
 )
 from .storage import (
     atomic_write_bytes,
+    clear_pending_deletion,
     load_data,
     queue_pending_deletion,
     update_data,
@@ -552,6 +553,11 @@ def _commit_installed_plugin(
             old_entry,
         )
         ctx.persisted_installed = True
+
+        try:
+            clear_pending_deletion(plugin_dir)
+        except OSError:
+            logger.warning("Failed clearing pending deletion for %s", plugin_dir, exc_info=True)
 
         clean_old_plugin(plugin_name, new_stub_path=loader_path, old_stub_path=old_stub)
         if old_bin_dir and os.path.normcase(os.path.abspath(old_bin_dir)) != os.path.normcase(

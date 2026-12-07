@@ -9,7 +9,7 @@ import tempfile
 import time
 from typing import Any, Callable, Optional
 
-from .runtime import DATA_LOCK, DELETE_LOCK, PATHS, logger
+from .runtime import DATA_LOCK, DELETE_LOCK, PATHS, PLUGIN_FS_LOCK, logger
 
 
 def atomic_write_bytes(target_path: str, content: bytes) -> None:
@@ -39,6 +39,13 @@ def atomic_write_json(target_path: str, payload: Any) -> None:
     atomic_write_bytes(target_path, raw)
 
 
+def _normalize_managed_dir(target_path: Optional[str]) -> str:
+    """Normalize a managed plugin directory path for case- and symlink-safe comparison."""
+    if not target_path or not isinstance(target_path, str):
+        return ""
+    return os.path.normcase(os.path.realpath(os.path.abspath(target_path)))
+
+
 def _is_within_managed_plugins_dir(target_path: Optional[str]) -> bool:
     """Return True only when target_path points to a subdirectory inside plugins/w1bbex/."""
     if not target_path or not isinstance(target_path, str):
@@ -52,40 +59,86 @@ def _is_within_managed_plugins_dir(target_path: Optional[str]) -> bool:
     return common == w1bbex_root and target_real != w1bbex_root
 
 
+def clear_pending_deletion(target_dir: Optional[str]) -> bool:
+    """Remove target_dir from pending_delete.json when reinstalled before restart."""
+    target_norm = _normalize_managed_dir(target_dir)
+    if not target_norm:
+        return False
+    pending_file = PATHS.pending_delete_file
+    with PLUGIN_FS_LOCK:
+        with DELETE_LOCK:
+            if not os.path.exists(pending_file):
+                return False
+            try:
+                with open(pending_file, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                pending = [p for p in loaded if isinstance(p, str)] if isinstance(loaded, list) else []
+            except (OSError, ValueError):
+                logger.warning("Failed reading pending deletions file while clearing %s", target_dir, exc_info=True)
+                return False
+
+            remaining = [p for p in pending if _normalize_managed_dir(p) != target_norm]
+            if len(remaining) == len(pending):
+                return False
+            if remaining:
+                atomic_write_json(pending_file, remaining)
+            elif os.path.exists(pending_file):
+                os.remove(pending_file)
+            logger.info("Cleared deferred deletion entry for reinstalled folder: %s", target_dir)
+            return True
+
+
 def process_pending_deletions() -> None:
     """Retry removing plugin directories deferred while binary files were locked."""
     pending_file = PATHS.pending_delete_file
-    with DELETE_LOCK:
-        if not os.path.exists(pending_file):
-            return
-        try:
-            with open(pending_file, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            pending = loaded if isinstance(loaded, list) else []
-        except (OSError, ValueError):
-            logger.exception("Failed reading pending deletions file: %s", pending_file)
-            return
+    with PLUGIN_FS_LOCK:
+        with DELETE_LOCK:
+            if not os.path.exists(pending_file):
+                return
+            try:
+                with open(pending_file, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                pending = loaded if isinstance(loaded, list) else []
+            except (OSError, ValueError):
+                logger.exception("Failed reading pending deletions file: %s", pending_file)
+                return
 
-        still_pending: list[str] = []
-        for path in pending:
-            if isinstance(path, str) and path and os.path.exists(path):
-                if not _is_within_managed_plugins_dir(path):
-                    logger.warning("Refusing deferred deletion outside plugins/w1bbex/: %s", path)
-                    continue
-                try:
-                    shutil.rmtree(path)
-                    logger.info("Removed deferred plugin folder: %s", path)
-                except OSError as exc:
-                    logger.warning("Deferred folder still locked (%s): %s", path, exc)
-                    still_pending.append(path)
+            try:
+                data = load_data()
+            except OSError:
+                logger.exception("Failed loading Hub config before pending deletions")
+                return
+            raw_installed = data.get("installed")
+            installed = raw_installed if isinstance(raw_installed, dict) else {}
+            active_bin_dirs = {
+                _normalize_managed_dir(entry.get("bin_dir"))
+                for entry in installed.values()
+                if isinstance(entry, dict) and entry.get("bin_dir")
+            }
 
-        try:
-            if still_pending:
-                atomic_write_json(pending_file, still_pending)
-            elif os.path.exists(pending_file):
-                os.remove(pending_file)
-        except OSError:
-            logger.exception("Failed updating pending deletions file")
+            still_pending: list[str] = []
+            for path in pending:
+                if isinstance(path, str) and path and os.path.exists(path):
+                    if _normalize_managed_dir(path) in active_bin_dirs:
+                        logger.info("Skipping deferred deletion for active plugin folder: %s", path)
+                        continue
+                    if not _is_within_managed_plugins_dir(path):
+                        logger.warning("Refusing deferred deletion outside plugins/w1bbex/: %s", path)
+                        continue
+                    try:
+                        shutil.rmtree(path)
+                        logger.info("Removed deferred plugin folder: %s", path)
+                    except OSError as exc:
+                        logger.warning("Deferred folder still locked (%s): %s", path, exc)
+                        still_pending.append(path)
+
+            try:
+                if still_pending:
+                    atomic_write_json(pending_file, still_pending)
+                elif os.path.exists(pending_file):
+                    os.remove(pending_file)
+            except OSError:
+                logger.exception("Failed updating pending deletions file")
 
 
 def queue_pending_deletion(target_dir: Optional[str]) -> bool:

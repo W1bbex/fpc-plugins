@@ -135,3 +135,36 @@ def test_load_data_propagates_oserror_without_wiping_or_renaming_config(
     monkeypatch.undo()
     assert list(Path(runtime.PATHS.hub_folder).glob("config.json.corrupt.*")) == []
     assert storage.load_data() == original
+
+
+def test_reinstall_clears_pending_deletion_and_protects_active_folder(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin_dir = Path(runtime.PATHS.plugins_dir) / "w1bbex" / "demo"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    plugin_file = plugin_dir / "Demo.py"
+    plugin_file.write_text("# demo plugin", encoding="utf-8")
+
+    monkeypatch.setattr(
+        storage.shutil,
+        "rmtree",
+        lambda _path: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+    assert storage.queue_pending_deletion(str(plugin_dir)) is True
+    assert Path(runtime.PATHS.pending_delete_file).exists()
+
+    assert storage.clear_pending_deletion(str(plugin_dir)) is True
+    assert not Path(runtime.PATHS.pending_delete_file).exists()
+
+    # Defense-in-depth: even if pending_delete.json still lists an active bin_dir, process_pending_deletions skips it.
+    monkeypatch.undo()
+    storage.atomic_write_json(runtime.PATHS.pending_delete_file, [str(plugin_dir)])
+    storage.update_data(
+        lambda d: d.setdefault("installed", {}).__setitem__(
+            "demo",
+            {"name": "Demo", "version": "1.0.0", "bin_dir": str(plugin_dir)},
+        )
+    )
+    storage.process_pending_deletions()
+    assert plugin_file.exists()
+    assert not Path(runtime.PATHS.pending_delete_file).exists()
