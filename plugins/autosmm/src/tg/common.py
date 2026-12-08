@@ -165,17 +165,26 @@ def _edit_screen_if_revision_matches(
 def _is_delete_confirm_grace_active(chat_id: Any, *, ui: Optional[rt.UiCache] = None) -> bool:
     target_ui = ui if ui is not None else rt.UI
     try:
-        return time.time() < float(target_ui.delete_confirm_grace_until.get(int(chat_id), 0) or 0)
+        key = int(chat_id)
     except (TypeError, ValueError):
         return False
+    with target_ui.context_lock:
+        try:
+            return time.time() < float(target_ui.delete_confirm_grace_until.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            return False
 
 
 def _set_delete_confirm_grace(chat_id: Any, seconds: int = 30, *, ui: Optional[rt.UiCache] = None) -> None:
     target_ui = ui if ui is not None else rt.UI
     try:
-        target_ui.delete_confirm_grace_until[int(chat_id)] = time.time() + int(seconds or 30)
+        key = int(chat_id)
+        until = time.time() + int(seconds or 30)
     except (TypeError, ValueError) as exc:
         rt.logger.debug(f"Invalid chat_id/seconds for delete confirm grace: {exc}")
+        return
+    with target_ui.context_lock:
+        target_ui.delete_confirm_grace_until[key] = until
 
 
 def _truncate_button_text(value: Any, limit: int = 48) -> str:
@@ -195,13 +204,15 @@ def _not_configured(value: Any) -> str:
 def _set_lot_page_context(chat_id: int, page: int, *, ui: Optional[rt.UiCache] = None) -> int:
     target_ui = ui if ui is not None else rt.UI
     page = max(0, int(page or 0))
-    target_ui.lot_page_context[int(chat_id)] = page
+    with target_ui.context_lock:
+        target_ui.lot_page_context[int(chat_id)] = page
     return page
 
 
 def _get_lot_page_context(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> int:
     target_ui = ui if ui is not None else rt.UI
-    return max(0, int(target_ui.lot_page_context.get(int(chat_id), 0) or 0))
+    with target_ui.context_lock:
+        return max(0, int(target_ui.lot_page_context.get(int(chat_id), 0) or 0))
 
 
 def _clear_step_handler(chat_id: int, *, state: Optional[rt.AppState] = None) -> None:
@@ -221,17 +232,20 @@ def _set_lot_card_context(
     ui: Optional[rt.UiCache] = None,
 ) -> None:
     target_ui = ui if ui is not None else rt.UI
-    target_ui.lot_card_context[int(chat_id)] = {
-        "lot_key": lot_key,
-        "back_callback": back_callback,
-        "back_label": back_label,
-        "created_ts": time.time(),
-    }
+    with target_ui.context_lock:
+        target_ui.lot_card_context[int(chat_id)] = {
+            "lot_key": lot_key,
+            "back_callback": back_callback,
+            "back_label": back_label,
+            "created_ts": time.time(),
+        }
 
 
 def _get_lot_card_context(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> Optional[Dict[str, Any]]:
     target_ui = ui if ui is not None else rt.UI
-    return target_ui.lot_card_context.get(int(chat_id))
+    with target_ui.context_lock:
+        raw = target_ui.lot_card_context.get(int(chat_id))
+        return dict(raw) if isinstance(raw, dict) else None
 
 
 def _set_lot_input_state(
@@ -247,28 +261,33 @@ def _set_lot_input_state(
     target_ui = ui if ui is not None else rt.UI
     rt.prune_stale_contexts(ui=target_ui)
     card_ctx = _get_lot_card_context(chat_id, ui=target_ui) or {}
-    target_ui.lot_input_states[int(chat_id)] = {
-        "mode": mode,
-        "lot_key": lot_key,
-        "from": "lot_card",
-        "back_target": card_ctx.get("back_callback") or "asmm:lot_settings",
-        "back_label": card_ctx.get("back_label") or "◀️ Назад",
-        "page": _get_lot_page_context(chat_id, ui=target_ui),
-        "prompt_text": prompt_text,
-        "next_handler": next_handler,
-        "initiator_user_id": initiator_user_id,
-        "created_ts": time.time(),
-    }
+    page_val = _get_lot_page_context(chat_id, ui=target_ui)
+    with target_ui.context_lock:
+        target_ui.lot_input_states[int(chat_id)] = {
+            "mode": mode,
+            "lot_key": lot_key,
+            "from": "lot_card",
+            "back_target": card_ctx.get("back_callback") or "asmm:lot_settings",
+            "back_label": card_ctx.get("back_label") or "◀️ Назад",
+            "page": page_val,
+            "prompt_text": prompt_text,
+            "next_handler": next_handler,
+            "initiator_user_id": initiator_user_id,
+            "created_ts": time.time(),
+        }
 
 
 def _get_lot_input_state(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> Optional[Dict[str, Any]]:
     target_ui = ui if ui is not None else rt.UI
-    return target_ui.lot_input_states.get(int(chat_id))
+    with target_ui.context_lock:
+        raw = target_ui.lot_input_states.get(int(chat_id))
+        return dict(raw) if isinstance(raw, dict) else None
 
 
 def _clear_lot_input_state(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> None:
     target_ui = ui if ui is not None else rt.UI
-    target_ui.lot_input_states.pop(int(chat_id), None)
+    with target_ui.context_lock:
+        target_ui.lot_input_states.pop(int(chat_id), None)
 
 
 def _set_ui_input_state(
@@ -283,32 +302,38 @@ def _set_ui_input_state(
 ) -> None:
     target_ui = ui if ui is not None else rt.UI
     rt.prune_stale_contexts(ui=target_ui)
-    target_ui.ui_input_states[int(chat_id)] = {
-        "prompt_text": prompt_text,
-        "next_handler": next_handler,
-        "handler_args": tuple(handler_args),
-        "back_target": back_target,
-        "cancel_target": cancel_target,
-        "initiator_user_id": initiator_user_id,
-        "created_ts": time.time(),
-    }
+    with target_ui.context_lock:
+        target_ui.ui_input_states[int(chat_id)] = {
+            "prompt_text": prompt_text,
+            "next_handler": next_handler,
+            "handler_args": tuple(handler_args),
+            "back_target": back_target,
+            "cancel_target": cancel_target,
+            "initiator_user_id": initiator_user_id,
+            "created_ts": time.time(),
+        }
 
 
 def _get_ui_input_state(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> Optional[Dict[str, Any]]:
     target_ui = ui if ui is not None else rt.UI
-    return target_ui.ui_input_states.get(int(chat_id))
+    with target_ui.context_lock:
+        raw = target_ui.ui_input_states.get(int(chat_id))
+        return dict(raw) if isinstance(raw, dict) else None
 
 
 def _clear_ui_input_state(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> None:
     target_ui = ui if ui is not None else rt.UI
-    target_ui.ui_input_states.pop(int(chat_id), None)
+    with target_ui.context_lock:
+        target_ui.ui_input_states.pop(int(chat_id), None)
 
 
 def _clear_navigation_states(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> None:
     target_ui = ui if ui is not None else rt.UI
-    _clear_lot_input_state(chat_id, ui=target_ui)
-    _clear_ui_input_state(chat_id, ui=target_ui)
-    target_ui.lot_card_context.pop(int(chat_id), None)
+    key = int(chat_id)
+    with target_ui.context_lock:
+        target_ui.lot_input_states.pop(key, None)
+        target_ui.ui_input_states.pop(key, None)
+        target_ui.lot_card_context.pop(key, None)
 
 
 def _clear_autosmm_memory_contexts(

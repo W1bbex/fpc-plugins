@@ -456,12 +456,13 @@ def show_allowed_websites_list(
     per_page = 8
     total_pages = max(1, ((len(valid_links) - 1) // per_page) + 1) if valid_links else 1
     chat_id = int(raw_chat_id)
-    if page is None:
-        raw_page = int(rt.UI.website_page_context.get(chat_id, 0) or 0) if preserve_page else 0
-    else:
-        raw_page = int(page or 0)
-    current_page = max(0, min(raw_page, total_pages - 1))
-    rt.UI.website_page_context[chat_id] = current_page
+    with rt.UI.context_lock:
+        if page is None:
+            raw_page = int(rt.UI.website_page_context.get(chat_id, 0) or 0) if preserve_page else 0
+        else:
+            raw_page = int(page or 0)
+        current_page = max(0, min(raw_page, total_pages - 1))
+        rt.UI.website_page_context[chat_id] = current_page
 
     start = current_page * per_page
     end = start + per_page
@@ -526,7 +527,11 @@ def _nav_sites_page(call: types.CallbackQuery, target: str) -> None:
     try:
         page = int(str(target or "").rsplit("_", 1)[-1])
     except ValueError:
-        page = int(rt.UI.website_page_context.get(chat_id, 0) or 0) if chat_id is not None else 0
+        if chat_id is not None:
+            with rt.UI.context_lock:
+                page = int(rt.UI.website_page_context.get(chat_id, 0) or 0)
+        else:
+            page = 0
     show_allowed_websites_list(call, page=page)
 
 
@@ -589,7 +594,8 @@ def remove_website_prompt(call: types.CallbackQuery) -> None:
         _delete_allowed_website_and_refresh(call, site_to_remove)
         return
     _safe_answer_callback(call)
-    back_page = max(0, int(rt.UI.website_page_context.get(chat_id, 0) or 0))
+    with rt.UI.context_lock:
+        back_page = max(0, int(rt.UI.website_page_context.get(chat_id, 0) or 0))
     kb_ = _inline_kb(
         ("✅ Удалить", _encode_callback_value("asmm:confirm_delete_website_", site_to_remove)),
         ("◀️ Назад", f"asmm:sites_page_{back_page}"),
@@ -627,7 +633,8 @@ def return_to_settings(call: types.CallbackQuery) -> None:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None:
         return
-    rt.UI.search_result_context.pop(int(chat_id), None)
+    with rt.UI.context_lock:
+        rt.UI.search_result_context.pop(int(chat_id), None)
     _clear_screen_state(call)
     _open_main_settings_menu(chat_id, message_id=message_id)
 

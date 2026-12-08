@@ -1463,6 +1463,53 @@ class TgUiHardeningTests(unittest.TestCase):
         finally:
             rt.STATE.cardinal_instance = orig_cardinal
 
+    def test_ui_context_helpers_tolerate_concurrent_prune_under_lock(self):
+        import threading
+
+        orig_bot = rt.STATE.bot
+        errors = []
+        try:
+            rt.STATE.bot = types.SimpleNamespace(
+                clear_step_handler_by_chat_id=lambda cid: None,
+                send_message=lambda *a, **kw: None,
+                edit_message_text=lambda *a, **kw: None,
+                register_next_step_handler=lambda *a, **kw: None,
+            )
+
+            def writer(worker_id: int) -> None:
+                try:
+                    for step in range(40):
+                        cid = (worker_id * 100) + step
+                        common._set_lot_card_context(cid, f"lot_{step}", "back", "Назад")
+                        common._set_lot_input_state(cid, f"lot_{step}", "name", "prompt", lambda m: None)
+                        common._set_ui_input_state(cid, "prompt", lambda m: None)
+                        common._get_lot_card_context(cid)
+                        common._get_lot_input_state(cid)
+                        common._get_ui_input_state(cid)
+                        common._set_delete_confirm_grace(cid, 30)
+                        common._is_delete_confirm_grace_active(cid)
+                        common._clear_navigation_states(cid)
+                except Exception as exc:
+                    errors.append(exc)
+
+            def pruner() -> None:
+                try:
+                    for _ in range(40):
+                        rt.prune_stale_contexts(now_ts=1e12, max_ui_age_seconds=60)
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=writer, args=(idx,)) for idx in range(4)]
+            threads.append(threading.Thread(target=pruner))
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join(timeout=5.0)
+            self.assertEqual(errors, [])
+        finally:
+            common._clear_autosmm_memory_contexts()
+            rt.STATE.bot = orig_bot
+
 
 if __name__ == "__main__":
     unittest.main()

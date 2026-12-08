@@ -89,11 +89,12 @@ def _render_search_results(
     per_page = 10
     total_pages = max(1, ((len(found_lots) - 1) // per_page) + 1) if found_lots else 1
     current_page = max(0, min(int(page or 0), total_pages - 1))
-    rt.UI.search_result_context[int(chat_id)] = {
-        "term": term,
-        "page": current_page,
-        "created_ts": time.time(),
-    }
+    with rt.UI.context_lock:
+        rt.UI.search_result_context[int(chat_id)] = {
+            "term": term,
+            "page": current_page,
+            "created_ts": time.time(),
+        }
 
     start_idx = current_page * per_page
     end_idx = start_idx + per_page
@@ -136,7 +137,9 @@ def search_results_back(call: types.CallbackQuery) -> None:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None:
         return
-    ctx = rt.UI.search_result_context.get(int(chat_id))
+    with rt.UI.context_lock:
+        raw_ctx = rt.UI.search_result_context.get(int(chat_id))
+        ctx = dict(raw_ctx) if isinstance(raw_ctx, dict) else None
     if not ctx or not ctx.get("term"):
         lot_settings(call)
         return
@@ -155,7 +158,9 @@ def search_page_navigation(call: types.CallbackQuery) -> None:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None:
         return
-    ctx = rt.UI.search_result_context.get(int(chat_id))
+    with rt.UI.context_lock:
+        raw_ctx = rt.UI.search_result_context.get(int(chat_id))
+        ctx = dict(raw_ctx) if isinstance(raw_ctx, dict) else None
     if not ctx or not ctx.get("term"):
         lot_settings(call)
         return
@@ -276,7 +281,8 @@ def lot_settings(call: types.CallbackQuery) -> None:
         return
     _clear_step_handler(chat_id)
     _clear_navigation_states(chat_id)
-    rt.UI.search_result_context.pop(int(chat_id), None)
+    with rt.UI.context_lock:
+        rt.UI.search_result_context.pop(int(chat_id), None)
 
     kb = InlineKeyboardMarkup(row_width=1)
     kb.add(
@@ -293,7 +299,8 @@ def show_lots_list(call: types.CallbackQuery) -> None:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
-    rt.UI.search_result_context.pop(int(chat_id), None)
+    with rt.UI.context_lock:
+        rt.UI.search_result_context.pop(int(chat_id), None)
     _open_lots_page(chat_id, message_id, 0)
 
 
