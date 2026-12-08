@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -291,7 +292,7 @@ def _restore_backup_wrapper(
                 for file_name, file_path in file_map.items():
                     value = files.get(file_name, _backup_default_for_file(file_name))
                     if file_name == "auto_lots.json" and isinstance(value, dict):
-                        value = json.loads(json.dumps(value, ensure_ascii=False))
+                        value = copy.deepcopy(value)
                         services_map = value.get("services")
                         if isinstance(services_map, dict):
                             for srv_cfg in services_map.values():
