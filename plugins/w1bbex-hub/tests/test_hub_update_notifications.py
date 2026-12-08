@@ -8,10 +8,9 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
-from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
-
 from conftest import make_fake_cardinal
 from src import handlers, hub_api, hub_updates, lifecycle, runtime, storage, ui
+from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
 @pytest.fixture()

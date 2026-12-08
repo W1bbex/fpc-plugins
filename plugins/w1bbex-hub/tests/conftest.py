@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -14,7 +14,18 @@ REPO_ROOT = HUB_ROOT.parent.parent
 if str(HUB_ROOT) not in sys.path:
     sys.path.insert(0, str(HUB_ROOT))
 
-from src import runtime
+from src import runtime  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def session_hub_isolation(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Redirect default Hub paths away from the repository root for all tests."""
+    cardinal_root = tmp_path_factory.mktemp("hub_cardinal_session")
+    (cardinal_root / "plugins").mkdir(parents=True, exist_ok=True)
+    hub_file = cardinal_root / "plugins" / "W1bbexHub.py"
+    hub_file.write_text("# test stub", encoding="utf-8")
+    runtime.configure_paths(anchor_file=hub_file, cardinal_root=cardinal_root)
+    return cardinal_root
 
 
 @pytest.fixture()

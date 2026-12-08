@@ -10,9 +10,8 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
-
 from conftest import make_fake_cardinal
-from src import core, handlers, hub_api, navigation, runtime, storage, transport, ui
+from src import handlers, hub_api, navigation, runtime, storage, transport, ui
 from src.catalog import catalog_status
 from src.ui.icons import without_custom_emojis
 from src.ui.kit import Btn, KeyboardBuilder
@@ -273,6 +272,7 @@ def _can_acquire_lock_from_other_thread(lock) -> bool:
 
 def test_background_menu_edits_release_lock_before_telegram_io(isolated_hub: Path, monkeypatch) -> None:
     import threading
+
     from src import navigation
 
     monkeypatch.setattr(navigation, "fetch_release_notes", lambda: ("99.0", "notes"))

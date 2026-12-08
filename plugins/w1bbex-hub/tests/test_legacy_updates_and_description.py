@@ -7,7 +7,6 @@ from conftest import make_fake_cardinal
 from src import core, hub_api, lifecycle, storage, ui
 from src.ui.kit import sanitize_telegram_html
 
-
 UUID = "a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8"
 
 

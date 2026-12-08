@@ -8,7 +8,8 @@ from src.core import links
 
 class LinksTests(unittest.TestCase):
     def test_target_and_domain_allowlist_without_plugin_module(self):
-        domains = lambda: ["t.me"]
+        def domains():
+            return ["t.me"]
         self.assertEqual(links._links_extract_buyer_target("https://t.me/channel", allowed_domains=domains), "https://t.me/channel")
         self.assertTrue(links._links_is_valid_link("https://t.me/channel", allowed_domains=domains)[0])
         self.assertFalse(links._links_is_valid_link("https://t.me.attacker.example/channel", allowed_domains=domains)[0])
@@ -30,7 +31,8 @@ class LinksNormalizationTests(unittest.TestCase):
     def test_mixed_case_url_schemes_are_normalized_and_accepted(self):
         from src import models
 
-        allowed = lambda: ["t.me"]
+        def allowed():
+            return ["t.me"]
         extracted = links._links_extract_buyer_target("Https://t.me/my_channel", allowed_domains=allowed)
         self.assertEqual(extracted, "https://t.me/my_channel")
         ok_link, _msg_link = links._links_is_valid_link("HTTPS://T.ME/my_channel", allowed_domains=allowed)
@@ -40,7 +42,8 @@ class LinksNormalizationTests(unittest.TestCase):
         self.assertEqual(models.normalize_allowed_domain("https://[::bad"), "")
 
     def test_backslash_urls_and_unplausible_hosts_are_rejected(self):
-        allowed = lambda: ["t.me", "t.me..evil", "localhost"]
+        def allowed():
+            return ["t.me", "t.me..evil", "localhost"]
         ok_backslash, _msg = links._links_is_valid_link("https://t.me\\@evil.example/ch", allowed_domains=allowed)
         self.assertFalse(ok_backslash)
         ok_localhost, _msg_local = links._links_is_valid_link("https://localhost/ch", allowed_domains=allowed)
@@ -49,7 +52,8 @@ class LinksNormalizationTests(unittest.TestCase):
         self.assertFalse(ok_dots)
 
     def test_bare_domains_do_not_bypass_link_validation(self):
-        domains = lambda: ["t.me"]
+        def domains():
+            return ["t.me"]
         self.assertIsNone(links._links_extract_buyer_target("evil.com", allowed_domains=domains))
         self.assertIsNone(links._links_extract_buyer_target("www.evil.com", allowed_domains=domains))
         self.assertTrue(links._links_looks_like_link_without_https("evil.com", allowed_domains=domains))

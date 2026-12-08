@@ -3,13 +3,12 @@
 import threading
 from unittest.mock import MagicMock
 
+import pytest
 import requests
-
 from conftest import make_fake_cardinal
 from src import handlers, navigation, release_notes, runtime
 from src.ui.outcomes import render_hub_release
 from test_hub_navigation import callback
-import pytest
 
 
 @pytest.fixture(autouse=True)

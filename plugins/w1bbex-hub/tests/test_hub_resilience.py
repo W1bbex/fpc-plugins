@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-
 from conftest import make_fake_cardinal
 from src import core, handlers, hub_api, installer, navigation, runtime, storage, ui
-from src.ui.kit import Btn, compact_callback_data, resolve_callback_data
+from src.ui.kit import Btn, resolve_callback_data
 
 
 def _make_callback(data: str = "hub:main", chat_id: int = 777, user_id: int = 42, msg_id: int = 15) -> SimpleNamespace:
@@ -517,7 +517,7 @@ def test_transport_alert_suppresses_fallback_send_failure_without_name_error() -
 
     transport = handlers.TelegramTransport()
     transport.bot = fake_bot
-    transport._acked_callbacks = set()
+    transport._acked_callbacks.clear()
 
     cb = _make_callback(data="hub:main")
     # Must not raise NameError: name 'logger' is not defined
@@ -662,7 +662,6 @@ def test_install_plugin_blocks_when_delete_action_in_flight(
 def test_fetch_catalog_generation_fencing_discards_stale_failed_request(
     isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src import catalog
 
     runtime.PLUGINS_CACHE["items"] = [{"id": "initial_plugin", "name": "Initial"}]
     runtime.PLUGINS_CACHE["checked_at"] = time.time()
@@ -998,4 +997,3 @@ def test_delete_plugin_files_rolls_back_stub_and_bin_dir_on_config_write_error(
     assert any(bin_dir.iterdir())
     assert list((Path(runtime.PATHS.plugins_dir) / "w1bbex").glob(".del_*")) == []
     assert "demo" in storage.load_data().get("installed", {})
-

@@ -150,6 +150,7 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
 
     def test_period_analytics_reads_config_once_and_guards_nonfinite_numbers(self):
         import time
+
         from src.services import analytics, currency
 
         self.assertEqual(analytics._fmt_rub(float("inf")), "0")

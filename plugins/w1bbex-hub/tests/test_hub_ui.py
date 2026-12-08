@@ -7,12 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
-
 from conftest import make_fake_cardinal
 from src import core, handlers, hub_api, storage, transport, ui
 from src.ui.formatters import catalog_caption, format_command_lines
 from src.ui.kit import Btn, CardBuilder, KeyboardBuilder, StyledButton
+from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
 def test_styled_button_serializes_valid_bot_api_styles_into_markup_json() -> None:

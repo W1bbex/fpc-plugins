@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 from unittest import TestCase, mock
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -132,7 +132,8 @@ class ResilienceEdgeCasesTests(TestCase):
         orig_plugin_mod = sys.modules.get("src.plugin") if added_modules else None
 
         with mock.patch.dict(sys.modules, added_modules):
-            from src import plugin, runtime as rt
+            from src import plugin
+            from src import runtime as rt
             from src.storage import storage
             from src.tg import panels as tg_panels
 
@@ -219,7 +220,8 @@ class ResilienceEdgeCasesTests(TestCase):
         from types import SimpleNamespace
 
         from src import runtime as rt
-        from src.tg import lots as tg_lots, settings as tg_settings
+        from src.tg import lots as tg_lots
+        from src.tg import settings as tg_settings
 
         orig_bot = rt.STATE.bot
         edited = []

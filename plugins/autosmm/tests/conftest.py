@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
-from pathlib import Path
 import socket
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -14,7 +14,7 @@ AUTOSMM_ROOT = Path(__file__).resolve().parent.parent
 if str(AUTOSMM_ROOT) not in sys.path:
     sys.path.insert(0, str(AUTOSMM_ROOT))
 
-from src import runtime as rt
+from src import runtime as rt  # noqa: E402
 
 _ORIG_RESOLVE_CARDINAL_ROOT = rt._resolve_cardinal_root
 _ORIG_GETADDRINFO = socket.getaddrinfo

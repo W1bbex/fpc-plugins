@@ -429,6 +429,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
     def test_duplicate_new_order_event_does_not_overwrite_refunded_or_active_states(self):
         import tempfile
         from pathlib import Path
+
         from src import runtime as rt
         from src.core import buyer_state, engine
         from src.storage import db, db_orders
@@ -573,6 +574,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
     def test_persist_created_order_records_updates_chistota_and_preserves_refunded(self):
         import tempfile
         from pathlib import Path
+
         from src import runtime as rt
         from src.core import panel_submission_store
         from src.storage import db, db_orders
@@ -641,6 +643,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
     def test_chitchat_messages_without_links_are_ignored_when_no_waiting_orders(self):
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.core import buyer_flow
 
@@ -668,8 +671,9 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
-        from src.core import buyer_state, engine
+        from src.core import engine
         from src.storage import db, db_orders
 
         orig_db = rt.PATHS.db_path
@@ -736,8 +740,9 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
-        from src.core import buyer_state, engine
+        from src.core import engine
         from src.storage import db, db_orders
 
         orig_db = rt.PATHS.db_path

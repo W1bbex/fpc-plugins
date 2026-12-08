@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-
 from conftest import make_fake_cardinal
 from src import handlers, ui
 from test_hub_navigation import callback, state

@@ -63,6 +63,7 @@ def test_catalog_and_installed_are_distinct_with_descriptive_buttons() -> None:
 
 def test_controller_opens_main_without_waiting_for_network(isolated_hub, monkeypatch) -> None:
     from types import SimpleNamespace
+
     from conftest import make_fake_cardinal
     from src import handlers, hub_api
     started, release, finished = threading.Event(), threading.Event(), threading.Event()

@@ -83,12 +83,6 @@ class OrdersTests(unittest.TestCase):
                 polled.append((service_number, panel_order_id))
                 return {"ok": False, "error": "incorrect_order_id", "detail": "Incorrect order ID"}
 
-            cfg = {
-                "services": {
-                    "1": {"name": "Primary", "api_url": "https://p1.example/api/v2", "api_key": "k1"},
-                    "2": {"name": "OtherPanel", "api_url": "https://p2.example/api/v2", "api_key": "k2"},
-                }
-            }
             with (
                 mock.patch.object(rt.PATHS, "db_path", str(db_path)),
                 mock.patch.object(orders, "_fetch_single_order_status", side_effect=fake_single_status),
@@ -299,6 +293,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.core import orders
         from src.storage import db, db_orders
@@ -340,6 +335,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         import tempfile
         import threading
         from pathlib import Path
+
         from src import runtime as rt
         from src.storage import db, db_orders
 
@@ -384,6 +380,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.services import notifications
         from src.storage import db, db_orders
@@ -433,6 +430,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from unittest import mock
+
         import requests
         from src import runtime as rt
         from src.core import refunds
@@ -990,6 +988,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
 
     def test_notifications_charge_handles_missing_currency_without_name_error(self):
         import os
+
         from src.core import panel_balances
         from src.services import notifications
         from src.storage import db, db_orders
@@ -1034,6 +1033,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
 
     def test_orders_status_apply_prefers_panel_currency_over_default_rub(self):
         import os
+
         from src.storage import db, db_orders
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1065,6 +1065,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
 
     def test_retry_pending_completion_notifications_delivers_after_transient_send_failure(self):
         import os
+
         from src.storage import db, db_orders
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1150,6 +1151,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
 
     def test_retry_pending_completion_notifications_respects_max_retry_attempts(self):
         import os
+
         from src.storage import db, db_orders
 
         with tempfile.TemporaryDirectory() as tmp_dir:

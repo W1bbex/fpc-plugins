@@ -1,7 +1,5 @@
 import importlib.util
-import json
 import logging
-import os
 import sqlite3
 import sys
 import tempfile
@@ -62,7 +60,9 @@ sys.path.insert(0, str(ROOT))
 
 from src import runtime as rt  # noqa: E402
 from src.storage import db, db_orders, storage  # noqa: E402
-from src.tg import analytics as tg_analytics, common, files, panels, settings, telemetry as tg_telemetry, templates  # noqa: E402
+from src.tg import analytics as tg_analytics  # noqa: E402
+from src.tg import common, files, panels, settings, templates  # noqa: E402
+from src.tg import telemetry as tg_telemetry  # noqa: E402
 
 
 def tearDownModule() -> None:
@@ -545,6 +545,7 @@ class TgUiHardeningTests(unittest.TestCase):
     def test_message_not_modified_error_is_suppressed_without_duplicate_send(self):
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.tg import analytics as tg_analytics
         from src.tg import common as tg_common
@@ -583,6 +584,7 @@ class TgUiHardeningTests(unittest.TestCase):
     def test_guarded_step_handler_blocks_different_user_in_group_chat(self):
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.tg import common as tg_common
 
@@ -623,6 +625,7 @@ class TgUiHardeningTests(unittest.TestCase):
     def test_non_text_media_and_invalid_numeric_inputs_do_not_crash(self):
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.tg import lot_editor as tg_lot_editor
         from src.tg import panels as tg_panels
@@ -681,6 +684,7 @@ class TgUiHardeningTests(unittest.TestCase):
     def test_apply_lot_field_update_preserves_target_after_reindex(self):
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.tg import lot_editor as tg_lot_editor
 
@@ -719,6 +723,7 @@ class TgUiHardeningTests(unittest.TestCase):
     def test_cycle_link_fmt_preserves_search_back_callback_and_long_website_callbacks_fit_64_bytes(self):
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.tg import lot_editor as tg_lot_editor
         from src.tg import settings as tg_settings
@@ -830,6 +835,7 @@ class TgUiHardeningTests(unittest.TestCase):
 
     def test_panels_accept_local_urls_skip_placeholder_and_parse_comma_balance(self):
         from unittest import mock
+
         from src.core import panel_http
         from src.tg import panels as tg_panels
 
@@ -887,6 +893,7 @@ class TgUiHardeningTests(unittest.TestCase):
     def test_invalid_website_repeats_prompt_without_clearing_state(self):
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.tg import settings as tg_settings
 
@@ -921,17 +928,29 @@ class TgUiHardeningTests(unittest.TestCase):
         import threading
         from types import SimpleNamespace
         from unittest import mock
+
         from src import runtime as rt
         from src.storage import storage
         from src.tg import (
             analytics as tg_analytics,
+        )
+        from src.tg import (
             common as tg_common,
+        )
+        from src.tg import (
             files as tg_files,
+        )
+        from src.tg import (
             lot_editor as tg_lot_editor,
+        )
+        from src.tg import (
             lots as tg_lots,
+        )
+        from src.tg import (
             panels as tg_panels,
+        )
+        from src.tg import (
             settings as tg_settings,
-            templates as tg_templates,
         )
 
         def _is_lock_free(lock_obj) -> bool:
@@ -1286,6 +1305,7 @@ class TgUiHardeningTests(unittest.TestCase):
     def test_callback_routes_and_navigation_use_clean_asmm_namespace(self):
         import importlib
         import re
+
         from src.tg import common as tg_common
 
         stubs = {}

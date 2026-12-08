@@ -1,13 +1,13 @@
 import importlib
 import json
-from pathlib import Path
 import re
 import sys
 import tempfile
 import threading
 import time
-from types import ModuleType, SimpleNamespace
 import unittest
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent

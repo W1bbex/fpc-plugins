@@ -4,34 +4,43 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from src import models, runtime as rt
+from src import models
+from src import runtime as rt
 from src.core import (
     buyer_commands,
-    buyer_flow,
     links,
     panel_api,
     panel_balances,
     panel_http,
-    panel_submission,
     panel_submission_outcomes,
     refunds,
 )
 from src.models import OrderRecord
-from src.services import analytics as analytics_svc, currency
+from src.services import analytics as analytics_svc
+from src.services import currency
 from src.storage import db, db_orders, storage
 from src.tg import (
     analytics as tg_analytics,
+)
+from src.tg import (
     common as tg_common,
+)
+from src.tg import (
     lots as tg_lots,
+)
+from src.tg import (
     panels as tg_panels,
+)
+from src.tg import (
     settings as tg_settings,
+)
+from src.tg import (
     templates as tg_templates,
 )
 

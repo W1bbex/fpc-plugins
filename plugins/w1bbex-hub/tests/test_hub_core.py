@@ -6,10 +6,10 @@ import hashlib
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-
 from conftest import REPO_ROOT, make_fake_cardinal
 from src import core, hub_api, installer, runtime, storage
 

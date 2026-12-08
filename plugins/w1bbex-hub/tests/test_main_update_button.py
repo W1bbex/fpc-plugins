@@ -1,7 +1,6 @@
 """The Hub update action must not rearrange the dashboard."""
 
 import pytest
-
 from src import ui
 from test_hub_navigation import state
 

@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from conftest import make_fake_cardinal
 from src import handlers, runtime, storage, transport, ui
 from src.ui.icons import tg_icon

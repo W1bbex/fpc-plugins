@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import importlib.util
 import logging
-from pathlib import Path
 import re
 import shutil
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
-
-from conftest import REPO_ROOT, make_fake_cardinal
 import build as hub_build
+import pytest
+from conftest import REPO_ROOT, make_fake_cardinal
 from src import core, handlers, hub_api, installer, lifecycle, navigation, runtime, storage
 
 

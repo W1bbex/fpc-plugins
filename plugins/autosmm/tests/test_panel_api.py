@@ -145,6 +145,7 @@ class PanelApiHardeningTests(unittest.TestCase):
 
     def test_api_key_is_redacted_from_error_details_and_logs(self):
         from unittest import mock
+
         import requests
 
         secret = "SUPER_SECRET_API_KEY_987"
