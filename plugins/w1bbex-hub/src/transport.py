@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import collections
 import html
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from .runtime import CB_ANSWERED, logger
 from .ui.icons import without_custom_emojis
 from .ui.kit import has_custom_button_icons, has_styled_buttons, strip_button_icons, strip_button_styles
+
+_ACKED_CALLBACKS_MAX = 2048
 
 
 def _is_authorized(tg: Any, user: Any) -> bool:
@@ -58,10 +61,33 @@ class TelegramTransport:
     def __init__(self, bot: Any = None) -> None:
         self.bot: Any = bot
         self._acked_lock: threading.Lock = threading.Lock()
-        self._acked_callbacks: set[str] = set()
+        self._acked_callbacks: collections.OrderedDict[str, None] = collections.OrderedDict()
 
     def _get_acked_lock(self) -> threading.Lock:
         return self._acked_lock
+
+    def _mark_acked(self, cb_id: Optional[str]) -> None:
+        if cb_id is None:
+            return
+        with self._acked_lock:
+            if isinstance(self._acked_callbacks, set):
+                self._acked_callbacks.add(cb_id)
+                return
+            if cb_id in self._acked_callbacks:
+                self._acked_callbacks.move_to_end(cb_id)
+            else:
+                self._acked_callbacks[cb_id] = None
+                while len(self._acked_callbacks) > _ACKED_CALLBACKS_MAX:
+                    self._acked_callbacks.popitem(last=False)
+
+    def _unack(self, cb_id: Optional[str]) -> None:
+        if cb_id is None:
+            return
+        with self._acked_lock:
+            if isinstance(self._acked_callbacks, set):
+                self._acked_callbacks.discard(cb_id)
+            else:
+                self._acked_callbacks.pop(cb_id, None)
 
     def _ack(self, callback: Any, text: str | None = None) -> None:
         cb_id = getattr(callback, "id", None)
@@ -73,9 +99,7 @@ class TelegramTransport:
         trimmed = text[:200] if text else None
         self.bot.answer_callback_query(callback.id, trimmed, show_alert=False)
         setattr(callback, "_hub_acked", True)
-        if cb_id is not None:
-            with lock:
-                self._acked_callbacks.add(cb_id)
+        self._mark_acked(cb_id)
 
     def _alert(self, callback: Any, text: str, show_alert: bool = True) -> Any:
         cb_id = getattr(callback, "id", None)
@@ -90,9 +114,7 @@ class TelegramTransport:
         try:
             self.bot.answer_callback_query(callback.id, trimmed, show_alert=show_alert)
             setattr(callback, "_hub_acked", True)
-            if cb_id is not None:
-                with lock:
-                    self._acked_callbacks.add(cb_id)
+            self._mark_acked(cb_id)
         except Exception:
             if show_alert and getattr(callback, "message", None):
                 try:

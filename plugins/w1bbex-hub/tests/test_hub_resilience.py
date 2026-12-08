@@ -997,3 +997,15 @@ def test_delete_plugin_files_rolls_back_stub_and_bin_dir_on_config_write_error(
     assert any(bin_dir.iterdir())
     assert list((Path(runtime.PATHS.plugins_dir) / "w1bbex").glob(".del_*")) == []
     assert "demo" in storage.load_data().get("installed", {})
+
+
+def test_transport_acked_callbacks_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import transport as hub_transport
+
+    monkeypatch.setattr(hub_transport, "_ACKED_CALLBACKS_MAX", 3)
+    tp = hub_transport.TelegramTransport(bot=MagicMock())
+    for idx in range(5):
+        tp._mark_acked(f"cb-{idx}")
+    assert len(tp._acked_callbacks) == 3
+    assert list(tp._acked_callbacks.keys()) == ["cb-2", "cb-3", "cb-4"]
+

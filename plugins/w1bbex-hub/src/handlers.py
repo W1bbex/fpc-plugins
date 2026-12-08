@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -39,7 +40,7 @@ class HubController:
         self.bot = self.tg.bot
         self.transport = TelegramTransport(self.bot)
         self._acked_lock: threading.Lock = self.transport._acked_lock
-        self._acked_callbacks: set[str] = self.transport._acked_callbacks
+        self._acked_callbacks: collections.OrderedDict[str, None] = self.transport._acked_callbacks
         from .menu_background import MenuBackground
         self._menu_background = MenuBackground()
         self._views_lock = threading.Lock()
@@ -291,8 +292,7 @@ class HubController:
                             self._ack(c)
                         except Exception:
                             logger.debug("Could not acknowledge callback", exc_info=True)
-                    with self._acked_lock:
-                        self._acked_callbacks.discard(cb_id)
+                    self.transport._unack(cb_id)
         return wrapper
 
     def main_menu(self, c: CallbackQuery) -> None:
