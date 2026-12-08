@@ -1440,6 +1440,29 @@ class TgUiHardeningTests(unittest.TestCase):
             panels._nav_api_page(call, "asmm:api_page_curr")
             mock_open.assert_not_called()
 
+    def test_step_sender_allowed_fails_closed_when_sender_or_allowlist_missing(self):
+        orig_cardinal = rt.STATE.cardinal_instance
+        try:
+            rt.STATE.cardinal_instance = types.SimpleNamespace(
+                telegram=types.SimpleNamespace(authorized_users={})
+            )
+            no_sender_msg = types.SimpleNamespace(from_user=None, text="hello")
+            self.assertFalse(common._is_step_sender_allowed(no_sender_msg, None))
+            self.assertFalse(common._is_step_sender_allowed(no_sender_msg, 42))
+
+            unauth_msg = types.SimpleNamespace(from_user=types.SimpleNamespace(id=999), text="hello")
+            self.assertFalse(common._is_step_sender_allowed(unauth_msg, None))
+
+            rt.STATE.cardinal_instance = types.SimpleNamespace(
+                telegram=types.SimpleNamespace(authorized_users={42: {}})
+            )
+            auth_msg = types.SimpleNamespace(from_user=types.SimpleNamespace(id=42), text="hello")
+            self.assertTrue(common._is_step_sender_allowed(auth_msg, None))
+            self.assertTrue(common._is_step_sender_allowed(auth_msg, 42))
+            self.assertFalse(common._is_step_sender_allowed(no_sender_msg, None))
+        finally:
+            rt.STATE.cardinal_instance = orig_cardinal
+
 
 if __name__ == "__main__":
     unittest.main()

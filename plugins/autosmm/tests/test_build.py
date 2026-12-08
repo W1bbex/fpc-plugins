@@ -282,6 +282,36 @@ class BuildTests(unittest.TestCase):
                     cmd for _, _, kw in fake_cardinal.telegram.msgs for cmd in kw.get("commands", [])
                 }
                 self.assertTrue({"autosmm", "chatid", "autosmm_debug"}.issubset(registered_cmds))
+                menu_cmds = {cmd for cmd, _desc, _flag in fake_cardinal.commands[0][1]}
+                self.assertEqual(menu_cmds, {"autosmm", "chatid", "autosmm_debug"})
+
+                # Unauthorized user must be blocked by command and callback guards in plugin.py
+                unauth_msg = types.SimpleNamespace(
+                    chat=types.SimpleNamespace(id=777),
+                    from_user=types.SimpleNamespace(id=9999, username="intruder"),
+                    text="/autosmm",
+                )
+                for cmd_fn, _args, _kw in fake_cardinal.telegram.msgs:
+                    cmd_fn(unauth_msg)
+                unauth_cb = types.SimpleNamespace(
+                    id="cb-unauth",
+                    data="asmm:misc_settings",
+                    from_user=types.SimpleNamespace(id=9999, username="intruder"),
+                    message=types.SimpleNamespace(chat=types.SimpleNamespace(id=777), message_id=1),
+                )
+                called_cb = []
+                with mock.patch.object(
+                    plugin_reloaded.rt.STATE,
+                    "bot",
+                    types.SimpleNamespace(
+                        answer_callback_query=lambda *a, **kw: called_cb.append(("answer", a)),
+                        edit_message_text=lambda *a, **kw: called_cb.append(("edit", a)),
+                        send_message=lambda *a, **kw: called_cb.append(("send", a)),
+                    ),
+                ):
+                    cb_fn = fake_cardinal.telegram.cbqs[0][0]
+                    cb_fn(unauth_cb)
+                self.assertFalse(any(kind in ("edit", "send") for kind, _ in called_cb))
                 self.assertGreaterEqual(len(fake_cardinal.telegram.cbqs), 10)
                 self.assertNotIn("autosmm:upload_lots_json", fake_cardinal.telegram.file_handlers)
                 self.assertIn("autosmm:restore_backup", fake_cardinal.telegram.file_handlers)

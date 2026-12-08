@@ -31,6 +31,7 @@ from .tg.analytics import (
 )
 from .tg.common import (
     STATE_RESTORE_BACKUP,
+    _is_authorized_tg_user,
     h,
     ui_input_back_callback,
     ui_input_cancel_callback,
@@ -293,6 +294,17 @@ def _make_prefix_cb_filter(prefix: str) -> Callable[[types.CallbackQuery], bool]
     return _matches
 
 
+def _make_authorized_msg_handler(fn: Callable[[types.Message], Any]) -> Callable[[types.Message], None]:
+    def _guarded_msg(message: types.Message) -> None:
+        user_id = getattr(getattr(message, "from_user", None), "id", None)
+        if not _is_authorized_tg_user(user_id):
+            logger.warning(f"[TG CMD BLOCKED] unauthorized user={user_id} handler={fn.__name__}")
+            return
+        fn(message)
+
+    return _guarded_msg
+
+
 def _register_telegram_callbacks(c_: Cardinal) -> None:
     def _add_cb(_fn: Callable[..., Any], *, func: Callable[[types.CallbackQuery], bool], **kwargs: Any) -> None:
         def _guarded_callback(call: types.CallbackQuery) -> Any:
@@ -301,6 +313,13 @@ def _register_telegram_callbacks(c_: Cardinal) -> None:
             username = getattr(user, "username", "") or ""
             data = str(getattr(call, "data", "") or "")
             fn_name = getattr(_fn, "__name__", str(_fn))
+            if not _is_authorized_tg_user(user_id):
+                logger.warning(f"[TG CALLBACK BLOCKED] unauthorized user={user_id} (@{username}) data='{data}' func={fn_name}")
+                try:
+                    rt.STATE.bot.answer_callback_query(call.id)
+                except Exception as ans_exc:
+                    logger.debug(f"answer_callback_query failed: {ans_exc}")
+                return None
             logger.debug(f"[TG CALLBACK] user={user_id} (@{username}) data='{data}' func={fn_name}")
             msg_obj = getattr(call, "message", None)
             msg_chat_id = getattr(getattr(msg_obj, "chat", None), "id", None)
@@ -322,6 +341,9 @@ def _register_telegram_callbacks(c_: Cardinal) -> None:
         user = getattr(message, "from_user", None)
         user_id = getattr(user, "id", None)
         username = getattr(user, "username", "") or ""
+        if not _is_authorized_tg_user(user_id):
+            logger.warning(f"[TG CMD BLOCKED] unauthorized user={user_id} (@{username}) cmd=/autosmm_debug")
+            return
         logger.debug(f"[TG CMD] /autosmm_debug from user={user_id} (@{username})")
         _send_log_file_async(
             message.chat.id,
@@ -354,8 +376,8 @@ def _register_telegram_callbacks(c_: Cardinal) -> None:
     _add_cb(edit_lot_callback, func=_is_edit_lot_cb)
     _add_cb(page_navigation, func=_is_page_nav_cb)
 
-    c_.telegram.msg_handler(auto_smm_settings, commands=["autosmm"])
-    c_.telegram.msg_handler(send_chat_id, commands=["chatid"])
+    c_.telegram.msg_handler(_make_authorized_msg_handler(auto_smm_settings), commands=["autosmm"])
+    c_.telegram.msg_handler(_make_authorized_msg_handler(send_chat_id), commands=["chatid"])
     c_.telegram.msg_handler(autosmm_debug_handler, commands=["autosmm_debug"])
 
 
@@ -381,6 +403,7 @@ def init_commands(c_: Cardinal) -> None:
         [
             ("autosmm", "Открыть AutoSMM", True),
             ("chatid", "Показать chat_id", True),
+            ("autosmm_debug", "Лог работы AutoSMM", True),
         ],
     )
     _register_telegram_callbacks(c_)

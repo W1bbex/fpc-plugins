@@ -395,14 +395,10 @@ def ui_input_cancel_callback(call: types.CallbackQuery) -> None:
 def _is_step_sender_allowed(message: Any, expected_user_id: Optional[int]) -> bool:
     sender = getattr(message, "from_user", None)
     sender_id = getattr(sender, "id", None)
+    if sender_id is None:
+        return False
     if expected_user_id is not None and sender_id != expected_user_id:
         return False
-    if sender_id is None:
-        tg = getattr(rt.STATE.cardinal_instance, "telegram", None)
-        auth_users = getattr(tg, "authorized_users", None)
-        if isinstance(auth_users, (dict, set, list, tuple)) and len(auth_users) > 0:
-            return False
-        return expected_user_id is None
     return _is_authorized_tg_user(sender_id)
 
 
