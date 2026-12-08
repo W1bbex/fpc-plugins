@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 import sys
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SRC_DIR = HERE / "src"
@@ -75,8 +75,8 @@ def _render_bundle(sources: dict[str, str], meta: dict[str, object]) -> str:
         "import importlib\n"
         "import importlib.abc\n"
         "import importlib.util\n"
-        "from pathlib import Path\n"
-        "import sys\n\n"
+        "import sys\n"
+        "from pathlib import Path\n\n"
         f"NAME = {meta['NAME']!r}\n"
         f"VERSION = {meta['VERSION']!r}\n"
         f"RELEASE_NOTES = {meta['RELEASE_NOTES']!r}\n"

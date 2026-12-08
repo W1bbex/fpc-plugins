@@ -31,7 +31,7 @@ jobs:
 
       - name: Lint with ruff
         run: |
-          ruff check plugins/autosmm/src plugins/w1bbex-hub/src
+          ruff check .
 
       - name: Type-check with mypy
         run: |
