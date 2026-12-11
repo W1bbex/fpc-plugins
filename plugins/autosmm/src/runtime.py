@@ -107,6 +107,7 @@ class AppState:
     waiting_for_link: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     buyer_order_selection: Dict[str, str] = field(default_factory=dict)
     completion_notify_retries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    welcome_prompt_retries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     checked_non_autosmm_order_ids: Dict[str, float] = field(default_factory=dict)
 
 

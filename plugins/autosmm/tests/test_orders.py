@@ -1299,3 +1299,78 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertTrue(final["completed_notification_sent"])
                 self.assertEqual(final["completion_notify_state"], "sent")
 
+    def test_welcome_prompt_retry_delivers_pending_and_clears_if_buyer_already_progressed(self):
+        import os
+
+        from src.core import engine
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            test_db = os.path.join(tmp_dir, "test.db")
+            db.init_db(test_db)
+            with mock.patch.object(rt.PATHS, "db_path", test_db):
+                state = rt.AppState(running=True)
+                should_fail = True
+                sent = []
+
+                def fake_send(cid, text):
+                    if should_fail:
+                        raise RuntimeError("FunPay chat send temporary failure")
+                    sent.append((cid, text))
+
+                fake_c = SimpleNamespace(send_message=fake_send)
+                db_orders.upsert_order(
+                    505,
+                    "FP-WELCOME-1",
+                    None,
+                    "pending",
+                    0.0,
+                    "",
+                    100,
+                    1,
+                    funpay_status="open",
+                    buyer_flow_state=engine.BUYER_STATE_WAITING_LINK,
+                    welcome_prompt_pending=True,
+                    welcome_prompt_sent=False,
+                )
+
+                with mock.patch.object(
+                    orders,
+                    "load_config",
+                    return_value={"messages": {"after_payment": "Send link for #{order_id_funpay}"}},
+                ):
+                    self.assertEqual(orders._retry_pending_welcome_prompts(fake_c, app_state=state, now_monotonic=10.0), 0)
+                    self.assertTrue(db_orders.get_order("FP-WELCOME-1").get("welcome_prompt_pending"))
+
+                    # Retry succeeds once FunPay recovers after backoff, and subsequent pass does not duplicate
+                    should_fail = False
+                    delivered = orders._retry_pending_welcome_prompts(fake_c, app_state=state, now_monotonic=100.0)
+                    self.assertEqual(delivered, 1)
+                    self.assertEqual(len(sent), 1)
+                    self.assertIn("FP-WELCOME-1", sent[0][1])
+                    rec_after = db_orders.get_order("FP-WELCOME-1")
+                    self.assertFalse(rec_after.get("welcome_prompt_pending"))
+                    self.assertTrue(rec_after.get("welcome_prompt_sent"))
+
+                    self.assertEqual(orders._retry_pending_welcome_prompts(fake_c, app_state=state, now_monotonic=500.0), 0)
+                    self.assertEqual(len(sent), 1)
+
+                    # If buyer already moved past waiting_link, pending flag clears without sending
+                    db_orders.upsert_order(
+                        506,
+                        "FP-WELCOME-MOVED",
+                        None,
+                        "pending",
+                        0.0,
+                        "",
+                        100,
+                        1,
+                        funpay_status="open",
+                        buyer_flow_state=engine.BUYER_STATE_WAITING_CONFIRM,
+                        welcome_prompt_pending=True,
+                        welcome_prompt_sent=False,
+                    )
+                    self.assertEqual(orders._retry_pending_welcome_prompts(fake_c, app_state=state, now_monotonic=600.0), 0)
+                    self.assertEqual(len(sent), 1)
+                    self.assertFalse(db_orders.get_order("FP-WELCOME-MOVED").get("welcome_prompt_pending"))
+

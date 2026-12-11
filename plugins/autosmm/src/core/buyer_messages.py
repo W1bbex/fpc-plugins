@@ -341,3 +341,38 @@ def _render_template(template_text: str, order_record: Optional[Dict] = None, ex
     except Exception as ex:
         logger.error(f"Ошибка форматирования шаблона AutoSMM: {ex}")
         return str(template_text or "")
+
+
+def _render_welcome_prompt_message(
+    cfg: Dict[str, Any],
+    order_record: Optional[Dict] = None,
+    *,
+    extra: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Render the initial buyer payment-received / link-request prompt template."""
+    template_text = (cfg.get("messages") or {}).get(
+        "after_payment",
+        "❤️ Спасибо за оплату! Укажите ссылку для запуска заказа.",
+    )
+    base = dict(order_record or {})
+    real_amount = _safe_int(base.get("total_quantity") or base.get("quantity")) or 0
+    defaults = {
+        "buyer_username": base.get("buyer_username") or "",
+        "lot_title": base.get("lot_title") or base.get("service_name") or "",
+        "orderDesc": base.get("lot_title") or base.get("service_name") or "",
+        "order_id_funpay": base.get("order_id") or "",
+        "order_price": base.get("order_price") if base.get("order_price") is not None else base.get("summa", ""),
+        "orderPrice": base.get("order_price") if base.get("order_price") is not None else base.get("summa", ""),
+        "order_amount": base.get("order_amount") or "",
+        "orderAmount": base.get("order_amount") or "",
+        "currency": base.get("currency") or "RUB",
+        "total_quantity": real_amount,
+        "done_quantity": 0,
+        "left_quantity": real_amount,
+        "progress_percent": 0,
+        "funpay_status": "open",
+        "panel_status": "",
+    }
+    if extra:
+        defaults.update(extra)
+    return _render_template(template_text, base, defaults)

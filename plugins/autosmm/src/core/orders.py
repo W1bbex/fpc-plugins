@@ -39,13 +39,16 @@ from ..storage.storage import (
     _save_autosmm_state,
     get_max_status_applied_seq,
     get_order_data,
+    load_config,
     load_orders_data,
     update_order_fields,
 )
+from .buyer_messages import _render_welcome_prompt_message, _send_buyer_message
 from .engine import (
     BUYER_STATE_COMPLETED,
     BUYER_STATE_FAILED,
     BUYER_STATE_PANEL_CREATED,
+    BUYER_STATE_WAITING_LINK,
 )
 from .funpay_sync import FUNPAY_STATUS_SYNC_INTERVAL_SECONDS, _run_funpay_status_sync
 from .panel_api import (
@@ -677,6 +680,108 @@ def _retry_pending_completion_notifications(
     return delivered
 
 
+def _retry_pending_welcome_prompts(
+    c: "Cardinal",
+    *,
+    app_state: Optional[rt.AppState] = None,
+    now_monotonic: Optional[float] = None,
+) -> int:
+    """Retry initial payment/link prompts for open orders awaiting a buyer link after send failure."""
+    target_state = app_state if app_state is not None else rt.STATE
+    try:
+        all_orders = load_orders_data()
+    except (sqlite3.Error, OSError, ValueError) as ex:
+        rt.logger.error(f"Ошибка при загрузке orders для доотправки приветствий: {ex}")
+        return 0
+
+    candidates: List[Dict[str, Any]] = []
+    candidate_ids = set()
+    for order_record in all_orders:
+        if not isinstance(order_record, dict):
+            continue
+        order_id = str(order_record.get("order_id") or "").strip()
+        if not order_id:
+            continue
+        if not bool(order_record.get("welcome_prompt_pending", False)):
+            continue
+        if bool(order_record.get("welcome_prompt_sent", False)):
+            continue
+        candidates.append(order_record)
+        candidate_ids.add(order_id)
+
+    with target_state.context_lock:
+        stale_ids = [oid for oid in target_state.welcome_prompt_retries if oid not in candidate_ids]
+        for stale_id in stale_ids:
+            target_state.welcome_prompt_retries.pop(stale_id, None)
+
+    if not candidates:
+        return 0
+
+    now_ts = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    cfg = load_config()
+    delivered = 0
+    for order_record in candidates:
+        if not target_state.running or target_state.stop_event.is_set():
+            break
+        order_id = str(order_record.get("order_id") or "").strip()
+        with target_state.context_lock:
+            retry_info = dict(target_state.welcome_prompt_retries.get(order_id) or {})
+        prev_attempts = int(retry_info.get("attempts", 0) or 0)
+        if prev_attempts >= COMPLETION_NOTIFY_MAX_RETRY_ATTEMPTS:
+            continue
+        if now_ts < float(retry_info.get("next_retry_at", 0.0) or 0.0):
+            continue
+
+        with rt.get_order_lock(order_id, state=target_state):
+            latest = get_order_data(order_id)
+            if (
+                latest is None
+                or not bool(latest.get("welcome_prompt_pending", False))
+                or bool(latest.get("welcome_prompt_sent", False))
+            ):
+                with target_state.context_lock:
+                    target_state.welcome_prompt_retries.pop(order_id, None)
+                continue
+
+            flow_state = str(latest.get("buyer_flow_state") or "").strip().lower()
+            fp_status = _get_effective_funpay_status(latest)
+            if (
+                _is_order_refundedish(latest)
+                or fp_status not in (None, "open")
+                or flow_state != BUYER_STATE_WAITING_LINK
+            ):
+                update_order_fields(order_id, welcome_prompt_pending=False)
+                with target_state.context_lock:
+                    target_state.welcome_prompt_retries.pop(order_id, None)
+                continue
+
+            chat_id = latest.get("chat_id")
+            if chat_id in (None, ""):
+                continue
+
+        msg_payment = _render_welcome_prompt_message(cfg, latest)
+        try:
+            _send_buyer_message(c, chat_id, msg_payment)
+            update_order_fields(order_id, welcome_prompt_pending=False, welcome_prompt_sent=True)
+            with target_state.context_lock:
+                target_state.welcome_prompt_retries.pop(order_id, None)
+            delivered += 1
+        except Exception as exc:
+            attempts = prev_attempts + 1
+            backoff = min(
+                COMPLETION_NOTIFY_RETRY_MAX_SECONDS,
+                COMPLETION_NOTIFY_RETRY_BASE_SECONDS * (2 ** max(0, attempts - 1)),
+            )
+            with target_state.context_lock:
+                target_state.welcome_prompt_retries[order_id] = {
+                    "attempts": attempts,
+                    "next_retry_at": now_ts + backoff,
+                }
+            rt.logger.warning(f"Повторная отправка приветствия по заказу #{order_id} не удалась: {exc}")
+
+    return delivered
+
+
 def start_order_checking(
     c: "Cardinal",
     *,
@@ -716,6 +821,13 @@ def start_order_checking(
             _retry_pending_completion_notifications(c, app_state=target_state)
         except Exception as ex:
             rt.logger.error(f"Ошибка при повторной отправке completion-уведомлений: {ex}")
+        if not target_state.running or target_state.stop_event.is_set():
+            break
+
+        try:
+            _retry_pending_welcome_prompts(c, app_state=target_state)
+        except Exception as ex:
+            rt.logger.error(f"Ошибка при повторной отправке приветствий покупателям: {ex}")
         if not target_state.running or target_state.stop_event.is_set():
             break
 

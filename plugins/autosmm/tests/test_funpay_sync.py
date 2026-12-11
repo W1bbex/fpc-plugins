@@ -1094,6 +1094,57 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
                 self.assertEqual(storage.get_order_data("FP-PART-REF-1")["funpay_status"], "refunded")
                 self.assertEqual(db_inbox.list_pending_inbox_events(), [])
 
+    def test_persist_and_notify_matched_order_sets_welcome_prompt_pending_on_send_failure(self):
+        from src.core import orders
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            state = rt.AppState(running=True)
+            sent = []
+            should_fail = True
+
+            def fake_send(cid, text):
+                if should_fail:
+                    raise RuntimeError("temporary FunPay error")
+                sent.append((cid, text))
+
+            fake_c = SimpleNamespace(send_message=fake_send)
+            order_obj = SimpleNamespace(id="FP-WLC-E2E", description="Lot", amount=1, price=100.0)
+            lot_result = {
+                "service_id": 10,
+                "real_amount": 100,
+                "service_number": 1,
+                "lot_key": "Lot",
+                "lot_title": "Lot",
+            }
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                funpay_events._persist_and_notify_matched_order(
+                    fake_c,
+                    {"messages": {"after_payment": "Welcome #{order_id_funpay}"}},
+                    order_obj,
+                    510,
+                    77,
+                    "buyer_e2e",
+                    lot_result,
+                )
+                rec = db_orders.get_order("FP-WLC-E2E")
+                self.assertTrue(rec.get("welcome_prompt_pending"))
+                self.assertFalse(rec.get("welcome_prompt_sent"))
+
+                should_fail = False
+                with mock.patch.object(
+                    orders,
+                    "load_config",
+                    return_value={"messages": {"after_payment": "Welcome #{order_id_funpay}"}},
+                ):
+                    delivered = orders._retry_pending_welcome_prompts(fake_c, app_state=state, now_monotonic=20.0)
+                self.assertEqual(delivered, 1)
+                self.assertEqual(len(sent), 1)
+                self.assertFalse(db_orders.get_order("FP-WLC-E2E").get("welcome_prompt_pending"))
+                self.assertTrue(db_orders.get_order("FP-WLC-E2E").get("welcome_prompt_sent"))
+
 
 class TelegramFileUploadStateTests(unittest.TestCase):
     def test_file_upload_uses_cardinal_state_and_rejects_non_dict_json(self):

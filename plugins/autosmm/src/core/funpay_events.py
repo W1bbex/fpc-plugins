@@ -44,7 +44,7 @@ from .buyer_messages import (
     _format_buyer_lot_title,
     _format_buyer_progress,
     _human_panel_status,
-    _render_template,
+    _render_welcome_prompt_message,
     _send_buyer_message,
 )
 from .buyer_state import (
@@ -388,10 +388,10 @@ def _persist_and_notify_matched_order(
         }
 
     order_record = get_order_data(str(order_id)) or {}
-    msg_payment = _render_template(
-        cfg.get("messages", {}).get("after_payment", "❤️ Спасибо за оплату! Укажите ссылку для запуска заказа."),
+    msg_payment = _render_welcome_prompt_message(
+        cfg,
         order_record,
-        {
+        extra={
             "buyer_username": buyer_username,
             "lot_title": matched_lot_title,
             "orderDesc": matched_lot_title,
@@ -413,7 +413,15 @@ def _persist_and_notify_matched_order(
         logger.warning("BUYER PROMPT SKIPPED: missing buyer_chat_id for order=#%s", order_id)
         return
     try:
+        update_order_fields(str(order_id), welcome_prompt_pending=True, welcome_prompt_sent=False)
+    except (sqlite3.Error, OSError) as db_exc:
+        logger.warning("Не удалось отметить welcome_prompt_pending для заказа #%s: %s", order_id, db_exc)
+    try:
         _send_buyer_message(c, buyer_chat_id, msg_payment)
+        try:
+            update_order_fields(str(order_id), welcome_prompt_pending=False, welcome_prompt_sent=True)
+        except (sqlite3.Error, OSError) as db_exc:
+            logger.warning("Не удалось отметить welcome_prompt_sent для заказа #%s: %s", order_id, db_exc)
     except Exception as exc:
         logger.warning("Не удалось отправить приветствие покупателю по заказу #%s: %s", order_id, exc)
 
