@@ -19,6 +19,9 @@ from ..models import (
     is_order_refundedish as _is_order_refundedish,
 )
 from ..models import (
+    optional_float,
+)
+from ..models import (
     safe_float as _safe_float,
 )
 from ..models import safe_int as _safe_int
@@ -183,7 +186,7 @@ def _apply_status_result(
         return
 
     mapped_status = str(result.get("status", "unknown") or "unknown").lower()
-    charge = _safe_float(result.get("charge"), 0.0)
+    charge = optional_float(result.get("charge"))
     raw_res_cur = result.get("currency")
     if raw_res_cur not in (None, ""):
         currency = normalize_currency_code(raw_res_cur)
@@ -198,10 +201,11 @@ def _apply_status_result(
     lot_summa = _safe_float(latest_initial.get("summa"), _safe_float(order_record.get("summa"), 0.0))
 
     fx_info: Optional[Dict[str, Any]] = None
-    try:
-        fx_info = compute_order_profit_rub(lot_summa, charge, currency)
-    except (ValueError, TypeError) as ex:
-        rt.logger.error(f"Не удалось рассчитать затраты/профит для заказа #{order_id_funpay}: {ex}")
+    if charge is not None and charge >= 0:
+        try:
+            fx_info = compute_order_profit_rub(lot_summa, charge, currency)
+        except (ValueError, TypeError) as ex:
+            rt.logger.error(f"Не удалось рассчитать затраты/профит для заказа #{order_id_funpay}: {ex}")
 
     with ORDERS_LOCK:
         latest = get_order_data(order_id_funpay)
@@ -256,7 +260,7 @@ def _apply_status_result(
             **progress_fields,
         }
         fields["status_stop_reason"] = "unknown_status" if mapped_status == "unknown" else None
-        if fx_info is not None:
+        if fx_info is not None and fx_info.get("charge_known") is not False:
             latest_summa = _safe_float(latest.get("summa"), lot_summa)
             spent_rub_val = fx_info["spent_rub"]
             net_profit_val = (
@@ -273,8 +277,24 @@ def _apply_status_result(
                     spent_rub=spent_rub_val,
                     fx_rate_to_rub=fx_info["fx_rate_to_rub"],
                     fallback_chistota=_safe_float(latest.get("chistota"), 0.0),
+                    charge_known=True,
                 )
             )
+        else:
+            existing_charge_known = (
+                latest.get("charge_known") is True
+                or optional_float(latest.get("spent_rub")) is not None
+                or _safe_float(latest.get("spent"), 0.0) > 0.0
+            )
+            if not existing_charge_known:
+                fields.update(
+                    {
+                        "charge_known": False,
+                        "spent_rub": None,
+                        "fx_rate_to_rub": None,
+                        "chistota": 0.0,
+                    }
+                )
 
         if not update_order_fields(order_id_funpay, **fields):
             rt.logger.error(f"STATUS WRITE FAILED: order=#{order_id_funpay}")

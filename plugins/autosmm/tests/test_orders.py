@@ -1188,3 +1188,63 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertEqual(attempts_seen, orders.COMPLETION_NOTIFY_MAX_RETRY_ATTEMPTS)
                 self.assertFalse(db_orders.get_order("FP-COMP-MAX")["completed_notification_sent"])
 
+    def test_apply_status_result_distinguishes_unknown_charge_from_explicit_zero_and_preserves_prior(self):
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(orders, "_send_completion_notification_if_needed"),
+                mock.patch("src.services.currency.get_rate_to_rub", return_value=1.0),
+            ):
+                # 1) Missing charge marks charge_known=False and does NOT inflate chistota
+                db_orders.upsert_order(
+                    100, "FP-UNK-CH", 701, "pending", 200.0, "https://t.me/a", 100, 1, funpay_status="open"
+                )
+                orders._apply_status_result(
+                    SimpleNamespace(),
+                    storage.get_order_data("FP-UNK-CH"),
+                    {"ok": True, "status": "completed", "charge": None, "currency": "RUB", "remains": 0},
+                )
+                unk = storage.get_order_data("FP-UNK-CH")
+                self.assertFalse(unk.get("charge_known"))
+                self.assertIsNone(unk.get("spent_rub"))
+                self.assertEqual(unk.get("chistota"), 0.0)
+
+                # 2) Subsequent poll missing charge preserves prior recorded charge
+                db_orders.upsert_order(
+                    100, "FP-KEEP-CH", 702, "pending", 200.0, "https://t.me/b", 100, 1, funpay_status="open"
+                )
+                orders._apply_status_result(
+                    SimpleNamespace(),
+                    storage.get_order_data("FP-KEEP-CH"),
+                    {"ok": True, "status": "pending", "charge": "15.0", "currency": "RUB", "remains": 50},
+                )
+                orders._apply_status_result(
+                    SimpleNamespace(),
+                    storage.get_order_data("FP-KEEP-CH"),
+                    {"ok": True, "status": "completed", "charge": None, "currency": "RUB", "remains": 0},
+                )
+                kept = storage.get_order_data("FP-KEEP-CH")
+                self.assertTrue(kept.get("charge_known"))
+                self.assertAlmostEqual(kept["spent"], 15.0)
+                self.assertAlmostEqual(kept["spent_rub"], 15.0)
+                self.assertAlmostEqual(kept["chistota"], 185.0)
+
+                # 3) Explicit zero charge records charge_known=True and full net profit
+                db_orders.upsert_order(
+                    100, "FP-ZERO-CH", 703, "pending", 200.0, "https://t.me/c", 100, 1, funpay_status="open"
+                )
+                orders._apply_status_result(
+                    SimpleNamespace(),
+                    storage.get_order_data("FP-ZERO-CH"),
+                    {"ok": True, "status": "completed", "charge": "0", "currency": "RUB", "remains": 0},
+                )
+                zero = storage.get_order_data("FP-ZERO-CH")
+                self.assertTrue(zero.get("charge_known"))
+                self.assertAlmostEqual(zero["spent"], 0.0)
+                self.assertAlmostEqual(zero["spent_rub"], 0.0)
+                self.assertAlmostEqual(zero["chistota"], 200.0)
+

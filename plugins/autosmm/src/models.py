@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import asdict, dataclass
 from enum import Enum
@@ -95,13 +96,14 @@ def safe_float(value: Any, default: float = 0.0) -> float:
 
 
 def optional_float(value: Any) -> Optional[float]:
-    """Parse an optional float returning None for empty or invalid values."""
+    """Parse an optional non-NaN finite float returning None for empty or invalid values."""
     if value is None or value == "" or isinstance(value, bool):
         return None
     try:
-        return float(str(value).replace(",", ".").strip())
+        parsed = float(str(value).replace(",", ".").strip())
     except (ValueError, TypeError):
         return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def normalize_funpay_status(value: Any) -> Optional[str]:

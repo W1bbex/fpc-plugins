@@ -97,7 +97,10 @@ def _resolve_order_spent_rub(
     fx_cache: Optional[Dict[str, Optional[float]]] = None,
     config_loader: Callable[[], Mapping[str, Any]] = load_config,
 ) -> Tuple[Optional[float], bool]:
-    """Return `(spent_in_rub, is_converted)` without mixing foreign currencies into RUB."""
+    """Return `(spent_in_rub, is_converted)` without masking unknown charge or mixing currencies."""
+    if order_record.get("charge_known") is False:
+        return None, False
+
     explicit_rub = optional_float(order_record.get("spent_rub"))
     if explicit_rub is not None:
         return round(explicit_rub, 4), True
@@ -143,7 +146,7 @@ def _build_analytics_entry(rec: Dict[str, Any], log_rec: Optional[Dict[str, Any]
     log_data = log_rec or {}
     date_str = log_data.get("date") or rec.get("date") or rec.get("date_str")
     fp_status = get_effective_funpay_status(rec)
-    return {
+    entry: Dict[str, Any] = {
         "order_id": str(rec.get("order_id")),
         "created_at": _coerce_int(rec.get("created_at")),
         "date": _parse_dt(str(date_str or "")),
@@ -159,6 +162,9 @@ def _build_analytics_entry(rec: Dict[str, Any], log_rec: Optional[Dict[str, Any]
         "currency": normalize_currency_code(rec.get("currency", log_data.get("currency", "RUB"))),
         "chistota": safe_float(rec.get("chistota", log_data.get("chistota", 0)), 0.0),
     }
+    if rec.get("charge_known") is not None:
+        entry["charge_known"] = bool(rec.get("charge_known"))
+    return entry
 
 
 def _analytics_merged_orders(
@@ -250,7 +256,7 @@ def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callabl
     items = load_merged()
     label, lst = _filter_by_period(items, period)
     total = len(lst)
-    active = completed = refunded = partial = errors = unconverted_fx = awaiting_confirmation = 0
+    active = completed = refunded = partial = errors = unconverted_fx = unknown_charge = awaiting_confirmation = 0
     revenue = spent = profit = profit_pending = losses = 0.0
     cfg_snapshot = load_config()
     fx_cache: Dict[str, Optional[float]] = {}
@@ -275,6 +281,9 @@ def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callabl
         if fx_ok and order_spent_rub is not None:
             spent += order_spent_rub
             order_net_profit = round(order_summa - order_spent_rub, 2)
+        elif o.get("charge_known") is False:
+            unknown_charge += 1
+            order_net_profit = None
         else:
             unconverted_fx += 1
             order_net_profit = None
@@ -312,6 +321,7 @@ def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callabl
         "partial": int(partial),
         "errors": int(errors),
         "unconverted_fx": int(unconverted_fx),
+        "unknown_charge": int(unknown_charge),
         "awaiting_confirmation": int(awaiting_confirmation),
     }
 
@@ -352,6 +362,8 @@ def _analytics_format_analytics(
         ]
         if int(d.get("unconverted_fx", 0) or 0) > 0:
             parts.append(f"⚠️ Без курса в ₽: {int(d['unconverted_fx'])} зак.")
+        if int(d.get("unknown_charge", 0) or 0) > 0:
+            parts.append(f"⚠️ Без цены панели: {int(d['unknown_charge'])} зак.")
         parts.extend(
             [
                 "",
@@ -380,6 +392,8 @@ def _analytics_format_analytics(
     ]
     if int(d.get("unconverted_fx", 0) or 0) > 0:
         parts.append(f"⚠️ Без курса в ₽: {int(d['unconverted_fx'])} зак.")
+    if int(d.get("unknown_charge", 0) or 0) > 0:
+        parts.append(f"⚠️ Без цены панели: {int(d['unknown_charge'])} зак.")
     parts.extend(
         [
             "",
@@ -444,17 +458,28 @@ def _apply_charge_and_net(
 
 def build_order_charge_fields(
     summa: Any,
-    spent: float,
+    spent: Optional[float],
     currency: str = "USD",
     net_profit: Optional[float] = None,
     *,
     spent_rub: Optional[float] = None,
     fx_rate_to_rub: Optional[float] = None,
     fallback_chistota: float = 0.0,
+    charge_known: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Compute normalized spend, RUB conversion, and net profit fields for an order."""
-    spent_f = safe_float(spent, 0.0)
     currency_str = normalize_currency_code(currency or "USD")
+    parsed_spent = optional_float(spent)
+    if charge_known is False or parsed_spent is None:
+        return {
+            "spent": 0.0,
+            "currency": currency_str,
+            "chistota": 0.0,
+            "spent_rub": None,
+            "fx_rate_to_rub": None,
+            "charge_known": False,
+        }
+    spent_f = parsed_spent
     resolved_rub, resolved_rate = _resolve_charge_fx(spent_f, currency_str, spent_rub, fx_rate_to_rub)
     if net_profit is not None:
         chistota_val = safe_float(net_profit, fallback_chistota)
@@ -468,6 +493,7 @@ def build_order_charge_fields(
         "chistota": chistota_val,
         "spent_rub": resolved_rub,
         "fx_rate_to_rub": resolved_rate,
+        "charge_known": True if charge_known is None else bool(charge_known),
     }
 
 

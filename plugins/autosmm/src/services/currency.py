@@ -330,10 +330,19 @@ def compute_order_profit_rub(
     http_get: Optional[Callable[..., Any]] = None,
     config_loader: Callable[[], Mapping[str, Any]] = load_config,
 ) -> Dict[str, Any]:
-    """Convert panel charge to RUB and calculate net RUB profit safely."""
+    """Convert panel charge to RUB and calculate net RUB profit without masking unknown charge as 0."""
     code = normalize_currency_code(currency)
     price_f = safe_float(lot_price_rub, 0.0)
-    charge_f = safe_float(charge, 0.0)
+    charge_f = optional_float(charge)
+    if charge_f is None:
+        return {
+            "spent": None,
+            "currency": code,
+            "spent_rub": None,
+            "fx_rate_to_rub": None,
+            "net_profit": None,
+            "charge_known": False,
+        }
     spent_rub, rate = convert_to_rub(
         charge_f,
         code,
@@ -350,4 +359,5 @@ def compute_order_profit_rub(
         "spent_rub": spent_rub,
         "fx_rate_to_rub": rate,
         "net_profit": net_profit,
+        "charge_known": True,
     }

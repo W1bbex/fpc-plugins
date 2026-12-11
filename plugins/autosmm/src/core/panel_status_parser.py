@@ -71,10 +71,11 @@ def _build_status_result_from_entry(entry: Any) -> Dict:
     if isinstance(entry, dict):
         status_value = entry.get("status")
         if status_value is not None:
+            raw_charge = entry.get("charge")
             return {
                 "ok": True,
                 "status": _normalize_runtime_status(status_value),
-                "charge": entry.get("charge", "0"),
+                "charge": None if raw_charge in (None, "") else raw_charge,
                 "currency": entry.get("currency"),
                 "remains": entry.get("remains"),
                 "start_count": entry.get("start_count"),
@@ -87,7 +88,7 @@ def _build_status_result_from_entry(entry: Any) -> Dict:
             return {
                 "ok": True,
                 "status": norm_status,
-                "charge": "0",
+                "charge": None,
                 "currency": None,
                 "raw": entry,
             }

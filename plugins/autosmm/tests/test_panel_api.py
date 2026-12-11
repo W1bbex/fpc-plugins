@@ -384,6 +384,15 @@ class PanelApiHardeningTests(unittest.TestCase):
         str_ok = panel_status_parser._build_status_result_from_entry("Completed")
         self.assertTrue(str_ok["ok"])
         self.assertEqual(str_ok["status"], "completed")
+        self.assertIsNone(str_ok["charge"])
+
+        dict_missing_charge = panel_status_parser._build_status_result_from_entry({"status": "Completed"})
+        self.assertTrue(dict_missing_charge["ok"])
+        self.assertIsNone(dict_missing_charge["charge"])
+
+        dict_zero_charge = panel_status_parser._build_status_result_from_entry({"status": "Completed", "charge": "0"})
+        self.assertTrue(dict_zero_charge["ok"])
+        self.assertEqual(dict_zero_charge["charge"], "0")
 
         unknown_entry = panel_status_parser._build_status_result_from_entry({"foo": "bar"})
         self.assertFalse(unknown_entry["ok"])

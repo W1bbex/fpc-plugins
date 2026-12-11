@@ -245,3 +245,38 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
         self.assertEqual(stats["day_total"], 100.0)
         self.assertEqual(stats["day_chistota"], 40.0)
 
+    def test_period_analytics_excludes_unknown_charge_from_profit_while_allowing_explicit_zero(self):
+        orders_list = [
+            {
+                "order_id": "ORD-UNK",
+                "status": "completed",
+                "funpay_status": "closed",
+                "summa": 200.0,
+                "spent": 0.0,
+                "currency": "RUB",
+                "charge_known": False,
+            },
+            {
+                "order_id": "ORD-ZERO",
+                "status": "completed",
+                "funpay_status": "closed",
+                "summa": 50.0,
+                "spent": 0.0,
+                "spent_rub": 0.0,
+                "currency": "RUB",
+                "charge_known": True,
+            },
+        ]
+        summary = analytics._analytics_get_period_analytics("all", load_merged=lambda: orders_list)
+        self.assertAlmostEqual(summary["revenue"], 250.0)
+        self.assertAlmostEqual(summary["spent"], 0.0)
+        self.assertAlmostEqual(summary["profit"], 50.0)
+        self.assertEqual(summary["unknown_charge"], 1)
+        self.assertEqual(summary["unconverted_fx"], 0)
+        rendered = analytics._analytics_format_analytics(
+            "all",
+            get_period=lambda period=None: summary,
+            count_awaiting=lambda period=None: 0,
+        )
+        self.assertIn("Без цены панели: 1", rendered)
+
