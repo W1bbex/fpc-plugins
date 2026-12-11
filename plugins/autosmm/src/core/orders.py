@@ -692,9 +692,26 @@ def start_order_checking(
     except Exception as ex:
         rt.logger.error(f"Ошибка в recovery-check funpay status: {ex}")
 
+    try:
+        from .funpay_events import reconcile_missed_funpay_orders, replay_pending_inbox_events
+
+        replay_pending_inbox_events(c, app_state=target_state)
+        reconcile_missed_funpay_orders(c, app_state=target_state)
+    except Exception as ex:
+        rt.logger.error(f"Ошибка в стартовой синхронизации inbox/заказов: {ex}")
+
     last_funpay_status_sync_ts = time.time()
 
     while target_state.running and not target_state.stop_event.is_set():
+        try:
+            from .funpay_events import replay_pending_inbox_events
+
+            replay_pending_inbox_events(c, app_state=target_state)
+        except Exception as ex:
+            rt.logger.error(f"Ошибка при воспроизведении event_inbox: {ex}")
+        if not target_state.running or target_state.stop_event.is_set():
+            break
+
         try:
             _retry_pending_completion_notifications(c, app_state=target_state)
         except Exception as ex:
@@ -713,7 +730,10 @@ def start_order_checking(
 
         try:
             if time.time() - last_funpay_status_sync_ts >= FUNPAY_STATUS_SYNC_INTERVAL_SECONDS:
+                from .funpay_events import reconcile_missed_funpay_orders
+
                 _run_funpay_status_sync(c, recovery=False, app_state=target_state)
+                reconcile_missed_funpay_orders(c, app_state=target_state)
                 last_funpay_status_sync_ts = time.time()
         except Exception as ex:
             rt.logger.error(f"Ошибка в background funpay status sync: {ex}")

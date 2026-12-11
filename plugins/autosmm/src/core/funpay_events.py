@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import collections
+import hashlib
 import logging
 import re
+import sqlite3
 import threading
 import time
 import zlib
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
@@ -26,6 +29,7 @@ from ..models import normalize_chat_id as _normalize_chat_id
 from ..models import safe_int as _safe_int
 from ..runtime import now_str as _now_str
 from ..services.notifications import _send_lot_match_manual_alert
+from ..storage import db_inbox
 from ..storage.storage import get_order_data, load_config, update_order_fields
 from .buyer_commands import (
     _handle_buyer_cancel_command,
@@ -59,6 +63,7 @@ from .engine import (
 )
 from .funpay_sync import (
     _apply_refund_gate,
+    _map_cardinal_order_status_to_funpay_status,
     _sync_funpay_status_from_event,
     _sync_funpay_status_from_order_event,
 )
@@ -503,6 +508,7 @@ _EVENT_SHARD_QUEUE_MAXSIZE = 512
 _EVENT_CRITICAL_OVERFLOW_MAXSIZE = 512
 _EVENT_ENQUEUE_TIMEOUT_SECONDS = 0.25
 _EVENT_WORKERS_LOCK = threading.RLock()
+_NON_AUTOSMM_CACHE_MAX = 1000
 
 
 class _ShardMailbox:
@@ -512,7 +518,7 @@ class _ShardMailbox:
         self._maxsize = max(1, int(maxsize))
         self._hard_limit = self._maxsize + max(0, int(critical_overflow))
         self._cond = threading.Condition()
-        self._items: Deque[Tuple[Cardinal, Any]] = collections.deque()
+        self._items: Deque[Tuple[Cardinal, Any, Optional[str]]] = collections.deque()
         self._unfinished = 0
         self._closed = False
         self._draining = False
@@ -524,7 +530,7 @@ class _ShardMailbox:
 
     def enqueue(
         self,
-        item: Tuple[Cardinal, Any],
+        item: Tuple[Cardinal, Any, Optional[str]],
         *,
         timeout: float = 0.0,
         allow_critical_overflow: bool = False,
@@ -554,7 +560,7 @@ class _ShardMailbox:
 
             return "full"
 
-    def pop_next(self) -> Optional[Tuple[Cardinal, Any]]:
+    def pop_next(self) -> Optional[Tuple[Cardinal, Any, Optional[str]]]:
         with self._cond:
             while True:
                 if self._aborted:
@@ -669,11 +675,22 @@ def _shard_worker_loop(mailbox: _ShardMailbox) -> None:
         item = mailbox.pop_next()
         if item is None:
             return
+        inbox_key: Optional[str] = None
         try:
-            c, e = item
+            c, e, inbox_key = item
             _dispatch_event_sync(c, e)
+            if inbox_key:
+                try:
+                    db_inbox.mark_inbox_event_done(inbox_key)
+                except (sqlite3.Error, OSError) as db_exc:
+                    logger.warning("Failed removing processed inbox event %s: %s", inbox_key, db_exc)
         except Exception as exc:
             logger.exception(f"Unhandled exception in AutoSMM event worker: {exc}")
+            if inbox_key:
+                try:
+                    db_inbox.record_inbox_event_failure(inbox_key, str(exc))
+                except (sqlite3.Error, OSError) as db_exc:
+                    logger.warning("Failed recording inbox failure %s: %s", inbox_key, db_exc)
         finally:
             mailbox.task_done()
 
@@ -779,6 +796,267 @@ def stop_event_workers(*, drain: bool = True, timeout: float = 5.0) -> bool:
     return not still_alive
 
 
+def _json_scalar(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    name = getattr(value, "name", None)
+    if isinstance(name, str) and name:
+        return name
+    return str(value)
+
+
+def _serialize_critical_event(e: Any) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    if isinstance(e, NewOrderEvent):
+        order_obj = getattr(e, "order", None)
+        order_id = str(getattr(order_obj, "id", "") or "").strip().lstrip("#")
+        if not order_id:
+            return None
+        return (
+            f"new_order:{order_id}",
+            "new_order",
+            {
+                "id": order_id,
+                "description": str(getattr(order_obj, "description", "") or ""),
+                "amount": _json_scalar(getattr(order_obj, "amount", None)),
+                "price": _json_scalar(getattr(order_obj, "price", None)),
+                "chat_id": _json_scalar(getattr(order_obj, "chat_id", None)),
+                "buyer_id": _json_scalar(getattr(order_obj, "buyer_id", None)),
+                "buyer_username": str(
+                    getattr(order_obj, "buyer_username", None) or getattr(order_obj, "buyer_name", None) or ""
+                ),
+                "status": _json_scalar(getattr(order_obj, "status", None)),
+            },
+        )
+    if OrderStatusChangedEvent is not None and isinstance(e, OrderStatusChangedEvent):
+        order_obj = getattr(e, "order", None)
+        order_id = str(getattr(order_obj, "id", "") or "").strip().lstrip("#")
+        if not order_id:
+            return None
+        status_val = _json_scalar(getattr(order_obj, "status", None))
+        status_key = str(status_val or "unknown").strip().lower()
+        return (
+            f"order_status:{order_id}:{status_key}",
+            "order_status",
+            {
+                "id": order_id,
+                "status": status_val,
+                "buyer_username": str(
+                    getattr(order_obj, "buyer_username", None) or getattr(order_obj, "buyer_name", None) or ""
+                ),
+            },
+        )
+    if isinstance(e, NewMessageEvent):
+        msg = getattr(e, "message", None)
+        if msg is None or getattr(msg, "author_id", None) != 0 or getattr(msg, "i_am_seller", None) is False:
+            return None
+        msg_type = getattr(msg, "type", None)
+        type_name = getattr(msg_type, "name", None) or (str(msg_type) if isinstance(msg_type, str) else None)
+        if not type_name:
+            return None
+        msg_text = str(getattr(msg, "text", "") or "")
+        msg_id = _json_scalar(getattr(msg, "id", None))
+        chat_id = _json_scalar(getattr(msg, "chat_id", None))
+        if msg_id not in (None, ""):
+            key_suffix = str(msg_id)
+        else:
+            key_suffix = hashlib.sha256(f"{chat_id}:{type_name}:{msg_text}".encode("utf-8")).hexdigest()[:16]
+        return (
+            f"sys_msg:{key_suffix}",
+            "sys_msg",
+            {
+                "id": msg_id,
+                "text": msg_text,
+                "author_id": 0,
+                "author": str(getattr(msg, "author", None) or "FunPay"),
+                "i_am_seller": getattr(msg, "i_am_seller", None),
+                "chat_id": chat_id,
+                "type_name": str(type_name),
+            },
+        )
+    return None
+
+
+def replay_pending_inbox_events(
+    c: Cardinal,
+    *,
+    app_state: Optional[rt.AppState] = None,
+    limit: int = 50,
+) -> int:
+    """Replay durable critical FunPay events left pending due to queue saturation or shutdown."""
+    target_state = app_state if app_state is not None else rt.STATE
+    try:
+        entries = db_inbox.list_pending_inbox_events(limit=limit)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("Failed listing event_inbox: %s", exc)
+        return 0
+    if not entries:
+        return 0
+
+    processed = 0
+    my_id = getattr(getattr(c, "account", None), "id", None)
+    for item in entries:
+        if not target_state.running or target_state.stop_event.is_set():
+            break
+        event_key = item["event_key"]
+        event_type = item["event_type"]
+        payload = item.get("payload") or {}
+        try:
+            if event_type == "new_order":
+                oid = str(payload.get("id") or "").strip().lstrip("#")
+                if not oid or get_order_data(oid) is not None:
+                    db_inbox.mark_inbox_event_done(event_key)
+                    continue
+                order_ns = SimpleNamespace(
+                    id=oid,
+                    description=payload.get("description") or "",
+                    amount=payload.get("amount"),
+                    price=payload.get("price"),
+                    chat_id=payload.get("chat_id"),
+                    buyer_id=payload.get("buyer_id"),
+                    buyer_username=payload.get("buyer_username") or "",
+                    status=payload.get("status"),
+                )
+                _handle_new_order_event(c, SimpleNamespace(order=order_ns))
+                db_inbox.mark_inbox_event_done(event_key)
+                processed += 1
+            elif event_type == "order_status":
+                order_ns = SimpleNamespace(
+                    id=payload.get("id"),
+                    status=payload.get("status"),
+                    buyer_username=payload.get("buyer_username") or "",
+                )
+                _sync_funpay_status_from_order_event(c, SimpleNamespace(order=order_ns))
+                db_inbox.mark_inbox_event_done(event_key)
+                processed += 1
+            elif event_type == "sys_msg":
+                type_name = payload.get("type_name")
+                msg_type = SimpleNamespace(name=type_name) if type_name else None
+                msg_ns = SimpleNamespace(
+                    id=payload.get("id"),
+                    text=payload.get("text") or "",
+                    author_id=0,
+                    author=payload.get("author") or "FunPay",
+                    i_am_seller=payload.get("i_am_seller"),
+                    chat_id=payload.get("chat_id"),
+                    type=msg_type,
+                )
+                _handle_new_message_event(c, SimpleNamespace(message=msg_ns), my_id)
+                db_inbox.mark_inbox_event_done(event_key)
+                processed += 1
+            else:
+                db_inbox.record_inbox_event_failure(event_key, f"unsupported event_type={event_type}")
+        except Exception as exc:
+            logger.warning("Inbox replay failed for %s: %s", event_key, exc)
+            try:
+                db_inbox.record_inbox_event_failure(event_key, str(exc))
+            except (sqlite3.Error, OSError):
+                pass
+    return processed
+
+
+def reconcile_missed_funpay_orders(
+    c: Cardinal,
+    *,
+    app_state: Optional[rt.AppState] = None,
+) -> int:
+    """Reconcile open paid FunPay sales missing from SQLite (e.g., missed runner events)."""
+    target_state = app_state if app_state is not None else rt.STATE
+    account = getattr(c, "account", None)
+    get_sales_fn = getattr(account, "get_sales", None)
+    if not callable(get_sales_fn):
+        return 0
+
+    try:
+        try:
+            raw_sales = get_sales_fn(include_paid=True, include_closed=False, include_refunded=False)
+        except TypeError:
+            raw_sales = get_sales_fn()
+    except Exception as exc:
+        logger.warning("FunPay get_sales reconciliation failed: %s", exc)
+        return 0
+
+    if isinstance(raw_sales, tuple):
+        orders_list = raw_sales[1] if len(raw_sales) > 1 and isinstance(raw_sales[1], (list, tuple)) else []
+    elif isinstance(raw_sales, (list, tuple)):
+        orders_list = raw_sales
+    else:
+        orders_list = []
+
+    recovered = 0
+    for order_obj in orders_list:
+        if not target_state.running or target_state.stop_event.is_set():
+            break
+        raw_status = getattr(order_obj, "status", None)
+        mapped_fp = _map_cardinal_order_status_to_funpay_status(raw_status) if raw_status is not None else None
+        if mapped_fp not in (None, "open"):
+            continue
+
+        order_id = str(getattr(order_obj, "id", "") or "").strip().lstrip("#")
+        if not order_id:
+            continue
+
+        with target_state.context_lock:
+            if order_id in target_state.checked_non_autosmm_order_ids:
+                continue
+
+        if get_order_data(order_id) is not None:
+            continue
+
+        order_desc = getattr(order_obj, "description", "")
+        order_amount = getattr(order_obj, "amount", 1)
+        lot_result = resolve_lot_by_description(order_desc, order_amount)
+        if not lot_result.get("ok") and _is_lot_match_no_match(lot_result):
+            with target_state.context_lock:
+                if len(target_state.checked_non_autosmm_order_ids) >= _NON_AUTOSMM_CACHE_MAX:
+                    oldest_key = next(iter(target_state.checked_non_autosmm_order_ids), None)
+                    if oldest_key is not None:
+                        target_state.checked_non_autosmm_order_ids.pop(oldest_key, None)
+                target_state.checked_non_autosmm_order_ids[order_id] = time.time()
+            continue
+
+        inbox_key: Optional[str] = None
+        synthetic_event = SimpleNamespace(order=order_obj)
+        try:
+            inbox_key = f"new_order:{order_id}"
+            db_inbox.enqueue_inbox_event(
+                inbox_key,
+                "new_order",
+                {
+                    "id": order_id,
+                    "description": str(order_desc or ""),
+                    "amount": _json_scalar(order_amount),
+                    "price": _json_scalar(getattr(order_obj, "price", None)),
+                    "chat_id": _json_scalar(getattr(order_obj, "chat_id", None)),
+                    "buyer_id": _json_scalar(getattr(order_obj, "buyer_id", None)),
+                    "buyer_username": str(
+                        getattr(order_obj, "buyer_username", None)
+                        or getattr(order_obj, "buyer_name", None)
+                        or ""
+                    ),
+                    "status": _json_scalar(raw_status),
+                },
+            )
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            inbox_key = None
+
+        try:
+            _handle_new_order_event(c, synthetic_event)
+            if inbox_key:
+                try:
+                    db_inbox.mark_inbox_event_done(inbox_key)
+                except (sqlite3.Error, OSError):
+                    pass
+            recovered += 1
+        except Exception as exc:
+            logger.warning("Reconcile order #%s failed: %s", order_id, exc)
+            if inbox_key:
+                try:
+                    db_inbox.record_inbox_event_failure(inbox_key, str(exc))
+                except (sqlite3.Error, OSError):
+                    pass
+    return recovered
+
+
 def auto_smm_handler(
     c: Cardinal,
     e: Any,
@@ -790,6 +1068,19 @@ def auto_smm_handler(
     target_state = app_state if app_state is not None else rt.STATE
     if not target_state.running or not _is_supported_event(e):
         return
+
+    inbox_key: Optional[str] = None
+    is_critical = _is_critical_event(e)
+    if is_critical:
+        serialized = _serialize_critical_event(e)
+        if serialized is not None:
+            cand_key, ev_type, ev_payload = serialized
+            try:
+                db_inbox.enqueue_inbox_event(cand_key, ev_type, ev_payload)
+                inbox_key = cand_key
+            except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+                logger.warning("Failed persisting %s to event_inbox (%s): %s", type(e).__name__, cand_key, exc)
+
     shard_key = _resolve_event_shard_key(e)
     with _EVENT_WORKERS_LOCK:
         if not target_state.running:
@@ -799,9 +1090,9 @@ def auto_smm_handler(
         target_mailbox = _SHARD_QUEUES[shard_idx]
 
     outcome = target_mailbox.enqueue(
-        (c, e),
+        (c, e, inbox_key),
         timeout=_EVENT_ENQUEUE_TIMEOUT_SECONDS,
-        allow_critical_overflow=_is_critical_event(e),
+        allow_critical_overflow=is_critical,
     )
     if outcome == "overflow":
         logger.warning(
@@ -811,12 +1102,21 @@ def auto_smm_handler(
             type(e).__name__,
         )
     elif outcome == "full":
-        logger.error(
-            "EVENT QUEUE FULL (shard=%s, size=%s): dropping %s",
-            shard_idx,
-            target_mailbox.qsize(),
-            type(e).__name__,
-        )
+        if inbox_key:
+            logger.warning(
+                "EVENT QUEUE FULL (shard=%s, size=%s): deferred critical %s to event_inbox (%s)",
+                shard_idx,
+                target_mailbox.qsize(),
+                type(e).__name__,
+                inbox_key,
+            )
+        else:
+            logger.error(
+                "EVENT QUEUE FULL (shard=%s, size=%s): dropping %s",
+                shard_idx,
+                target_mailbox.qsize(),
+                type(e).__name__,
+            )
     elif outcome == "closed":
         logger.debug(
             "EVENT QUEUE CLOSED (shard=%s): skipped %s during shutdown",

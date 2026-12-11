@@ -22,6 +22,20 @@ _DB_LOCKS: Dict[str, threading.RLock] = {}
 _SCHEMA_CACHE_LOCK = threading.Lock()
 _INITIALIZED_DB_SIGNATURES: Dict[str, Tuple[int, int, int]] = {}
 
+_INBOX_SCHEMA_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS event_inbox (
+    event_key TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at TEXT
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_event_inbox_status ON event_inbox(status, created_at)",
+)
+
 _SCHEMA_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS schema_meta (
     key TEXT PRIMARY KEY,
@@ -85,6 +99,7 @@ _SCHEMA_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_orders_funpay_status ON orders(funpay_status)",
     "CREATE INDEX IF NOT EXISTS idx_orders_panel_order_id ON orders(panel_order_id)",
     "CREATE INDEX IF NOT EXISTS idx_orders_buyer_chat_created ON orders(buyer_id, chat_id, created_at)",
+    *_INBOX_SCHEMA_STATEMENTS,
 )
 
 
@@ -133,11 +148,16 @@ def _has_current_schema_version(conn: sqlite3.Connection) -> bool:
     return row is not None and str(row[0]) == SCHEMA_VERSION
 
 
-def _orders_table_exists(conn: sqlite3.Connection) -> bool:
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     row = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='orders'"
+        "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
     ).fetchone()
     return row is not None
+
+
+def _orders_table_exists(conn: sqlite3.Connection) -> bool:
+    return _table_exists(conn, "orders")
 
 
 def _enable_wal(conn: sqlite3.Connection) -> None:
@@ -155,7 +175,11 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
-    if _orders_table_exists(conn) and _has_current_schema_version(conn):
+    if (
+        _orders_table_exists(conn)
+        and _has_current_schema_version(conn)
+        and _table_exists(conn, "event_inbox")
+    ):
         return
 
     _enable_wal(conn)
@@ -164,11 +188,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if not _orders_table_exists(conn):
         for statement in _SCHEMA_STATEMENTS:
             conn.execute(statement)
-    elif not _has_current_schema_version(conn):
-        _migrate_schema_columns(conn)
     else:
-        conn.rollback()
-        return
+        if not _has_current_schema_version(conn):
+            _migrate_schema_columns(conn)
+        for statement in _INBOX_SCHEMA_STATEMENTS:
+            conn.execute(statement)
     conn.execute(
         "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
         ("schema_version", SCHEMA_VERSION),

@@ -882,6 +882,151 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
         self.assertIn("ORD-CRIT", dispatched)
         self.assertIn("STATUS-CRIT", dispatched)
 
+    def test_critical_new_order_dropped_on_full_queue_replays_from_durable_inbox(self):
+        from src.storage import db, db_inbox
+
+        funpay_events.stop_event_workers(drain=False, timeout=2.0)
+        first_started = threading.Event()
+        release_first = threading.Event()
+        dispatched = []
+
+        def fake_dispatch(c, event):
+            eid = event.order.id
+            if eid == "EV-BLOCK":
+                first_started.set()
+                release_first.wait(timeout=3.0)
+            dispatched.append(eid)
+
+        ev_block = _NewOrderEvent(SimpleNamespace(id="EV-BLOCK", buyer_username="u1", chat_id=1))
+        ev_full = _NewOrderEvent(
+            SimpleNamespace(
+                id="ORD-DURABLE-1",
+                description="Лот тест",
+                amount=1,
+                price=120.0,
+                chat_id=505,
+                buyer_id=77,
+                buyer_username="buyer_ok",
+                status="PAID",
+            )
+        )
+        cardinal = SimpleNamespace(account=SimpleNamespace(id=1), send_message=mock.MagicMock())
+        state = rt.AppState(running=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            try:
+                with (
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(funpay_events, "_EVENT_SHARD_QUEUE_MAXSIZE", 1),
+                    mock.patch.object(funpay_events, "_EVENT_CRITICAL_OVERFLOW_MAXSIZE", 0),
+                    mock.patch.object(funpay_events, "_EVENT_ENQUEUE_TIMEOUT_SECONDS", 0.01),
+                    mock.patch.object(funpay_events, "_resolve_event_shard_key", return_value="user:full_shard"),
+                    mock.patch.object(funpay_events, "_dispatch_event_sync", side_effect=fake_dispatch),
+                ):
+                    funpay_events.auto_smm_handler(cardinal, ev_block, app_state=state)
+                    self.assertTrue(first_started.wait(timeout=1.5))
+                    # Fill capacity=1
+                    funpay_events.auto_smm_handler(
+                        cardinal,
+                        _NewOrderEvent(SimpleNamespace(id="EV-FILLER", buyer_username="u1", chat_id=1)),
+                        app_state=state,
+                    )
+                    # Queue is now completely full -> goes to durable event_inbox
+                    funpay_events.auto_smm_handler(cardinal, ev_full, app_state=state)
+                    release_first.set()
+                    self.assertTrue(funpay_events.flush_event_queue(timeout=3.0))
+
+                    pending = db_inbox.list_pending_inbox_events()
+                    self.assertTrue(any(item["event_key"] == "new_order:ORD-DURABLE-1" for item in pending))
+                    self.assertNotIn("ORD-DURABLE-1", dispatched)
+
+                    with (
+                        mock.patch.object(
+                            funpay_events,
+                            "resolve_lot_by_description",
+                            return_value={
+                                "ok": True,
+                                "lot_key": "Лот тест",
+                                "service_number": 1,
+                                "service_id": 10,
+                                "real_amount": 100,
+                            },
+                        ),
+                        mock.patch.object(funpay_events, "load_config", return_value={"messages": {}}),
+                    ):
+                        replayed = funpay_events.replay_pending_inbox_events(cardinal, app_state=state)
+
+                    self.assertGreaterEqual(replayed, 1)
+                    self.assertIsNotNone(storage.get_order_data("ORD-DURABLE-1"))
+                    self.assertEqual(
+                        [item for item in db_inbox.list_pending_inbox_events() if item["event_key"] == "new_order:ORD-DURABLE-1"],
+                        [],
+                    )
+            finally:
+                release_first.set()
+                funpay_events.stop_event_workers(drain=False, timeout=2.0)
+
+    def test_reconcile_missed_funpay_orders_recovers_open_autosmm_and_skips_unrelated(self):
+        from src.storage import db
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            missed_autosmm = SimpleNamespace(
+                id="FP-MISSED-1",
+                description="Лот AutoSMM",
+                amount=1,
+                price=150.0,
+                chat_id=707,
+                buyer_id=88,
+                buyer_username="alice",
+                status="PAID",
+            )
+            unrelated_order = SimpleNamespace(
+                id="FP-OTHER-1",
+                description="Совсем другой товар",
+                amount=1,
+                price=50.0,
+                chat_id=708,
+                buyer_id=89,
+                buyer_username="bob",
+                status="PAID",
+            )
+            closed_order = SimpleNamespace(
+                id="FP-CLOSED-1",
+                description="Лот AutoSMM",
+                amount=1,
+                price=90.0,
+                chat_id=709,
+                buyer_id=90,
+                buyer_username="carol",
+                status="CLOSED",
+            )
+            cardinal = SimpleNamespace(
+                account=SimpleNamespace(get_sales=lambda **_kw: (None, [missed_autosmm, unrelated_order, closed_order])),
+                send_message=mock.MagicMock(),
+            )
+            state = rt.AppState(running=True)
+
+            def _fake_resolve(desc, _amt):
+                if "AutoSMM" in str(desc):
+                    return {"ok": True, "lot_key": "Лот AutoSMM", "service_number": 1, "service_id": 5, "real_amount": 100}
+                return {"ok": False, "error": "no_match"}
+
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(funpay_events, "resolve_lot_by_description", side_effect=_fake_resolve),
+                mock.patch.object(funpay_events, "load_config", return_value={"messages": {}}),
+            ):
+                recovered = funpay_events.reconcile_missed_funpay_orders(cardinal, app_state=state)
+                self.assertEqual(recovered, 1)
+                self.assertIsNotNone(storage.get_order_data("FP-MISSED-1"))
+                self.assertIsNone(storage.get_order_data("FP-OTHER-1"))
+                self.assertIsNone(storage.get_order_data("FP-CLOSED-1"))
+                self.assertIn("FP-OTHER-1", state.checked_non_autosmm_order_ids)
+
 
 class TelegramFileUploadStateTests(unittest.TestCase):
     def test_file_upload_uses_cardinal_state_and_rejects_non_dict_json(self):
