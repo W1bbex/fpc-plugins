@@ -1124,3 +1124,48 @@ class StorageResilienceTests(unittest.TestCase):
             self.assertEqual(errors, [])
             shared_key = config_storage.os.path.normcase(config_storage.os.path.abspath(str(shared)))
             self.assertNotIn(shared_key, config_storage._PATH_LOCKS)
+
+    def test_emergency_backup_uses_bak_and_aborts_when_both_corrupt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            db_path = base / "autosmm.db"
+            cfg_path = base / "auto_lots.json"
+            bak_path = base / "auto_lots.json.bak"
+            links_path = base / "valid_link.json"
+            backups_dir = base / "backups"
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+                mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
+            ):
+                cfg_path.write_text("{corrupt", encoding="utf-8")
+                bak_path.write_text(
+                    json.dumps({"services": {"1": {"name": "BakSvc"}}, "lot_mapping": {"l1": {"service_id": 5}}}),
+                    encoding="utf-8",
+                )
+                links_path.write_text(json.dumps(["t.me"]), encoding="utf-8")
+
+                # Primary corrupt + valid .bak -> emergency backup captures settings from .bak
+                bpath = backups._create_full_backup(reason="before_delete")
+                self.assertIsNotNone(bpath)
+                exported = json.loads(Path(bpath).read_text(encoding="utf-8"))
+                self.assertEqual(exported["files"]["auto_lots.json"]["services"]["1"]["name"], "BakSvc")
+
+                # Primary corrupt + .bak corrupt -> emergency backup fails (returns None) instead of exporting {}
+                bak_path.write_text("{also_corrupt", encoding="utf-8")
+                self.assertIsNone(backups._create_full_backup(reason="before_delete"))
+
+    def test_backup_validation_rejects_incomplete_sections(self):
+        ok_v2_empty, msg_v2 = backups._validate_backup_wrapper(
+            {"autosmm_backup_version": 2, "files": {}, "orders": [], "state": {}}
+        )
+        self.assertFalse(ok_v2_empty)
+        self.assertIn("неполный", msg_v2)
+
+        ok_v1_partial, msg_v1 = backups._validate_backup_wrapper(
+            {"autosmm_backup_version": 1, "files": {"auto_lots.json": {}}}
+        )
+        self.assertFalse(ok_v1_partial)
+        self.assertIn("неполный", msg_v1)

@@ -18,7 +18,6 @@ from .storage import (
     CONFIG_LOCK,
     ORDERS_LOCK,
     STATE_LOCK,
-    _safe_load_json,
     _safe_write_json,
     _write_bytes_atomic,
     load_config,
@@ -60,10 +59,55 @@ def _backup_default_for_file(file_name: str) -> Any:
     return default_value
 
 
-def _read_backup_file_payload(file_name: str, path: str) -> Any:
+_REQUIRED_V2_FILES = ("auto_lots.json", "valid_link.json")
+_REQUIRED_V1_FILES = ("auto_lots.json", "valid_link.json", "orders_data.json", "auto_smm_state.json")
+
+
+def _strict_load_json_file(file_path: str, expected_type: type) -> Any:
+    with open(file_path, "r", encoding="utf-8") as fh:
+        raw_text = fh.read()
+    if not raw_text.strip():
+        raise ValueError(f"Файл {os.path.basename(file_path)} пуст.")
+    parsed = json.loads(raw_text)
+    if not isinstance(parsed, expected_type):
+        raise ValueError(f"Файл {os.path.basename(file_path)} имеет неверный тип ({type(parsed).__name__}).")
+    return parsed
+
+
+def _read_backup_file_payload(
+    file_name: str,
+    path: str,
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> Any:
+    target_paths = paths if paths is not None else rt.PATHS
+    expected_type = _BACKUP_FILE_EXPECTED_TYPES.get(file_name, dict)
+    if file_name == "auto_lots.json":
+        bak_path = target_paths.config_bak_path
+        if os.path.exists(path):
+            try:
+                return _strict_load_json_file(path, dict)
+            except (OSError, ValueError) as primary_exc:
+                if bak_path and os.path.exists(bak_path):
+                    bak_payload = _strict_load_json_file(bak_path, dict)
+                    logger.warning(
+                        f"Основной {os.path.basename(path)} недоступен/повреждён ({primary_exc}); "
+                        f"в бэкап взята резервная копия {os.path.basename(bak_path)}."
+                    )
+                    return bak_payload
+                raise
+        if bak_path and os.path.exists(bak_path):
+            bak_payload = _strict_load_json_file(bak_path, dict)
+            logger.warning(
+                f"Основной {os.path.basename(path)} отсутствует; "
+                f"в бэкап взята резервная копия {os.path.basename(bak_path)}."
+            )
+            return bak_payload
+        return _backup_default_for_file(file_name)
+
     if not os.path.exists(path):
         return _backup_default_for_file(file_name)
-    return _safe_load_json(path, _backup_default_for_file(file_name))
+    return _strict_load_json_file(path, expected_type)
 
 
 def _build_full_backup_payload(
@@ -83,7 +127,7 @@ def _build_full_backup_payload(
                 "reason": reason,
             },
             "files": {
-                file_name: _read_backup_file_payload(file_name, file_path)
+                file_name: _read_backup_file_payload(file_name, file_path, paths=target_paths)
                 for file_name, file_path in get_backup_file_map(paths=target_paths).items()
             },
             "orders": snapshot["orders"],
@@ -221,6 +265,14 @@ def _validate_backup_wrapper(payload: Any) -> Tuple[bool, str]:
         for state_key in state.keys():
             if not isinstance(state_key, str) or not state_key.strip():
                 return False, f"В бэкапе некорректный ключ состояния: {state_key!r}."
+
+    required_files = _REQUIRED_V1_FILES if version == 1 else _REQUIRED_V2_FILES
+    missing_files = [name for name in required_files if name not in files]
+    if missing_files:
+        return (
+            False,
+            f"Бэкап неполный: отсутствуют обязательные разделы ({', '.join(missing_files)}).",
+        )
     return True, "OK"
 
 
