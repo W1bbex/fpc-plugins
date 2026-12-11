@@ -83,13 +83,39 @@ def export_snapshot(
     *,
     paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Dict[str, Any]:
-    """Export orders and kv_state in a single read transaction for backups."""
+    """Export orders, kv_state, and event_inbox in a single read transaction for backups."""
     with _connect(db_path, read_only=True, paths=paths) as conn:
         order_rows = conn.execute("SELECT * FROM orders ORDER BY created_at ASC, rowid ASC").fetchall()
         state_rows = conn.execute("SELECT key, value_json FROM kv_state").fetchall()
+        inbox_rows = conn.execute(
+            """
+            SELECT event_key, event_type, payload_json, status, attempts, last_error, created_at, updated_at
+            FROM event_inbox
+            ORDER BY created_at ASC, rowid ASC
+            """
+        ).fetchall()
+        inbox_items = []
+        for row in inbox_rows:
+            try:
+                decoded_payload = json.loads(row["payload_json"])
+            except (ValueError, TypeError):
+                decoded_payload = {}
+            inbox_items.append(
+                {
+                    "event_key": str(row["event_key"]),
+                    "event_type": str(row["event_type"]),
+                    "payload": decoded_payload if isinstance(decoded_payload, dict) else {},
+                    "status": str(row["status"] or "pending"),
+                    "attempts": int(row["attempts"] or 0),
+                    "last_error": row["last_error"],
+                    "created_at": int(row["created_at"] or 0),
+                    "updated_at": row["updated_at"],
+                }
+            )
         return {
             "orders": [_row_to_order_dict(row) for row in order_rows],
             "state": _decode_state_rows(state_rows),
+            "event_inbox": inbox_items,
         }
 
 
@@ -97,10 +123,11 @@ def restore_snapshot(
     orders: Iterable[Mapping[str, Any]],
     state: Optional[Mapping[str, Any]] = None,
     *,
+    event_inbox: Optional[Iterable[Mapping[str, Any]]] = None,
     db_path: Optional[str] = None,
     paths: Optional[rt.AutoSMMPaths] = None,
 ) -> bool:
-    """Replace orders and optional kv_state atomically from a snapshot."""
+    """Replace orders, optional kv_state, and event_inbox atomically from a snapshot."""
     ts_now = rt.now_str()
     orders_list = list(orders or [])
     params_list = []
@@ -123,6 +150,47 @@ def restore_snapshot(
             for key, value in state.items()
         ]
 
+    inbox_rows_to_write = None
+    if event_inbox is not None:
+        if isinstance(event_inbox, (str, bytes, Mapping)):
+            raise ValueError("Invalid event_inbox entry in snapshot: expected sequence of mappings")
+        inbox_rows_to_write = []
+        for idx, entry in enumerate(event_inbox):
+            if not isinstance(entry, Mapping):
+                raise ValueError(
+                    f"Invalid event_inbox entry in snapshot at index {idx}: expected mapping, got {type(entry).__name__}"
+                )
+            ekey = str(entry.get("event_key") or "").strip()
+            etype = str(entry.get("event_type") or "").strip()
+            if not ekey or not etype:
+                raise ValueError(
+                    f"event_inbox entry at index {idx} missing required event_key or event_type"
+                )
+            raw_payload = entry.get("payload")
+            if isinstance(raw_payload, Mapping):
+                p_json = json.dumps(dict(raw_payload), ensure_ascii=False)
+            elif isinstance(entry.get("payload_json"), str):
+                p_json = str(entry["payload_json"])
+            else:
+                p_json = "{}"
+            status_val = str(entry.get("status") or "pending").strip() or "pending"
+            attempts_val = max(0, int(entry.get("attempts") or 0))
+            last_err = entry.get("last_error")
+            created_val = int(entry.get("created_at") or 0)
+            updated_val = entry.get("updated_at")
+            inbox_rows_to_write.append(
+                (
+                    ekey,
+                    etype,
+                    p_json,
+                    status_val,
+                    attempts_val,
+                    None if last_err in (None, "") else str(last_err)[:500],
+                    created_val,
+                    None if updated_val in (None, "") else str(updated_val),
+                )
+            )
+
     with _connect(db_path, paths=paths) as conn:
         conn.execute("DELETE FROM orders")
         if params_list:
@@ -135,6 +203,17 @@ def restore_snapshot(
                     "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
                     rows_to_write,
                 )
+
+        conn.execute("DELETE FROM event_inbox")
+        if inbox_rows_to_write:
+            conn.executemany(
+                """
+                INSERT INTO event_inbox (
+                    event_key, event_type, payload_json, status, attempts, last_error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                inbox_rows_to_write,
+            )
     return True
 
 

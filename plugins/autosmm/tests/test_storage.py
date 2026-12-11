@@ -1157,7 +1157,10 @@ class StorageResilienceTests(unittest.TestCase):
                 bak_path.write_text("{also_corrupt", encoding="utf-8")
                 self.assertIsNone(backups._create_full_backup(reason="before_delete"))
 
-    def test_backup_validation_rejects_incomplete_sections(self):
+    def test_backup_validation_requires_complete_sections_and_restores_event_inbox(self):
+        from src.storage import db_inbox
+
+        # Incomplete v2 and v1 payloads are rejected
         ok_v2_empty, msg_v2 = backups._validate_backup_wrapper(
             {"autosmm_backup_version": 2, "files": {}, "orders": [], "state": {}}
         )
@@ -1169,3 +1172,49 @@ class StorageResilienceTests(unittest.TestCase):
         )
         self.assertFalse(ok_v1_partial)
         self.assertIn("неполный", msg_v1)
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            db_path = base / "autosmm.db"
+            cfg_path = base / "auto_lots.json"
+            bak_path = base / "auto_lots.json.bak"
+            links_path = base / "valid_link.json"
+            backups_dir = base / "backups"
+            orig_config = dict(rt.STATE.config)
+            orig_lot_mapping = dict(rt.STATE.lot_mapping)
+            try:
+                with (
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                    mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                    mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+                    mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
+                ):
+                    cfg_path.write_text(json.dumps({"services": {}, "lot_mapping": {}}), encoding="utf-8")
+                    links_path.write_text(json.dumps(["t.me"]), encoding="utf-8")
+                    db_inbox.enqueue_inbox_event("new_order:FP-INBOX-1", "new_order", {"id": "FP-INBOX-1"})
+
+                    payload = backups._build_full_backup_payload(reason="manual")
+                    self.assertEqual(len(payload["event_inbox"]), 1)
+                    self.assertEqual(payload["event_inbox"][0]["event_key"], "new_order:FP-INBOX-1")
+
+                    # Clear inbox and replace with unrelated event, then restore snapshot -> only snapshot event remains
+                    db_inbox.mark_inbox_event_done("new_order:FP-INBOX-1")
+                    db_inbox.enqueue_inbox_event("new_order:FP-STALE", "new_order", {"id": "FP-STALE"})
+
+                    ok_res, _ = backups._restore_backup_wrapper(payload)
+                    self.assertTrue(ok_res)
+                    restored_keys = [row["event_key"] for row in db_inbox.list_pending_inbox_events()]
+                    self.assertEqual(restored_keys, ["new_order:FP-INBOX-1"])
+
+                    # Restoring v2 payload without event_inbox clears pre-existing pending queue
+                    payload_no_inbox = dict(payload)
+                    payload_no_inbox.pop("event_inbox", None)
+                    ok_res2, _ = backups._restore_backup_wrapper(payload_no_inbox)
+                    self.assertTrue(ok_res2)
+                    self.assertEqual(db_inbox.list_pending_inbox_events(), [])
+            finally:
+                rt.STATE.config.clear()
+                rt.STATE.config.update(orig_config)
+                rt.STATE.lot_mapping.clear()
+                rt.STATE.lot_mapping.update(orig_lot_mapping)

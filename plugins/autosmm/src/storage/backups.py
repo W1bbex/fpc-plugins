@@ -132,6 +132,7 @@ def _build_full_backup_payload(
             },
             "orders": snapshot["orders"],
             "state": snapshot["state"],
+            "event_inbox": snapshot["event_inbox"],
         }
 
 
@@ -265,6 +266,17 @@ def _validate_backup_wrapper(payload: Any) -> Tuple[bool, str]:
         for state_key in state.keys():
             if not isinstance(state_key, str) or not state_key.strip():
                 return False, f"В бэкапе некорректный ключ состояния: {state_key!r}."
+        if "event_inbox" in payload:
+            raw_inbox = payload.get("event_inbox")
+            if not isinstance(raw_inbox, list):
+                return False, "В бэкапе некорректный раздел event_inbox."
+            for idx, ev_entry in enumerate(raw_inbox):
+                if not isinstance(ev_entry, Mapping):
+                    return False, f"В бэкапе некорректная запись event_inbox #{idx}."
+                ekey = str(ev_entry.get("event_key") or "").strip()
+                etype = str(ev_entry.get("event_type") or "").strip()
+                if not ekey or not etype:
+                    return False, f"В бэкапе запись event_inbox #{idx} не содержит event_key или event_type."
 
     required_files = _REQUIRED_V1_FILES if version == 1 else _REQUIRED_V2_FILES
     missing_files = [name for name in required_files if name not in files]
@@ -361,7 +373,12 @@ def _restore_backup_wrapper(
                         if not _safe_write_json(target_paths.config_bak_path, value):
                             raise OSError("Не удалось обновить auto_lots.json.bak")
 
-                db_state.restore_snapshot(orders=orders_snapshot, state=state_snapshot, paths=target_paths)
+                db_state.restore_snapshot(
+                    orders=orders_snapshot,
+                    state=state_snapshot,
+                    event_inbox=payload.get("event_inbox") if version == 2 else None,
+                    paths=target_paths,
+                )
             except Exception:
                 _rollback_files(snapshots)
                 raise
