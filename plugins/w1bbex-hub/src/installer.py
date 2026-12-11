@@ -17,10 +17,13 @@ from typing import Any, Callable, Optional
 import requests
 
 from .core import (
+    LOADER_PLUGIN_ID_PREFIX,
     _iter_matching_legacy_files,
+    extract_loader_owner_id,
     extract_py_plugin_metadata,
     is_newer_version,
     plugin_label_from_info,
+    plugin_storage_key,
     sanitize_segment,
 )
 from .hub_api import (
@@ -129,6 +132,57 @@ def archive_legacy_plugins(
     return archived
 
 
+class _LoaderOwnershipError(RuntimeError):
+    """Raised when target install paths belong to another or non-Hub plugin."""
+
+
+def _ensure_loader_file_owned(plugin_name: str, loader_path: str) -> None:
+    """Refuse overwriting an existing loader file unless owned by Hub for the same plugin."""
+    if not os.path.exists(loader_path):
+        return
+    if not os.path.isfile(loader_path):
+        raise _LoaderOwnershipError(
+            f"Целевой путь лоадера {os.path.basename(loader_path)} не является файлом."
+        )
+    is_hub, owner_id = extract_loader_owner_id(loader_path)
+    if not is_hub:
+        raise _LoaderOwnershipError(
+            f"Файл {os.path.basename(loader_path)} уже существует и не управляется W1bbex Hub."
+        )
+    if owner_id is not None and owner_id != plugin_name:
+        raise _LoaderOwnershipError(
+            f"Лоадер {os.path.basename(loader_path)} уже занят другим плагином ({owner_id})."
+        )
+
+
+def _ensure_install_paths_owned(
+    plugin_name: str,
+    expected_loader_path: str,
+    plugin_dir: str,
+    installed_map: dict[str, Any],
+) -> None:
+    """Verify loader stub and binary directory do not collide with foreign or other plugins."""
+    norm_loader = os.path.normcase(os.path.abspath(expected_loader_path))
+    norm_dir = os.path.normcase(os.path.abspath(plugin_dir))
+    if isinstance(installed_map, dict):
+        for other_id, other_entry in installed_map.items():
+            if other_id == plugin_name or not isinstance(other_entry, dict):
+                continue
+            other_stub = other_entry.get("stub_path")
+            if isinstance(other_stub, str) and other_stub:
+                if os.path.normcase(os.path.abspath(other_stub)) == norm_loader:
+                    raise _LoaderOwnershipError(
+                        f"Путь лоадера {os.path.basename(expected_loader_path)} занят плагином '{other_id}'."
+                    )
+            other_dir = other_entry.get("bin_dir")
+            if isinstance(other_dir, str) and other_dir:
+                if os.path.normcase(os.path.abspath(other_dir)) == norm_dir:
+                    raise _LoaderOwnershipError(
+                        f"Каталог {os.path.basename(plugin_dir)} занят плагином '{other_id}'."
+                    )
+    _ensure_loader_file_owned(plugin_name, expected_loader_path)
+
+
 def generate_loader(
     plugin_name: str,
     plugin_label: str,
@@ -137,12 +191,16 @@ def generate_loader(
     api_version: str,
     api_desc: str,
     target_filename: Optional[str] = None,
+    loader_stem: Optional[str] = None,
 ) -> str:
     """Generate and atomically write the Cardinal loader stub for a plugin binary."""
-    safe_label = sanitize_segment(plugin_label, "plugin")
+    storage_key = plugin_storage_key(plugin_name)
+    effective_stem = sanitize_segment(loader_stem or f"w1bbex_{storage_key}", "plugin")
     safe_folder = sanitize_segment(folder_name, "plugin_build")
     safe_target = os.path.basename(target_filename) if target_filename else ""
-    loader_path = os.path.join(PATHS.plugins_dir, f"{safe_label}.py")
+    loader_path = os.path.join(PATHS.plugins_dir, f"{effective_stem}.py")
+    _ensure_loader_file_owned(plugin_name, loader_path)
+    mod_symbol = f"w1bbex_plugin_{storage_key}"
     fallback_uuid = str(
         uuid.UUID(
             bytes=hashlib.sha256(f"w1bbex:{plugin_name}".encode("utf-8")).digest()[:16],
@@ -151,6 +209,7 @@ def generate_loader(
     )
     loader_code = (
         f"{LOADER_HEADER}\n"
+        f"{LOADER_PLUGIN_ID_PREFIX} {plugin_name}\n"
         "import os\n"
         "import sys\n"
         "import importlib.util\n\n"
@@ -170,7 +229,7 @@ def generate_loader(
         "                break\n\n"
         "if not pyd_path:\n"
         "    raise ImportError('Бинарный файл плагина не найден!')\n\n"
-        f"spec = importlib.util.spec_from_file_location({repr(safe_label)}, pyd_path)\n"
+        f"spec = importlib.util.spec_from_file_location({repr(mod_symbol)}, pyd_path)\n"
         "if spec is None or spec.loader is None:\n"
         "    raise ImportError(f'Не удалось создать загрузчик для {pyd_path}')\n"
         "module = importlib.util.module_from_spec(spec)\n"
@@ -386,13 +445,14 @@ def _resolve_target_paths_and_meta(
     plugin_info: Optional[dict[str, Any]],
     old_entry: dict[str, Any],
 ) -> tuple[str, str, str, str, str, str, str, str]:
-    """Compute labels, versions, directories, paths, and loader target location."""
+    """Compute labels, versions, stable ID directories, paths, and loader target location."""
     plugin_label = str(old_entry.get("name") or plugin_name) if not plugin_info else plugin_label_from_info(plugin_name, plugin_info)
     version = str(plugin_info.get("latest_version") or old_entry.get("version") or "v1.0") if plugin_info else str(old_entry.get("version") or "v1.0")
+    storage_key = plugin_storage_key(plugin_name)
     if filename.lower().endswith(".py"):
-        folder_name = sanitize_segment(plugin_label, sanitize_segment(plugin_name, "plugin"))
+        folder_name = storage_key
     else:
-        folder_name = sanitize_segment(f"{plugin_name}_{version}", f"{plugin_name}_build")
+        folder_name = sanitize_segment(f"{storage_key}_{version}", f"{storage_key}_build")
     plugin_dir = os.path.join(PATHS.plugins_dir, "w1bbex", folder_name)
     save_path = os.path.join(plugin_dir, filename)
     api_name = str(plugin_info.get("name", plugin_label)) if plugin_info else plugin_label
@@ -401,7 +461,8 @@ def _resolve_target_paths_and_meta(
         if plugin_info
         else "Загружено через W1bbex Hub"
     )
-    expected_loader_path = os.path.join(PATHS.plugins_dir, f"{sanitize_segment(plugin_label, 'plugin')}.py")
+    loader_stem = f"w1bbex_{storage_key}"
+    expected_loader_path = os.path.join(PATHS.plugins_dir, f"{loader_stem}.py")
     return plugin_label, version, folder_name, plugin_dir, save_path, api_name, api_desc, expected_loader_path
 
 
@@ -515,11 +576,15 @@ def _commit_installed_plugin(
     """Stage binary on disk, archive duplicates, create loader, and commit storage record."""
     with PLUGIN_FS_LOCK:
         installed_map = load_data().get("installed")
-        old_entry = installed_map.get(plugin_name) if isinstance(installed_map, dict) else {}
+        if not isinstance(installed_map, dict):
+            installed_map = {}
+        old_entry = installed_map.get(plugin_name)
         if not isinstance(old_entry, dict):
             old_entry = {}
         old_bin_dir = old_entry.get("bin_dir")
         old_stub = old_entry.get("stub_path")
+
+        _ensure_install_paths_owned(plugin_name, ctx.expected_loader_path, plugin_dir, installed_map)
 
         _capture_rollback_snapshots(save_path, ctx)
 
@@ -621,6 +686,9 @@ def download_plugin(
         )
     except Exception as exc:
         ctx.rollback()
+        if isinstance(exc, _LoaderOwnershipError):
+            logger.warning("Refused plugin install %s due to path conflict: %s", plugin_name, exc)
+            return False, str(exc)
         if isinstance(exc, PermissionError):
             logger.exception("Plugin binary locked during reinstall of %s", plugin_name)
             return (

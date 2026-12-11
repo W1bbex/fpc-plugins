@@ -1009,3 +1009,91 @@ def test_transport_acked_callbacks_is_bounded(monkeypatch: pytest.MonkeyPatch) -
     assert len(tp._acked_callbacks) == 3
     assert list(tp._acked_callbacks.keys()) == ["cb-2", "cb-3", "cb-4"]
 
+
+def test_download_plugins_sharing_display_prefix_do_not_overwrite_each_other(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime.PLUGINS_CACHE["items"] = [
+        {"id": "auto_smm", "name": "Auto SMM", "latest_version": "1.0", "is_free": True},
+        {"id": "auto_reply", "name": "Auto Reply", "latest_version": "1.0", "is_free": True},
+    ]
+    runtime.PLUGINS_CACHE["fetched_at"] = 9e12
+
+    payload_a = b"UUID = 'aaaa1111-0000-4000-8000-000000000001'\nCREDITS = '@w1bbex'\nTAG = 'smm'\n"
+    payload_b = b"UUID = 'bbbb2222-0000-4000-8000-000000000002'\nCREDITS = '@w1bbex'\nTAG = 'reply'\n"
+
+    def fake_post(url: str, json: dict, timeout: int, proxies: dict):
+        pid = json["plugin_name"]
+        raw = payload_a if pid == "auto_smm" else payload_b
+        return SimpleNamespace(
+            status_code=200,
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Filename": "Auto.py",
+                "X-File-SHA256": hashlib.sha256(raw).hexdigest(),
+            },
+            content=raw,
+        )
+
+    monkeypatch.setattr(installer.requests, "post", fake_post)
+    cardinal = make_fake_cardinal()
+    tg_user = SimpleNamespace(id=1, username="u")
+
+    ok_a, _ = installer.download_plugin(cardinal, "auto_smm", None, tg_user)
+    ok_b, _ = installer.download_plugin(cardinal, "auto_reply", None, tg_user)
+    assert ok_a is True
+    assert ok_b is True
+
+    installed = storage.load_data()["installed"]
+    stub_a = Path(installed["auto_smm"]["stub_path"])
+    stub_b = Path(installed["auto_reply"]["stub_path"])
+    assert stub_a != stub_b
+    assert stub_a.name == "w1bbex_auto_smm.py"
+    assert stub_b.name == "w1bbex_auto_reply.py"
+    assert (isolated_hub / "plugins" / "w1bbex" / "auto_smm" / "Auto.py").read_bytes() == payload_a
+    assert (isolated_hub / "plugins" / "w1bbex" / "auto_reply" / "Auto.py").read_bytes() == payload_b
+
+
+def test_download_plugin_refuses_overwriting_foreign_loader_and_foreign_legacy_file(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugins_dir = isolated_hub / "plugins"
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    foreign_display = plugins_dir / "Demo.py"
+    foreign_display.write_text("UUID = '9999'\nCREDITS = '@other'\n", encoding="utf-8")
+
+    runtime.PLUGINS_CACHE["items"] = [
+        {"id": "demo", "name": "Demo", "latest_version": "1.0", "is_free": True, "uuid": "1111", "credits": "@w1bbex"}
+    ]
+    runtime.PLUGINS_CACHE["fetched_at"] = 9e12
+    content = b"UUID = '1111'\nCREDITS = '@w1bbex'\n"
+    fake_resp = SimpleNamespace(
+        status_code=200,
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-Filename": "Demo.py",
+            "X-File-SHA256": hashlib.sha256(content).hexdigest(),
+        },
+        content=content,
+    )
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
+    cardinal = make_fake_cardinal()
+    tg_user = SimpleNamespace(id=1, username="u")
+
+    # Foreign file named after display name stays untouched when Hub uses ID-based path
+    ok_clean, _ = installer.download_plugin(cardinal, "demo", None, tg_user)
+    assert ok_clean is True
+    assert foreign_display.read_text(encoding="utf-8") == "UUID = '9999'\nCREDITS = '@other'\n"
+
+    # Foreign file sitting directly at target Hub loader path refuses overwrite
+    storage.update_data(lambda d: d.pop("installed", None))
+    target_loader = plugins_dir / "w1bbex_demo.py"
+    target_loader.write_text("# foreign user script\nVALUE = 42\n", encoding="utf-8")
+
+    ok_blocked, err_msg = installer.download_plugin(cardinal, "demo", None, tg_user)
+    assert ok_blocked is False
+    assert "не управляется" in err_msg
+    assert target_loader.read_text(encoding="utf-8") == "# foreign user script\nVALUE = 42\n"
+    assert "demo" not in (storage.load_data().get("installed") or {})
+
+

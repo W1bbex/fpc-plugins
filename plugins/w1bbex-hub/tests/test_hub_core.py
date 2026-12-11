@@ -105,7 +105,7 @@ def test_download_plugin_preserves_so_extension_and_generates_working_loader(
     assert saved.is_file()
     assert not (isolated_hub / "plugins" / "w1bbex" / "autooffline_v1.2.0" / "autooffline.py").exists()
 
-    loader_file = isolated_hub / "plugins" / "AutoOffline.py"
+    loader_file = isolated_hub / "plugins" / "w1bbex_autooffline.py"
     assert loader_file.is_file()
     loader_src = loader_file.read_text(encoding="utf-8")
     assert loader_src.startswith(runtime.LOADER_HEADER)
@@ -289,11 +289,11 @@ def test_download_free_py_plugin_archives_legacy_w1bbex_duplicates_only(
     assert ok is True
     assert "AutoSMM_0.1.py" in msg
 
-    canonical_py = plugins_dir / "w1bbex" / "AutoSMM" / "AutoSMM_1.0.py"
+    canonical_py = plugins_dir / "w1bbex" / "autosmm" / "AutoSMM_1.0.py"
     assert canonical_py.is_file()
     assert canonical_py.read_bytes() == new_source
 
-    stub = plugins_dir / "AutoSMM.py"
+    stub = plugins_dir / "w1bbex_autosmm.py"
     assert stub.is_file()
     assert stub.read_text(encoding="utf-8").startswith(runtime.LOADER_HEADER)
 
@@ -339,7 +339,7 @@ def test_download_free_py_plugin_archives_legacy_w1bbex_duplicates_only(
     assert ok2 is True
     assert "archive" not in msg2
     assert not canonical_py.exists()
-    assert (plugins_dir / "w1bbex" / "AutoSMM" / "AutoSMM_1.1.py").is_file()
+    assert (plugins_dir / "w1bbex" / "autosmm" / "AutoSMM_1.1.py").is_file()
 
 
 def test_inspect_plugin_state_tracks_ram_disk_and_manual_lifecycle(isolated_hub: Path) -> None:
@@ -460,7 +460,7 @@ def test_generated_loader_supports_future_annotations_dataclass_and_defaults(iso
             mods.append(mod)
         finally:
             sys.modules.pop(mod_name, None)
-            sys.modules.pop("DataclassPlugin", None)
+            sys.modules.pop("w1bbex_plugin_dc_plugin", None)
 
     assert mods[0].Item(title="ok").qty == 1
     assert mods[0].UUID == mods[1].UUID
@@ -499,6 +499,7 @@ def test_download_plugin_rejects_broken_py_and_sha256_mismatch(
     monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: bad_html)
     ok_py, _ = installer.download_plugin(make_fake_cardinal(), "demo", None, SimpleNamespace(id=1, username="u"))
     assert ok_py is False
+    assert not (isolated_hub / "plugins" / "w1bbex_demo.py").exists()
     assert not (isolated_hub / "plugins" / "Demo.py").exists()
 
 
@@ -584,7 +585,7 @@ def test_generated_loader_fallback_uuid_is_valid_rfc4122_v4(isolated_hub: Path) 
             mods.append(mod)
         finally:
             sys.modules.pop(mod_name, None)
-            sys.modules.pop("NoUuidPlugin", None)
+            sys.modules.pop("w1bbex_plugin_no_uuid", None)
 
     parsed = uuid.UUID(mods[0].UUID, version=4)
     assert str(parsed) == mods[0].UUID

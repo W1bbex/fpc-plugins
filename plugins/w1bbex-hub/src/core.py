@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import os
 import re
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from typing import Any, Callable, Mapping, Optional
 
 from .runtime import LOADER_HEADER, PATHS, VERSION, logger
 from .runtime import UUID as HUB_UUID
+
+LOADER_PLUGIN_ID_PREFIX = "# W1BBEX_HUB_PLUGIN_ID:"
 
 
 def _clean_segment(raw: Any) -> str:
@@ -26,8 +29,35 @@ def sanitize_segment(raw: Any, fallback: str) -> str:
     return safe_fallback if (safe_fallback and safe_fallback not in (".", "..")) else "item"
 
 
+def plugin_storage_key(plugin_id: str) -> str:
+    """Derive a collision-resistant filesystem identifier strictly from plugin ID."""
+    raw = str(plugin_id or "").strip()
+    safe = sanitize_segment(raw, "plugin")
+    if not raw or safe != raw:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+        return f"{safe}_{digest}"
+    return safe
+
+
+def extract_loader_owner_id(file_path: str) -> tuple[bool, Optional[str]]:
+    """Inspect a loader file header for W1bbex Hub ownership and optional plugin ID tag."""
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            lines = [f.readline() for _ in range(5)]
+    except OSError:
+        return False, None
+    first_line = lines[0] if lines else ""
+    is_hub = LOADER_HEADER in first_line
+    owner_id: Optional[str] = None
+    for line in lines[1:]:
+        if line.startswith(LOADER_PLUGIN_ID_PREFIX):
+            owner_id = line[len(LOADER_PLUGIN_ID_PREFIX) :].strip() or None
+            break
+    return is_hub, owner_id
+
+
 def plugin_label_from_info(plugin_id: str, plugin_info: Optional[dict[str, Any]]) -> str:
-    """Derive a safe plugin stub name from catalog metadata or plugin ID."""
+    """Derive a human display stub label from catalog metadata or plugin ID."""
     raw_name = str((plugin_info.get("name") if plugin_info else None) or "").split(" ")[0]
     return sanitize_segment(raw_name, sanitize_segment(plugin_id, "plugin").capitalize())
 
