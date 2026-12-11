@@ -346,14 +346,16 @@ def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -
             rt.logger.info(
                 f"Completion-уведомление пропущено для заказа #{order_id_funpay}: "
                 f"funpay_status={get_effective_funpay_status(latest_snapshot)}, "
-                f"sent={order_record['completed_notification_sent']}"
+                f"sent={order_record['completed_notification_sent']}, "
+                f"notify_state={latest_snapshot.get('completion_notify_state')}"
             )
         return False
 
     active_record = latest_snapshot or order_record
+    claim_token = active_record.get("completion_notify_token")
     buyer_chat_id = active_record.get("chat_id")
     if buyer_chat_id in (None, ""):
-        update_order_fields(order_id_funpay, completed_notification_sent=False)
+        db_orders.release_completion_notification_claim(order_id_funpay, claim_token=claim_token)
         return False
     panel_order_id = active_record.get("id_zakaz")
     cfg = load_config()
@@ -371,14 +373,27 @@ def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -
 
     try:
         c.send_message(buyer_chat_id, message)
+        try:
+            db_orders.mark_completion_notification_sent(order_id_funpay, claim_token=claim_token)
+        except Exception as db_exc:
+            rt.logger.exception(
+                f"Completion-уведомление отправлено #{order_id_funpay}, но не удалось зафиксировать sent в БД: {db_exc}"
+            )
         order_record["completed_notification_sent"] = True
+        order_record["completion_notify_state"] = "sent"
         rt.logger.info(
             f"Уведомление о завершении отправлено покупателю {buyer_chat_id} (заказ #{panel_order_id})."
         )
         return True
     except Exception as exc:
-        update_order_fields(order_id_funpay, completed_notification_sent=False)
+        try:
+            db_orders.release_completion_notification_claim(order_id_funpay, claim_token=claim_token)
+        except Exception as rel_exc:
+            rt.logger.warning(
+                f"Не удалось освободить lease completion-уведомления #{order_id_funpay}: {rel_exc}"
+            )
         order_record["completed_notification_sent"] = False
+        order_record["completion_notify_state"] = "pending"
         rt.logger.error(
             f"Не удалось отправить уведомление о завершении для заказа #{order_id_funpay}: {exc}"
         )

@@ -631,6 +631,10 @@ def _retry_pending_completion_notifications(
     for order_record in candidates:
         if not target_state.running or target_state.stop_event.is_set():
             break
+        notify_state = str(order_record.get("completion_notify_state") or "").strip().lower()
+        lease_until = optional_float(order_record.get("completion_notify_lease_until")) or 0.0
+        if notify_state == "sending" and time.time() < lease_until:
+            continue
         order_id = str(order_record.get("order_id") or "").strip()
         with target_state.context_lock:
             retry_info = dict(target_state.completion_notify_retries.get(order_id) or {})

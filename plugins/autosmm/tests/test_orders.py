@@ -1248,3 +1248,54 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertAlmostEqual(zero["spent_rub"], 0.0)
                 self.assertAlmostEqual(zero["chistota"], 200.0)
 
+    def test_completion_notification_stays_unmarked_during_sending_and_recovers_after_lease_expiry(self):
+        import os
+
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            test_db = os.path.join(tmp_dir, "test.db")
+            db.init_db(test_db)
+            with mock.patch.object(rt.PATHS, "db_path", test_db):
+                db_orders.upsert_order(
+                    chat_id=555,
+                    order_id="FP-LEASE-CRASH",
+                    panel_order_id=990,
+                    status="completed",
+                    chistota=0.0,
+                    customer_url="https://t.me/ch",
+                    quantity=100,
+                    service_number=1,
+                    funpay_status="open",
+                )
+
+                # Simulate crash immediately after claim (before send_message completes)
+                won, _snap = db_orders.claim_completion_notification(
+                    "FP-LEASE-CRASH", lease_seconds=60.0, now_ts=1000.0
+                )
+                self.assertTrue(won)
+                after_claim = db_orders.get_order("FP-LEASE-CRASH")
+                self.assertFalse(after_claim["completed_notification_sent"])
+                self.assertEqual(after_claim["completion_notify_state"], "sending")
+
+                # Active lease blocks concurrent re-claim
+                second_win, _ = db_orders.claim_completion_notification(
+                    "FP-LEASE-CRASH", lease_seconds=60.0, now_ts=1020.0
+                )
+                self.assertFalse(second_win)
+
+                # Simulate expired lease and run recovery retry loop
+                db_orders.update_order_fields("FP-LEASE-CRASH", completion_notify_lease_until=1.0)
+                sent = []
+                fake_c = SimpleNamespace(send_message=lambda cid, text: sent.append((cid, text)))
+                state = rt.AppState(running=True)
+
+                delivered = orders._retry_pending_completion_notifications(
+                    fake_c, app_state=state, now_monotonic=10.0
+                )
+                self.assertEqual(delivered, 1)
+                self.assertEqual(len(sent), 1)
+                final = db_orders.get_order("FP-LEASE-CRASH")
+                self.assertTrue(final["completed_notification_sent"])
+                self.assertEqual(final["completion_notify_state"], "sent")
+

@@ -6,6 +6,7 @@ import json
 import logging
 import sqlite3
 import time
+import uuid
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from .. import runtime as rt
@@ -674,17 +675,24 @@ def mark_order_refunded_atomic(
     return True, snapshot, True
 
 
+COMPLETION_NOTIFY_LEASE_SECONDS = 120.0
+
+
 def claim_completion_notification(
     order_id: str,
     db_path: Optional[str] = None,
     *,
+    lease_seconds: float = COMPLETION_NOTIFY_LEASE_SECONDS,
+    now_ts: Optional[float] = None,
     paths: Optional[rt.AutoSMMPaths] = None,
 ) -> Tuple[bool, Optional[Dict[str, Any]]]:
-    """Atomically claim one-shot buyer completion notification for a completed open order."""
+    """Atomically acquire a bounded 'sending' lease before delivering buyer completion notice."""
     target_id = str(order_id or "").strip()
     if not target_id:
         return False, None
     ts_now = rt.now_str()
+    epoch_now = float(time.time() if now_ts is None else now_ts)
+    lease_ttl = max(1.0, float(lease_seconds))
     with _connect(db_path, paths=paths) as conn:
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         if row is None:
@@ -694,9 +702,19 @@ def claim_completion_notification(
             return False, current
         if bool(current.get("completed_notification_sent", False)):
             return False, current
+        if str(current.get("completion_notify_state") or "").strip().lower() == "sent":
+            return False, current
         if get_effective_funpay_status(current) != "open":
             return False, current
-        current["completed_notification_sent"] = True
+        if str(current.get("completion_notify_state") or "").strip().lower() == "sending":
+            lease_until = optional_float(current.get("completion_notify_lease_until")) or 0.0
+            if epoch_now < lease_until:
+                return False, current
+
+        current["completed_notification_sent"] = False
+        current["completion_notify_state"] = "sending"
+        current["completion_notify_lease_until"] = epoch_now + lease_ttl
+        current["completion_notify_token"] = uuid.uuid4().hex
         current["buyer_flow_state"] = BuyerFlowState.COMPLETED.value
         current["panel_status"] = "completed"
         current["updated_at"] = ts_now
@@ -707,6 +725,72 @@ def claim_completion_notification(
         updated_row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         snapshot = _row_to_order_dict(updated_row) if updated_row is not None else current
     return True, snapshot
+
+
+def mark_completion_notification_sent(
+    order_id: str,
+    *,
+    claim_token: Optional[str] = None,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
+    """Commit completion notification as delivered after network send succeeds."""
+    del claim_token
+    target_id = str(order_id or "").strip()
+    if not target_id:
+        return False
+    ts_now = rt.now_str()
+    with _connect(db_path, paths=paths) as conn:
+        row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
+        if row is None:
+            return False
+        current = _row_to_order_dict(row)
+        current["completed_notification_sent"] = True
+        current["completion_notify_state"] = "sent"
+        current.pop("completion_notify_lease_until", None)
+        current.pop("completion_notify_token", None)
+        current["updated_at"] = ts_now
+        prepared = _prepare_order_params(current)
+        if prepared is None:
+            return False
+        conn.execute(_UPSERT_ORDER_SQL, prepared)
+    return True
+
+
+def release_completion_notification_claim(
+    order_id: str,
+    *,
+    claim_token: Optional[str] = None,
+    db_path: Optional[str] = None,
+    paths: Optional[rt.AutoSMMPaths] = None,
+) -> bool:
+    """Release an active 'sending' lease on delivery failure so retries can re-claim it."""
+    target_id = str(order_id or "").strip()
+    if not target_id:
+        return False
+    ts_now = rt.now_str()
+    with _connect(db_path, paths=paths) as conn:
+        row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
+        if row is None:
+            return False
+        current = _row_to_order_dict(row)
+        if bool(current.get("completed_notification_sent", False)):
+            return False
+        if str(current.get("completion_notify_state") or "").strip().lower() == "sent":
+            return False
+        active_token = current.get("completion_notify_token")
+        if claim_token is not None and active_token and active_token != claim_token:
+            return False
+        current["completed_notification_sent"] = False
+        current["completion_notify_state"] = "pending"
+        current.pop("completion_notify_lease_until", None)
+        current.pop("completion_notify_token", None)
+        current["updated_at"] = ts_now
+        prepared = _prepare_order_params(current)
+        if prepared is None:
+            return False
+        conn.execute(_UPSERT_ORDER_SQL, prepared)
+    return True
 
 
 def claim_manual_check_alert(
