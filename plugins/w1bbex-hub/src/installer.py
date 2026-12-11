@@ -98,6 +98,10 @@ def clean_old_plugin(
     return True, None
 
 
+class _LegacyMigrationError(RuntimeError):
+    """Raised when moving legacy plugin files into archive fails partway through."""
+
+
 def archive_legacy_plugins(
     target_uuid: Optional[str],
     expected_credits: Optional[str] = "@w1bbex",
@@ -116,19 +120,33 @@ def archive_legacy_plugins(
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
     for filename, file_path, _meta in matches:
-        os.makedirs(archive_dir, exist_ok=True)
-        stem, ext = os.path.splitext(filename)
-        dest = os.path.join(archive_dir, f"{stem}_{stamp}{ext}")
-        counter = 1
-        while os.path.exists(dest):
-            dest = os.path.join(archive_dir, f"{stem}_{stamp}_{counter}{ext}")
-            counter += 1
         try:
+            os.makedirs(archive_dir, exist_ok=True)
+            stem, ext = os.path.splitext(filename)
+            dest = os.path.join(archive_dir, f"{stem}_{stamp}{ext}")
+            counter = 1
+            while os.path.exists(dest):
+                dest = os.path.join(archive_dir, f"{stem}_{stamp}_{counter}{ext}")
+                counter += 1
             shutil.move(file_path, dest)
             archived.append((file_path, dest))
             logger.info("Archived legacy plugin %s -> %s", file_path, dest)
-        except OSError:
+        except OSError as exc:
             logger.exception("Failed archiving legacy plugin %s", file_path)
+            for prev_orig, prev_dest in reversed(archived):
+                try:
+                    if os.path.isfile(prev_dest) and not os.path.exists(prev_orig):
+                        shutil.move(prev_dest, prev_orig)
+                except OSError:
+                    logger.warning(
+                        "Failed restoring legacy plugin %s from %s after archive abort",
+                        prev_orig,
+                        prev_dest,
+                        exc_info=True,
+                    )
+            raise _LegacyMigrationError(
+                f"Не удалось перенести старую копию плагина {filename} в архив: {exc}"
+            ) from exc
     return archived
 
 
@@ -693,8 +711,8 @@ def download_plugin(
         )
     except Exception as exc:
         ctx.rollback()
-        if isinstance(exc, _LoaderOwnershipError):
-            logger.warning("Refused plugin install %s due to path conflict: %s", plugin_name, exc)
+        if isinstance(exc, (_LoaderOwnershipError, _LegacyMigrationError)):
+            logger.warning("Refused plugin install %s: %s", plugin_name, exc)
             return False, str(exc)
         if isinstance(exc, PermissionError):
             logger.exception("Plugin binary locked during reinstall of %s", plugin_name)

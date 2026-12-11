@@ -1141,3 +1141,49 @@ def test_update_does_not_rollback_committed_new_build_when_old_cleanup_fails(
     assert (new_dir / "DemoPlugin.pyd").read_bytes() == v2_bytes
 
 
+def test_download_plugin_rolls_back_and_fails_when_legacy_archive_move_fails(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugins_dir = isolated_hub / "plugins"
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    target_uuid = "55555555-1111-4000-8000-000000000001"
+    legacy_a = plugins_dir / "LegacyA.py"
+    legacy_b = plugins_dir / "LegacyB.py"
+    legacy_src = f'UUID = "{target_uuid}"\nCREDITS = "@w1bbex"\nVERSION = "1.0"\n'
+    legacy_a.write_text(legacy_src, encoding="utf-8")
+    legacy_b.write_text(legacy_src, encoding="utf-8")
+
+    runtime.PLUGINS_CACHE["items"] = [
+        {"id": "demo", "name": "Demo", "latest_version": "2.0", "is_free": True, "uuid": target_uuid, "credits": "@w1bbex"}
+    ]
+    runtime.PLUGINS_CACHE["fetched_at"] = 9e12
+    content = f'UUID = "{target_uuid}"\nCREDITS = "@w1bbex"\nVERSION = "2.0"\n'.encode("utf-8")
+    fake_resp = SimpleNamespace(
+        status_code=200,
+        headers={"Content-Type": "text/plain", "X-Filename": "Demo.py", "X-File-SHA256": hashlib.sha256(content).hexdigest()},
+        content=content,
+    )
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
+
+    real_move = installer.shutil.move
+    move_calls = 0
+
+    def fail_second_move(src: str, dst: str, *a: Any, **kw: Any) -> Any:
+        nonlocal move_calls
+        if "archive" in str(dst):
+            move_calls += 1
+            if move_calls == 2:
+                raise PermissionError("locked legacy file")
+        return real_move(src, dst, *a, **kw)
+
+    monkeypatch.setattr(installer.shutil, "move", fail_second_move)
+    ok, msg = installer.download_plugin(make_fake_cardinal(), "demo", None, SimpleNamespace(id=1, username="u"))
+    assert ok is False
+    assert "архив" in msg
+    # Both legacy files remain restored in plugins/ and Hub stub was rolled back
+    assert legacy_a.is_file()
+    assert legacy_b.is_file()
+    assert not (plugins_dir / "w1bbex_demo.py").exists()
+    assert "demo" not in (storage.load_data().get("installed") or {})
+
+
