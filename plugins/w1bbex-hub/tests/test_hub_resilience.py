@@ -1097,3 +1097,47 @@ def test_download_plugin_refuses_overwriting_foreign_loader_and_foreign_legacy_f
     assert "demo" not in (storage.load_data().get("installed") or {})
 
 
+def test_update_does_not_rollback_committed_new_build_when_old_cleanup_fails(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_dir = isolated_hub / "plugins" / "w1bbex" / "demo_v1.0"
+    old_dir.mkdir(parents=True, exist_ok=True)
+    (old_dir / "DemoPlugin.pyd").write_bytes(b"\x00v1")
+    old_stub = isolated_hub / "plugins" / "w1bbex_demo.py"
+    old_stub.write_text(f"{runtime.LOADER_HEADER}\n# W1BBEX_HUB_PLUGIN_ID: demo\n", encoding="utf-8")
+
+    storage.update_data(
+        lambda d: d.setdefault("installed", {}).__setitem__(
+            "demo",
+            {"name": "Demo", "version": "1.0", "stub_path": str(old_stub), "bin_dir": str(old_dir)},
+        )
+    )
+    runtime.PLUGINS_CACHE["items"] = [
+        {"id": "demo", "name": "Demo", "latest_version": "2.0", "is_free": False}
+    ]
+    runtime.PLUGINS_CACHE["fetched_at"] = 9e12
+    v2_bytes = b"\x00v2-binary"
+    fake_resp = SimpleNamespace(
+        status_code=200,
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-Filename": "DemoPlugin.pyd",
+            "X-File-SHA256": hashlib.sha256(v2_bytes).hexdigest(),
+        },
+        content=v2_bytes,
+    )
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: fake_resp)
+    monkeypatch.setattr(
+        installer,
+        "queue_pending_deletion",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("pending_delete write failed")),
+    )
+
+    ok, _msg = installer.download_plugin(make_fake_cardinal(), "demo", "KEY-1", SimpleNamespace(id=1, username="u"))
+    assert ok is True
+    installed = storage.load_data()["installed"]["demo"]
+    assert installed["version"] == "2.0"
+    new_dir = Path(installed["bin_dir"])
+    assert (new_dir / "DemoPlugin.pyd").read_bytes() == v2_bytes
+
+

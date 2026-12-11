@@ -625,11 +625,18 @@ def _commit_installed_plugin(
         except OSError:
             logger.warning("Failed clearing pending deletion for %s", plugin_dir, exc_info=True)
 
-        clean_old_plugin(plugin_name, new_stub_path=loader_path, old_stub_path=old_stub)
+        # Post-commit cleanup of old installation artifacts must never trigger rollback of the new build.
+        try:
+            clean_old_plugin(plugin_name, new_stub_path=loader_path, old_stub_path=old_stub)
+        except OSError:
+            logger.warning("Failed removing previous loader stub %s after upgrade", old_stub, exc_info=True)
         if old_bin_dir and os.path.normcase(os.path.abspath(old_bin_dir)) != os.path.normcase(
             os.path.abspath(plugin_dir)
         ):
-            queue_pending_deletion(old_bin_dir)
+            try:
+                queue_pending_deletion(old_bin_dir)
+            except OSError:
+                logger.warning("Failed queuing previous plugin dir %s for deletion", old_bin_dir, exc_info=True)
 
 
 def download_plugin(
