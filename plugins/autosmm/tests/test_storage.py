@@ -1087,3 +1087,40 @@ class StorageResilienceTests(unittest.TestCase):
                 records = storage.list_order_records()
                 self.assertEqual(len(records), 1)
                 self.assertIsInstance(records[0], models.OrderRecord)
+
+    def test_path_locks_registry_evicts_released_entries_on_unique_writes(self):
+        from src.storage import config_storage
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            before_keys = set(config_storage._PATH_LOCKS.keys())
+            written_paths = []
+            for idx in range(25):
+                target = base / f"autosmm_backup_unique_{idx}.json"
+                written_paths.append(target)
+                self.assertTrue(config_storage._safe_write_json(str(target), {"idx": idx}))
+
+            after_keys = set(config_storage._PATH_LOCKS.keys())
+            for target in written_paths:
+                norm_key = config_storage.os.path.normcase(config_storage.os.path.abspath(str(target)))
+                self.assertNotIn(norm_key, after_keys)
+            self.assertEqual(after_keys, before_keys)
+
+            # Concurrent writers targeting the same path still synchronize safely
+            shared = base / "shared.json"
+            errors = []
+
+            def _writer(val: int) -> None:
+                try:
+                    config_storage._write_json_atomic(str(shared), {"val": val})
+                except Exception as exc:  # pragma: no cover - assertion verifies empty
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=_writer, args=(i,)) for i in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
+            self.assertEqual(errors, [])
+            shared_key = config_storage.os.path.normcase(config_storage.os.path.abspath(str(shared)))
+            self.assertNotIn(shared_key, config_storage._PATH_LOCKS)

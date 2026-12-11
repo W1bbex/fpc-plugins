@@ -11,7 +11,8 @@ import shutil
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
 from .. import runtime as rt
 from .defaults import _ensure_config_defaults, create_default_config
@@ -20,19 +21,38 @@ logger = logging.getLogger("FPC.autosmm")
 
 CONFIG_LOCK = threading.RLock()
 
+class _RefCountedPathLock:
+    """Reference-counted per-path lock entry evicted once all waiters exit."""
+
+    __slots__ = ("lock", "refcount")
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.refcount = 0
+
+
 _PATH_LOCKS_GUARD = threading.Lock()
-_PATH_LOCKS: Dict[str, threading.RLock] = {}
+_PATH_LOCKS: Dict[str, _RefCountedPathLock] = {}
 
 
-def _get_path_lock(path: str) -> threading.RLock:
-    """Return a per-file reentrant lock so concurrent writers never collide on os.replace."""
+@contextmanager
+def _acquire_path_lock(path: str) -> Iterator[threading.RLock]:
+    """Acquire a per-file reentrant lock and evict it when no threads hold it."""
     key = os.path.normcase(os.path.abspath(path))
     with _PATH_LOCKS_GUARD:
-        lock = _PATH_LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _PATH_LOCKS[key] = lock
-        return lock
+        entry = _PATH_LOCKS.get(key)
+        if entry is None:
+            entry = _RefCountedPathLock()
+            _PATH_LOCKS[key] = entry
+        entry.refcount += 1
+    try:
+        with entry.lock:
+            yield entry.lock
+    finally:
+        with _PATH_LOCKS_GUARD:
+            entry.refcount -= 1
+            if entry.refcount <= 0 and _PATH_LOCKS.get(key) is entry:
+                _PATH_LOCKS.pop(key, None)
 
 
 def _make_temp_path(path: str) -> str:
@@ -59,7 +79,7 @@ def _write_bytes_atomic(path: str, raw_bytes: bytes) -> None:
     if parent:
         os.makedirs(parent, exist_ok=True)
     temp_path = _make_temp_path(abs_path)
-    with _get_path_lock(abs_path):
+    with _acquire_path_lock(abs_path):
         try:
             with open(temp_path, "wb") as fh:
                 fh.write(raw_bytes)
