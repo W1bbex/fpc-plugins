@@ -1187,3 +1187,55 @@ def test_download_plugin_rolls_back_and_fails_when_legacy_archive_move_fails(
     assert "demo" not in (storage.load_data().get("installed") or {})
 
 
+def test_download_plugin_rejects_mismatched_sha_uuid_or_version_against_catalog(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected_uuid = "77777777-1111-4000-8000-000000000001"
+    good_py = f'UUID = "{expected_uuid}"\nVERSION = "1.0"\n'.encode("utf-8")
+    wrong_uuid_py = b'UUID = "88888888-1111-4000-8000-000000000002"\nVERSION = "1.0"\n'
+    wrong_ver_py = f'UUID = "{expected_uuid}"\nVERSION = "0.9"\n'.encode("utf-8")
+
+    cardinal = make_fake_cardinal()
+    tg_user = SimpleNamespace(id=1, username="u")
+
+    # 1) Header SHA vs catalog SHA mismatch
+    runtime.PLUGINS_CACHE["items"] = [
+        {"id": "demo", "name": "Demo", "latest_version": "1.0", "is_free": True, "uuid": expected_uuid, "sha256": "a" * 64}
+    ]
+    runtime.PLUGINS_CACHE["fetched_at"] = 9e12
+    resp_sha = SimpleNamespace(
+        status_code=200,
+        headers={"Content-Type": "text/plain", "X-Filename": "Demo.py", "X-File-SHA256": hashlib.sha256(good_py).hexdigest()},
+        content=good_py,
+    )
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: resp_sha)
+    ok_sha, msg_sha = installer.download_plugin(cardinal, "demo", None, tg_user)
+    assert ok_sha is False
+    assert "каталогом" in msg_sha
+
+    # 2) UUID mismatch
+    runtime.PLUGINS_CACHE["items"][0].pop("sha256")
+    resp_uuid = SimpleNamespace(
+        status_code=200,
+        headers={"Content-Type": "text/plain", "X-Filename": "Demo.py", "X-File-SHA256": hashlib.sha256(wrong_uuid_py).hexdigest()},
+        content=wrong_uuid_py,
+    )
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: resp_uuid)
+    ok_uuid, msg_uuid = installer.download_plugin(cardinal, "demo", None, tg_user)
+    assert ok_uuid is False
+    assert "UUID" in msg_uuid
+
+    # 3) Version mismatch
+    resp_ver = SimpleNamespace(
+        status_code=200,
+        headers={"Content-Type": "text/plain", "X-Filename": "Demo.py", "X-File-SHA256": hashlib.sha256(wrong_ver_py).hexdigest()},
+        content=wrong_ver_py,
+    )
+    monkeypatch.setattr(installer.requests, "post", lambda *a, **kw: resp_ver)
+    ok_ver, msg_ver = installer.download_plugin(cardinal, "demo", None, tg_user)
+    assert ok_ver is False
+    assert "Версия" in msg_ver
+    assert not (isolated_hub / "plugins" / "w1bbex_demo.py").exists()
+
+
+

@@ -109,8 +109,8 @@ def is_newer_version(latest: str, current: str) -> bool:
     return _key(norm_latest) > _key(norm_current)
 
 
-def extract_py_plugin_metadata(file_path: str) -> dict[str, Any]:
-    """Safely inspect top-level plugin constants (UUID, CREDITS, VERSION, NAME) via AST."""
+def extract_py_source_metadata(source: str, filename: str = "<memory>") -> dict[str, Any]:
+    """Safely inspect top-level plugin constants (UUID, CREDITS, VERSION, NAME) from source text."""
     info: dict[str, Any] = {
         "uuid": None,
         "credits": None,
@@ -118,18 +118,11 @@ def extract_py_plugin_metadata(file_path: str) -> dict[str, Any]:
         "name": None,
         "is_hub_loader": False,
     }
-    try:
-        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            source = f.read()
-    except OSError as exc:
-        logger.debug("Skipping unreadable plugin file %s: %s", file_path, exc)
-        return info
-
     first_line = source.splitlines()[0] if source else ""
     info["is_hub_loader"] = LOADER_HEADER in first_line
 
     try:
-        tree = ast.parse(source, filename=file_path)
+        tree = ast.parse(source, filename=filename)
     except SyntaxError:
         return info
 
@@ -147,6 +140,23 @@ def extract_py_plugin_metadata(file_path: str) -> dict[str, Any]:
             if isinstance(val_node, ast.Constant) and isinstance(val_node.value, str):
                 info[target_name.lower()] = val_node.value.strip()
     return info
+
+
+def extract_py_plugin_metadata(file_path: str) -> dict[str, Any]:
+    """Safely inspect top-level plugin constants (UUID, CREDITS, VERSION, NAME) via AST."""
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            source = f.read()
+    except OSError as exc:
+        logger.debug("Skipping unreadable plugin file %s: %s", file_path, exc)
+        return {
+            "uuid": None,
+            "credits": None,
+            "version": None,
+            "name": None,
+            "is_hub_loader": False,
+        }
+    return extract_py_source_metadata(source, filename=file_path)
 
 
 def _matches_creator(file_credits: Optional[str], expected_credits: Optional[str]) -> bool:

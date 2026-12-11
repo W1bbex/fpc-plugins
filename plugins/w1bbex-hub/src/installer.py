@@ -21,6 +21,7 @@ from .core import (
     _iter_matching_legacy_files,
     extract_loader_owner_id,
     extract_py_plugin_metadata,
+    extract_py_source_metadata,
     is_newer_version,
     plugin_label_from_info,
     plugin_storage_key,
@@ -359,6 +360,8 @@ def _fetch_download_response(
     plugin_name: str,
     license_key: Optional[str],
     tg_user: Any,
+    *,
+    expected_version: Optional[str] = None,
 ) -> tuple[Optional[requests.Response], Optional[str]]:
     """Execute network request for plugin download and validate HTTP status and JSON errors."""
     payload: dict[str, Any] = {
@@ -368,6 +371,8 @@ def _fetch_download_response(
         "funpay": get_funpay_identity(cardinal),
         "telegram": get_telegram_identity(tg_user),
     }
+    if expected_version:
+        payload["expected_version"] = str(expected_version).strip()
     try:
         resp = requests.post(f"{API_BASE}/download", json=payload, timeout=15, proxies=NO_PROXY)
     except requests.RequestException as exc:
@@ -430,13 +435,23 @@ def _verify_downloaded_content(
     resp: requests.Response,
     filename: str,
     plugin_info: Optional[dict[str, Any]],
-) -> Optional[str]:
-    """Validate SHA-256 and python syntax for downloaded payload."""
-    expected_sha = (
-        resp.headers.get("X-File-SHA256")
-        or resp.headers.get("X-SHA256")
-        or (plugin_info.get("sha256") if isinstance(plugin_info, dict) else None)
-    )
+) -> tuple[Optional[str], dict[str, Any]]:
+    """Validate SHA-256, catalog consistency, and Python metadata for a downloaded payload."""
+    header_sha = resp.headers.get("X-File-SHA256") or resp.headers.get("X-SHA256")
+    catalog_sha = plugin_info.get("sha256") if isinstance(plugin_info, dict) else None
+    if (
+        isinstance(header_sha, str)
+        and header_sha.strip()
+        and isinstance(catalog_sha, str)
+        and catalog_sha.strip()
+        and header_sha.strip().lower() != catalog_sha.strip().lower()
+    ):
+        return (
+            "Контрольная сумма ответа сервера не совпадает с каталогом. Обновите каталог и повторите установку.",
+            {},
+        )
+
+    expected_sha = header_sha or catalog_sha
     sha_error = _validate_sha256(
         resp.content,
         expected_sha,
@@ -444,17 +459,38 @@ def _verify_downloaded_content(
         mismatch_msg="Контрольная сумма (SHA-256) загруженного файла не совпадает.",
     )
     if sha_error:
-        return sha_error
+        return sha_error, {}
 
+    extracted_meta: dict[str, Any] = {}
     if filename.lower().endswith(".py"):
         try:
             source_text = resp.content.decode("utf-8")
             ast.parse(source_text, filename=filename)
+            extracted_meta = extract_py_source_metadata(source_text, filename=filename)
         except UnicodeDecodeError:
-            return "Загруженный .py файл поврежден (некорректная кодировка UTF-8)."
+            return "Загруженный .py файл поврежден (некорректная кодировка UTF-8).", {}
         except SyntaxError as exc:
-            return f"Загруженный .py файл содержит синтаксическую ошибку (строка {exc.lineno})."
-    return None
+            return f"Загруженный .py файл содержит синтаксическую ошибку (строка {exc.lineno}).", {}
+
+    catalog_uuid = str((plugin_info or {}).get("uuid") or "").strip()
+    actual_uuid = str(extracted_meta.get("uuid") or "").strip()
+    if catalog_uuid and actual_uuid and actual_uuid.lower() != catalog_uuid.lower():
+        return "UUID загруженного плагина не совпадает с записью каталога.", {}
+
+    header_ver = str(resp.headers.get("X-Plugin-Version") or resp.headers.get("X-Version") or "").strip()
+    actual_ver = header_ver or str(extracted_meta.get("version") or "").strip()
+    catalog_ver = str((plugin_info or {}).get("latest_version") or "").strip()
+    if catalog_ver and actual_ver:
+        if actual_ver.lstrip("vV") != catalog_ver.lstrip("vV"):
+            return (
+                f"Версия загруженной сборки ({actual_ver}) не совпадает с версией в каталоге ({catalog_ver}). "
+                "Обновите каталог и повторите установку.",
+                {},
+            )
+
+    if actual_ver and "version" not in extracted_meta:
+        extracted_meta["version"] = actual_ver
+    return None, extracted_meta
 
 
 def _resolve_target_paths_and_meta(
@@ -462,10 +498,13 @@ def _resolve_target_paths_and_meta(
     filename: str,
     plugin_info: Optional[dict[str, Any]],
     old_entry: dict[str, Any],
+    *,
+    verified_version: Optional[str] = None,
 ) -> tuple[str, str, str, str, str, str, str, str]:
     """Compute labels, versions, stable ID directories, paths, and loader target location."""
     plugin_label = str(old_entry.get("name") or plugin_name) if not plugin_info else plugin_label_from_info(plugin_name, plugin_info)
-    version = str(plugin_info.get("latest_version") or old_entry.get("version") or "v1.0") if plugin_info else str(old_entry.get("version") or "v1.0")
+    catalog_ver = str(plugin_info.get("latest_version") or "").strip() if isinstance(plugin_info, dict) else ""
+    version = catalog_ver or str(verified_version or "").strip() or str(old_entry.get("version") or "v1.0")
     storage_key = plugin_storage_key(plugin_name)
     if filename.lower().endswith(".py"):
         folder_name = storage_key
@@ -523,7 +562,7 @@ def _archive_and_generate_loader(
 ) -> str:
     """Extract metadata, archive matching legacy copies, and generate executable loader."""
     extracted_meta = extract_py_plugin_metadata(save_path) if save_path.lower().endswith(".py") else {}
-    target_uuid = (plugin_info.get("uuid") if plugin_info else None) or extracted_meta.get("uuid")
+    target_uuid = extracted_meta.get("uuid") or (plugin_info.get("uuid") if plugin_info else None)
     target_credits = (
         (plugin_info.get("credits") if plugin_info else None)
         or extracted_meta.get("credits")
@@ -664,20 +703,31 @@ def download_plugin(
     tg_user: Any,
 ) -> tuple[bool, str]:
     """Download, verify, install, and persist metadata for a plugin build (.py, .pyd, .so)."""
-    resp, err = _fetch_download_response(cardinal, plugin_name, license_key, tg_user)
+    plugin_info = next((x for x in get_plugins() if x.get("id") == plugin_name), None)
+    expected_version = (
+        str(plugin_info.get("latest_version") or "").strip() or None
+        if isinstance(plugin_info, dict)
+        else None
+    )
+    resp, err = _fetch_download_response(
+        cardinal,
+        plugin_name,
+        license_key,
+        tg_user,
+        expected_version=expected_version,
+    )
     if err or resp is None:
         return False, err or "Ошибка загрузки плагина"
 
     raw_filename = resp.headers.get("X-Filename", f"{plugin_name}_Release.py")
     filename = _resolve_download_filename(plugin_name, raw_filename)
 
-    plugin_info = next((x for x in get_plugins() if x.get("id") == plugin_name), None)
     installed_map = load_data().get("installed")
     old_entry = installed_map.get(plugin_name) if isinstance(installed_map, dict) else {}
     if not isinstance(old_entry, dict):
         old_entry = {}
 
-    verify_err = _verify_downloaded_content(resp, filename, plugin_info)
+    verify_err, verified_meta = _verify_downloaded_content(resp, filename, plugin_info)
     if verify_err:
         return False, verify_err
 
@@ -690,7 +740,13 @@ def download_plugin(
         api_name,
         api_desc,
         expected_loader_path,
-    ) = _resolve_target_paths_and_meta(plugin_name, filename, plugin_info, old_entry)
+    ) = _resolve_target_paths_and_meta(
+        plugin_name,
+        filename,
+        plugin_info,
+        old_entry,
+        verified_version=verified_meta.get("version"),
+    )
 
     ctx = _InstallRollbackContext(save_path=save_path, expected_loader_path=expected_loader_path)
 
