@@ -1027,6 +1027,73 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
                 self.assertIsNone(storage.get_order_data("FP-CLOSED-1"))
                 self.assertIn("FP-OTHER-1", state.checked_non_autosmm_order_ids)
 
+    def test_partial_to_full_refund_transient_confirm_failure_retains_inbox_and_background_sync(self):
+        from src.storage import db, db_inbox, db_orders
+
+        funpay_events.stop_event_workers(drain=False, timeout=2.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            state = rt.AppState(running=True)
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                db_orders.upsert_order(
+                    chat_id=601,
+                    order_id="FP-PART-REF-1",
+                    panel_order_id=911,
+                    status="completed",
+                    chistota=0.0,
+                    customer_url="https://t.me/x",
+                    quantity=100,
+                    service_number=1,
+                    funpay_status="partially_refunded",
+                )
+
+                # Background sync candidates must include partially_refunded (and skip refunded)
+                db_orders.upsert_order(
+                    chat_id=602,
+                    order_id="FP-FULL-REF-1",
+                    panel_order_id=912,
+                    status="completed",
+                    chistota=0.0,
+                    customer_url="https://t.me/y",
+                    quantity=100,
+                    service_number=1,
+                    funpay_status="refunded",
+                )
+                cands = funpay_sync._collect_funpay_status_candidates(storage.load_orders_data(), recovery=False)
+                cand_ids = {rec["order_id"] for rec in cands}
+                self.assertIn("FP-PART-REF-1", cand_ids)
+                self.assertNotIn("FP-FULL-REF-1", cand_ids)
+
+                # Live OrderStatusChangedEvent(REFUNDED) while get_order fails transiently
+                failing_c = SimpleNamespace(
+                    account=SimpleNamespace(get_order=mock.MagicMock(side_effect=RuntimeError("FunPay timeout")))
+                )
+                ev = _OrderStatusChangedEvent(
+                    SimpleNamespace(id="FP-PART-REF-1", status=_OrderStatuses.REFUNDED, buyer_username="buyer")
+                )
+                funpay_events.auto_smm_handler(failing_c, ev, app_state=state)
+                self.assertTrue(funpay_events.flush_event_queue(timeout=3.0))
+
+                # Order must remain partially_refunded AND event must stay pending in event_inbox
+                self.assertEqual(storage.get_order_data("FP-PART-REF-1")["funpay_status"], "partially_refunded")
+                pending = db_inbox.list_pending_inbox_events()
+                self.assertEqual(len(pending), 1)
+                self.assertEqual(pending[0]["event_type"], "order_status")
+                self.assertEqual(pending[0]["attempts"], 1)
+
+                # Once FunPay recovers, replay_pending_inbox_events promotes order to refunded and clears inbox
+                ok_c = SimpleNamespace(
+                    account=SimpleNamespace(
+                        get_order=mock.MagicMock(return_value=SimpleNamespace(status=_OrderStatuses.REFUNDED))
+                    )
+                )
+                with mock.patch.object(funpay_sync, "_attempt_panel_cancel_after_funpay_refund"):
+                    replayed = funpay_events.replay_pending_inbox_events(ok_c, app_state=state)
+                self.assertEqual(replayed, 1)
+                self.assertEqual(storage.get_order_data("FP-PART-REF-1")["funpay_status"], "refunded")
+                self.assertEqual(db_inbox.list_pending_inbox_events(), [])
+
 
 class TelegramFileUploadStateTests(unittest.TestCase):
     def test_file_upload_uses_cardinal_state_and_rejects_non_dict_json(self):

@@ -667,7 +667,7 @@ def _dispatch_event_sync(c: Cardinal, e: Any) -> None:
     elif isinstance(e, NewOrderEvent):
         _handle_new_order_event(c, e)
     elif OrderStatusChangedEvent is not None and isinstance(e, OrderStatusChangedEvent):
-        _sync_funpay_status_from_order_event(c, e)
+        _sync_funpay_status_from_order_event(c, e, raise_on_transient=True)
 
 
 def _shard_worker_loop(mailbox: _ShardMailbox) -> None:
@@ -925,7 +925,11 @@ def replay_pending_inbox_events(
                     status=payload.get("status"),
                     buyer_username=payload.get("buyer_username") or "",
                 )
-                _sync_funpay_status_from_order_event(c, SimpleNamespace(order=order_ns))
+                _sync_funpay_status_from_order_event(
+                    c,
+                    SimpleNamespace(order=order_ns),
+                    raise_on_transient=True,
+                )
                 db_inbox.mark_inbox_event_done(event_key)
                 processed += 1
             elif event_type == "sys_msg":

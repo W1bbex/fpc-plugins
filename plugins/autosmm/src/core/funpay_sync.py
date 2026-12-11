@@ -53,6 +53,10 @@ BUYER_FUNPAY_UNAVAILABLE_TEXT = (
 )
 
 
+class FunPayTransientSyncError(RuntimeError):
+    """Raised when live FunPay status confirmation hits a temporary fetch error."""
+
+
 class RefundGateResult:
     """Tri-state result of refund gating: OK (proceed), REFUNDED (abort), or ERROR (check failed)."""
 
@@ -274,7 +278,12 @@ def _sync_funpay_status_from_event(c: Optional["Cardinal"], message: Any) -> boo
         return True
 
 
-def _sync_funpay_status_from_order_event(c: "Cardinal", event: Any) -> bool:
+def _sync_funpay_status_from_order_event(
+    c: "Cardinal",
+    event: Any,
+    *,
+    raise_on_transient: bool = False,
+) -> bool:
     """Synchronize AutoSMM order status when Cardinal emits OrderStatusChangedEvent."""
     order_obj = getattr(event, "order", None)
     order_id = str(getattr(order_obj, "id", "") or "").strip().lstrip("#")
@@ -295,10 +304,15 @@ def _sync_funpay_status_from_order_event(c: "Cardinal", event: Any) -> bool:
         if mapped_status == "refunded":
             confirm = _fetch_funpay_status_via_cardinal(c, order_id)
             if not confirm.get("ok"):
+                err_code = str(confirm.get("error") or "confirm_failed")
                 rt.logger.warning(
                     f"FUNPAY ORDER STATUS EVENT CONFIRM FAILED: order=#{order_id}, "
-                    f"error={confirm.get('error')}, detail={confirm.get('detail')}"
+                    f"error={err_code}, detail={confirm.get('detail')}"
                 )
+                if raise_on_transient:
+                    raise FunPayTransientSyncError(
+                        f"FunPay confirm failed for order #{order_id}: {err_code}"
+                    )
                 return False
             mapped_status = str(confirm.get("funpay_status") or mapped_status)
 
@@ -548,10 +562,10 @@ def _collect_funpay_status_candidates(all_orders: List[Dict], recovery: bool = F
             continue
 
         effective_funpay_status = _get_effective_funpay_status(order_record)
-        if effective_funpay_status in ("refunded", "partially_refunded"):
+        if effective_funpay_status == "refunded":
             continue
 
-        if effective_funpay_status in (None, "open"):
+        if effective_funpay_status in (None, "open", "partially_refunded"):
             if _funpay_status_needs_recheck(order_record, FUNPAY_STATUS_RECENT_CHECK_SECONDS):
                 open_candidates.append(order_record)
             continue
