@@ -629,7 +629,7 @@ def _commit_installed_plugin(
     version: str,
     api_desc: str,
     ctx: _InstallRollbackContext,
-) -> None:
+) -> str:
     """Stage binary on disk, archive duplicates, create loader, and commit storage record."""
     with PLUGIN_FS_LOCK:
         installed_map = load_data().get("installed")
@@ -683,17 +683,25 @@ def _commit_installed_plugin(
             logger.warning("Failed clearing pending deletion for %s", plugin_dir, exc_info=True)
 
         # Post-commit cleanup of old installation artifacts must never trigger rollback of the new build.
+        warning = ""
+        old_stub_removed = False
         try:
-            clean_old_plugin(plugin_name, new_stub_path=loader_path, old_stub_path=old_stub)
+            old_stub_removed, error = clean_old_plugin(plugin_name, new_stub_path=loader_path, old_stub_path=old_stub)
+            if not old_stub_removed:
+                warning = " Прежний лоадер и его сборка остались на диске."
+                logger.warning("Previous loader remains after upgrade: %s", error)
         except OSError:
+            warning = " Прежний лоадер и его сборка остались на диске."
             logger.warning("Failed removing previous loader stub %s after upgrade", old_stub, exc_info=True)
-        if old_bin_dir and os.path.normcase(os.path.abspath(old_bin_dir)) != os.path.normcase(
+        if old_stub_removed and old_bin_dir and os.path.normcase(os.path.abspath(old_bin_dir)) != os.path.normcase(
             os.path.abspath(plugin_dir)
         ):
             try:
                 queue_pending_deletion(old_bin_dir)
             except OSError:
+                warning = " Не удалось поставить прежнюю сборку в очередь удаления."
                 logger.warning("Failed queuing previous plugin dir %s for deletion", old_bin_dir, exc_info=True)
+        return warning
 
 
 def download_plugin(
@@ -751,7 +759,7 @@ def download_plugin(
     ctx = _InstallRollbackContext(save_path=save_path, expected_loader_path=expected_loader_path)
 
     try:
-        _commit_installed_plugin(
+        cleanup_warning = _commit_installed_plugin(
             resp.content,
             save_path,
             plugin_dir,
@@ -785,7 +793,7 @@ def download_plugin(
         if archived_names
         else ""
     )
-    return True, f"Плагин {plugin_label} (версия {version}) успешно скачан и установлен.{archived_note}"
+    return True, f"Плагин {plugin_label} (версия {version}) успешно скачан и установлен.{archived_note}{cleanup_warning}"
 
 
 def validate_hub_source(raw_bytes: bytes, content_type: str = "") -> tuple[bool, str]:
@@ -950,13 +958,15 @@ def delete_plugin_files(plugin_name: str) -> dict[str, Any]:
             raise
 
         locked = False
+        cleanup_failed = False
         delete_target = staged_bin_dir or (bin_dir if isinstance(bin_dir, str) and bin_dir and os.path.exists(bin_dir) else None)
         if delete_target:
             try:
                 locked = queue_pending_deletion(delete_target)
+                cleanup_failed = not locked and os.path.exists(delete_target)
             except OSError:
                 logger.warning("Failed queuing deletion for %s after config update", delete_target, exc_info=True)
-                locked = True
+                cleanup_failed = True
 
         return {
             "ok": True,
@@ -968,6 +978,8 @@ def delete_plugin_files(plugin_name: str) -> dict[str, Any]:
             "bin_dir": str(bin_dir or ""),
             "bin_dir_name": os.path.basename(str(bin_dir)) if bin_dir else "",
             "bin_deferred": locked,
+            "bin_cleanup_failed": cleanup_failed,
+            "remaining_bin_dir": delete_target if locked or cleanup_failed else "",
             "kept_key": bool(keys.get(plugin_name)),
         }
 

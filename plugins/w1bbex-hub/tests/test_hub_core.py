@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -39,6 +40,52 @@ def test_loader_without_build_offers_repair(isolated_hub: Path) -> None:
     assert state["status_code"] == "broken_files"
     assert not state["needs_restart"]
     assert stub.exists()
+
+
+def test_delete_records_actual_deferred_directory(isolated_hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin_dir = isolated_hub / "plugins"
+    stub = plugin_dir / "Demo.py"
+    stub.write_text(f"{runtime.LOADER_HEADER}\n", encoding="utf-8")
+    bin_dir = plugin_dir / "w1bbex" / "demo"
+    bin_dir.mkdir(parents=True)
+    storage.save_data({"installed": {"demo": {"stub_path": str(stub), "bin_dir": str(bin_dir)}}})
+    defer = MagicMock(side_effect=PermissionError("binary in use"))
+    monkeypatch.setattr(storage.shutil, "rmtree", defer)
+
+    result = installer.delete_plugin_files("demo")
+
+    assert result["ok"] and result["bin_deferred"]
+    remaining = Path(result["remaining_bin_dir"])
+    assert remaining.name.startswith(".del_")
+    assert remaining.exists() and not bin_dir.exists()
+    assert str(remaining) in json.loads(Path(runtime.PATHS.pending_delete_file).read_text(encoding="utf-8"))
+
+
+def test_update_keeps_previous_build_when_previous_loader_cannot_be_removed(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugins = isolated_hub / "plugins"
+    old_stub = plugins / "Demo_old.py"
+    old_stub.write_text(f"{runtime.LOADER_HEADER}\n", encoding="utf-8")
+    old_bin = plugins / "w1bbex" / "demo-old"
+    old_bin.mkdir(parents=True)
+    old_build = old_bin / "Demo_old.py"
+    old_build.write_text('VERSION = "1.0"\n', encoding="utf-8")
+    storage.save_data({"installed": {"demo": {"stub_path": str(old_stub), "bin_dir": str(old_bin), "version": "1.0"}}})
+    content = b'NAME = "Demo"\nVERSION = "2.0"\n'
+    response = SimpleNamespace(
+        content=content, headers={"X-File-SHA256": hashlib.sha256(content).hexdigest(), "X-Filename": "Demo_2.py"},
+    )
+    monkeypatch.setattr(installer, "get_plugins", lambda: [{"id": "demo", "name": "Demo", "latest_version": "2.0"}])
+    monkeypatch.setattr(installer, "_fetch_download_response", lambda *args, **kwargs: (response, None))
+    monkeypatch.setattr(installer, "remove_hub_stub", lambda path: (False, "loader locked"))
+
+    success, message = installer.download_plugin(make_fake_cardinal(), "demo", None, None)
+
+    assert success
+    assert "остались на диске" in message
+    assert old_stub.exists() and old_build.exists()
+    assert storage.load_data()["installed"]["demo"]["version"] == "2.0"
 
 
 def test_identity_extractors_never_emit_none_string() -> None:

@@ -59,6 +59,8 @@ def render_install_result(
         action = "update" if is_update else "install"
         verb = "обновлён на диске" if is_update else "установлен на диск"
         card = CardBuilder(tg_icon("check"), f"{plugin_label} {verb}")
+        if message:
+            card.quote(esc(message[:2500]))
         card.paragraph("Изменения сохранены · перезапустите Cardinal для запуска новой версии")
         kb.row(Btn("Перезапустить Cardinal", f"hub:restart:{action}:{plugin_id}", style="success"))
         kb.row(
@@ -89,7 +91,9 @@ def render_delete_result(
     bin_dir_name = result.get("bin_dir_name") or pname
 
     lines = [f"Лоадер: {code(f'plugins/{stub_name}')} — удалён"]
-    if result.get("bin_deferred"):
+    if result.get("bin_cleanup_failed"):
+        lines.append("Бинарники остались на диске. Записать задачу удаления не удалось.")
+    elif result.get("bin_deferred"):
         lines.append(f"Бинарники: {code(f'plugins/w1bbex/{bin_dir_name}/')} — в очереди до перезапуска")
     else:
         lines.append(f"Бинарники: {code(f'plugins/w1bbex/{bin_dir_name}/')} — удалены")
@@ -98,7 +102,10 @@ def render_delete_result(
     if result.get("kept_key"):
         lines.append("Лицензионный ключ: сохранён в Hub")
 
-    card = CardBuilder(tg_icon("trash"), f"Плагин {pname} удалён с диска")
+    title = f"Плагин {pname} удалён с диска"
+    if result.get("bin_cleanup_failed") or result.get("bin_deferred"):
+        title = f"Удаление {pname} завершилось частично"
+    card = CardBuilder(tg_icon("trash"), title)
     card.tree("<b>Результат</b>", lines)
 
     kb = KeyboardBuilder()

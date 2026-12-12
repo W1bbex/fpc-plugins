@@ -494,7 +494,7 @@ class HubActions:
                 plugin_name=str(result.get("plugin_name") or plugin_name),
                 expected_uuid=str(p_info.get("uuid") or pre_state.get("loaded_uuid") or ""),
                 stub_path=str(result.get("stub_path") or ""),
-                bin_dir=str(result.get("bin_dir") or ""),
+                bin_dir=str(result.get("remaining_bin_dir") or result.get("bin_dir") or ""),
             )
 
             text, kb = render_delete_result(
