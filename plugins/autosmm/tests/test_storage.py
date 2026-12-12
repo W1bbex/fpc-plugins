@@ -1218,3 +1218,10 @@ class StorageResilienceTests(unittest.TestCase):
                 rt.STATE.config.update(orig_config)
                 rt.STATE.lot_mapping.clear()
                 rt.STATE.lot_mapping.update(orig_lot_mapping)
+
+
+def test_saving_panel_order_id_preserves_a_partial_refund():
+    db_orders.upsert_order_dict({"order_id": "FP-REFUND", "funpay_status": "partially_refunded"})
+    stored = db_orders.upsert_order(101, "FP-REFUND", 8, "pending", 0.0, "", 10, 1)
+    assert stored["id_zakaz"] == 8
+    assert stored["funpay_status"] == "partially_refunded"

@@ -204,7 +204,7 @@ def _apply_funpay_status_update(
             "funpay_status": normalized_status,
             "funpay_status_checked_at": checked_at,
         }
-        if normalized_status in ("refunded", "partially_refunded"):
+        if normalized_status in ("refunded", "partially_refunded") and normalized_status != previous_funpay_status:
             fields.update(
                 {
                     "refund_detected_at": checked_at,

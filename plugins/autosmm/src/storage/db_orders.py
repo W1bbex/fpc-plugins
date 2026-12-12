@@ -430,8 +430,10 @@ def _upsert_order_on_conn(
     existing = _row_to_order_dict(existing_row) if existing_row is not None else {}
 
     existing_fp = normalize_funpay_status(existing.get("funpay_status"))
-    if is_refunded_funpay_status(existing_fp) or is_refunded:
+    if existing_fp == "refunded" or is_refunded:
         normalized_funpay_status = "refunded"
+    elif existing_fp == "partially_refunded" and normalize_funpay_status(funpay_status) != "refunded":
+        normalized_funpay_status = existing_fp
     else:
         normalized_funpay_status = (
             normalize_funpay_status(funpay_status)

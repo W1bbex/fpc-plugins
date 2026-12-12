@@ -1225,5 +1225,38 @@ class TelegramFileUploadStateTests(unittest.TestCase):
             self.assertNotIn((100, 42), states)
 
 
+class MissedSalesTests(unittest.TestCase):
+    def setUp(self):
+        self.sync, self.events, self.modules = _import_funpay_modules()
+        self.addCleanup(_restore_modules, self.modules)
+        self.state = rt.AppState(running=True)
+        self.lot = {"ok": True, "service_id": 10, "real_amount": 100, "service_number": 1, "lot_key": "lot_1"}
+        self.sale = SimpleNamespace(
+            id="FP-SALE", description="Matched Lot", amount=1, price=10, chat_id=550, buyer_id=5, status="PAID",
+        )
+        self.cardinal = SimpleNamespace(
+            account=SimpleNamespace(get_sales=mock.Mock(return_value=(None, [self.sale]))),
+            send_message=mock.Mock(return_value=[SimpleNamespace(id=1)]),
+        )
+
+    def test_unchanged_partial_refund_keeps_first_detection(self):
+        from src.storage import db_orders
+
+        db_orders.upsert_order_dict({
+            "order_id": self.sale.id,
+            "funpay_status": "partially_refunded",
+            "refund_source": "message",
+            "refund_detected_at": "first",
+        })
+        record = storage.get_order_data(self.sale.id)
+        self.sync._apply_funpay_status_update(
+            self.sale.id, record, "partially_refunded", checked_at="second", source="sync", refund_source="sync"
+        )
+        updated = storage.get_order_data(self.sale.id)
+        self.assertEqual(updated["refund_detected_at"], "first")
+        self.assertEqual(updated["refund_source"], "message")
+        self.assertEqual(updated["funpay_status_checked_at"], "second")
+
+
 if __name__ == "__main__":
     unittest.main()
