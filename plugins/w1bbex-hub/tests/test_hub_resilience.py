@@ -625,7 +625,7 @@ def test_delete_plugin_handler_blocks_when_install_action_in_flight(
 
     monkeypatch.setattr(installer, "delete_plugin_files", fake_delete)
 
-    assert controller._try_begin_action("install:demo") is True
+    assert controller._try_begin_action("mutation:demo") is True
 
     controller.delete_plugin_handler(cb, "demo")
 
@@ -650,13 +650,13 @@ def test_install_plugin_blocks_when_delete_action_in_flight(
 
     monkeypatch.setattr(installer, "download_plugin", fake_download)
 
-    assert controller._try_begin_action("delete:demo") is True
+    assert controller._try_begin_action("mutation:demo") is True
 
     controller.install_plugin(cb, "demo")
 
     assert download_called is False
     cardinal.telegram.bot.answer_callback_query.assert_called_once()
-    assert "удаляется" in cardinal.telegram.bot.answer_callback_query.call_args.args[1].lower()
+    assert "подождите" in cardinal.telegram.bot.answer_callback_query.call_args.args[1].lower()
 
 
 def test_fetch_catalog_generation_fencing_discards_stale_failed_request(

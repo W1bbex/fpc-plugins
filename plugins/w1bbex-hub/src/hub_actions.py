@@ -275,13 +275,9 @@ class HubActions:
         if msg_obj is None:
             return self._hub._alert(c, "Сообщение устарело. Откройте /hub заново.")
 
-        delete_key = f"delete:{plugin_name}"
-        if self._hub._is_action_in_flight(delete_key):
-            return self._hub._alert(c, "Плагин сейчас удаляется · подождите")
-
-        action_key = f"install:{plugin_name}"
+        action_key = f"mutation:{plugin_name}"
         if not self._hub._try_begin_action(action_key):
-            return self._hub._alert(c, "Установка уже выполняется · подождите")
+            return self._hub._alert(c, "Операция над плагином уже выполняется · подождите")
 
         if background:
             with CACHE_LOCK:
@@ -293,13 +289,18 @@ class HubActions:
                 self._hub._ack(c, f"Устанавливаю {plugin_label}")
             except Exception:
                 logger.debug("Early callback ack failed for install:%s", plugin_name, exc_info=True)
-            threading.Thread(
+            worker = threading.Thread(
                 target=self._hub._run_install_plugin,
                 args=(c, plugin_name, msg_obj, action_key),
                 kwargs={"background": True},
                 name=f"hub-install-{plugin_name}",
                 daemon=True,
-            ).start()
+            )
+            try:
+                worker.start()
+            except RuntimeError:
+                self._hub._end_action(action_key)
+                raise
             return CB_ANSWERED
 
         catalog: list[dict[str, Any]] = []
@@ -456,9 +457,8 @@ class HubActions:
         if not plugin_name:
             return self._hub._alert(c, "Плагин не установлен или уже удален")
 
-        install_key = f"install:{plugin_name}"
-        delete_key = f"delete:{plugin_name}"
-        if self._hub._is_action_in_flight(install_key) or not self._hub._try_begin_action(delete_key):
+        delete_key = f"mutation:{plugin_name}"
+        if not self._hub._try_begin_action(delete_key):
             return self._hub._alert(c, "Операция над плагином уже выполняется · подождите")
 
         try:
