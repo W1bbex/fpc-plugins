@@ -364,7 +364,7 @@ class HubActions:
                 return
 
             try:
-                update_data(lambda d: d.setdefault("keys", {}).__setitem__(plugin_name, result))
+                _, saved_key = update_data(lambda d: d.setdefault("keys", {}).setdefault(plugin_name, result))
             except OSError as exc:
                 logger.exception("Failed saving trial key for %s: %s", plugin_name, exc)
                 if not STOP_EVENT.is_set():
@@ -383,6 +383,9 @@ class HubActions:
                 return
 
             text, kb = render_trial_activated(plugin_name, plugin_label, result)
+            if saved_key != result:
+                text, kb = render_key_activated(plugin_name, plugin_label, saved_key)
+                text += "\n\nСохранён ранее введённый ключ."
             if not STOP_EVENT.is_set():
                 self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         except Exception:

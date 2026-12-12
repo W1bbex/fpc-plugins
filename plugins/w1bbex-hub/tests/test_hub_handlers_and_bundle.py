@@ -18,6 +18,25 @@ from conftest import REPO_ROOT, make_fake_cardinal
 from src import core, handlers, hub_api, installer, lifecycle, navigation, runtime, storage
 
 
+def test_trial_response_preserves_manually_saved_key(isolated_hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    user = SimpleNamespace(id=42, username="owner")
+    chat = SimpleNamespace(id=777)
+    callback = SimpleNamespace(id="trial", from_user=user, message=SimpleNamespace(chat=chat, id=1))
+    monkeypatch.setattr(hub_api, "get_plugins", lambda: [{"id": "demo", "name": "Demo"}])
+
+    def request_trial(*args):
+        controller.set_key_command(SimpleNamespace(chat=chat, from_user=user, text="!hub_key demo MANUAL"))
+        assert storage.load_data()["keys"]["demo"] == "MANUAL"
+        return True, "TRIAL"
+
+    monkeypatch.setattr(hub_api, "request_trial_key", request_trial)
+    controller.trial_confirm(callback, "demo")
+
+    assert storage.load_data()["keys"]["demo"] == "MANUAL"
+
+
 @pytest.fixture(autouse=True)
 def _cleanup_bundle_artifacts():
     orig_meta = list(sys.meta_path)
