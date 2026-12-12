@@ -75,6 +75,7 @@ from .tg.lots import (
 )
 from .tg.panels import (
     add_service,
+    api_page_callback,
     api_service_callback,
     api_settings_callback,
     check_balance,
@@ -259,6 +260,7 @@ _PREFIX_CALLBACK_ROUTES: List[Tuple[str, Callable[[types.CallbackQuery], Any]]] 
     ("asmm:delete_one_lot_", delete_one_lot_callback),
     ("asmm:confirm_delete_one_lot_", confirm_delete_one_lot_callback),
     ("asmm:api_service_", api_service_callback),
+    ("asmm:api_page_", api_page_callback),
     ("asmm:confirm_delete_service_", confirm_delete_service_callback),
     ("asmm:edit_apiurl_", edit_apiurl),
     ("asmm:edit_apikey_", edit_apikey),

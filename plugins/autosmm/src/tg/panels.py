@@ -804,6 +804,11 @@ def _nav_api_page(call: types.CallbackQuery, target: str) -> None:
     _open_api_menu(chat_id, message_id=message_id, force_refresh=False, page=page)
 
 
+def api_page_callback(call: types.CallbackQuery) -> None:
+    if call.data is not None:
+        _nav_api_page(call, call.data)
+
+
 register_navigation_target("asmm:api_settings", api_settings_menu)
 register_navigation_prefix("asmm:api_service_", _nav_api_service)
 register_navigation_prefix("asmm:api_page_", _nav_api_page)

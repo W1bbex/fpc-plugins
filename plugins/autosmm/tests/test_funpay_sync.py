@@ -1239,6 +1239,15 @@ class MissedSalesTests(unittest.TestCase):
             send_message=mock.Mock(return_value=[SimpleNamespace(id=1)]),
         )
 
+    def test_api_pagination_callback_is_registered(self):
+        from src import plugin
+
+        telegram = SimpleNamespace(cbq_handler=mock.Mock(), msg_handler=mock.Mock(), file_handler=mock.Mock())
+        plugin._register_telegram_callbacks(SimpleNamespace(telegram=telegram))
+        page = SimpleNamespace(data="asmm:api_page_1")
+        matches = [registration for registration in telegram.cbq_handler.call_args_list if registration.kwargs["func"](page)]
+        self.assertEqual(len(matches), 1)
+
     def test_backup_failure_leaves_monitor_in_polling_loop(self):
         from src.core import orders
 
