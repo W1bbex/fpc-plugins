@@ -26,6 +26,18 @@ class LinksTests(unittest.TestCase):
         self.assertEqual(links._format_target_for_panel("@channel", {"name": "Telegram", "link_format": "full_url"}), "https://t.me/channel")
         self.assertEqual(links._format_target_for_panel("https://t.me/channel", {"link_format": "username_at"}), "@channel")
 
+    def test_full_links_use_the_lot_platform(self):
+        targets = {
+            "YouTube просмотры": "https://www.youtube.com/@channel",
+            "Twitch подписчики": "https://www.twitch.tv/channel",
+            "ТикТок лайки": "https://www.tiktok.com/@channel",
+            "Неизвестная платформа": "@channel",
+        }
+        for title, expected in targets.items():
+            with self.subTest(title=title):
+                result = links._format_target_for_panel("@channel", {"name": title, "link_format": "full_url"})
+                self.assertEqual(result, expected)
+
 
 class LinksNormalizationTests(unittest.TestCase):
     def test_mixed_case_url_schemes_are_normalized_and_accepted(self):

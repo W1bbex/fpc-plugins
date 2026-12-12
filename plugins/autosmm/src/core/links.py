@@ -56,15 +56,18 @@ def _format_target_for_panel(target: str, lot_data: Optional[Dict]) -> str:
             uname = _extract_username_from_text(target)
             lot_name = str(lot_data.get("name") or "").lower()
             if uname:
-                if any(k in lot_name for k in ("телеграм", "тг", "telegram")):
+                if re.search(r"\b(?:youtube|ютуб)\b", lot_name):
+                    return f"https://www.youtube.com/@{uname}"
+                if re.search(r"\b(?:twitch|твич)\b", lot_name):
+                    return f"https://www.twitch.tv/{uname}"
+                if re.search(r"\b(?:телеграм|тг|telegram)\b", lot_name):
                     return f"https://t.me/{uname}"
                 if any(k in lot_name for k in ("инст", "instagram")):
                     return f"https://instagram.com/{uname}"
-                if any(k in lot_name for k in ("тик ток", "tiktok")):
+                if re.search(r"\b(?:тик[ -]?ток|tiktok)\b", lot_name):
                     return f"https://www.tiktok.com/@{uname}"
-                if any(k in lot_name for k in ("вк", "vk")):
+                if re.search(r"\b(?:вк|vk)\b", lot_name):
                     return f"https://vk.com/{uname}"
-                return f"https://t.me/{uname}"
     return target
 
 
