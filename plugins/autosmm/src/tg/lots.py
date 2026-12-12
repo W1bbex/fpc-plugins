@@ -30,7 +30,7 @@ from .common import (
     register_navigation_prefix,
     register_navigation_target,
 )
-from .lot_editor import _decode_prefixed_lot_key, _show_lot_card
+from .lot_editor import _decode_prefixed_lot_key, _show_lot_card, lot_mapping_revision
 
 
 def _open_lots_page(chat_id: int, message_id: int, page: int) -> None:
@@ -232,16 +232,17 @@ def edit_lot(call: types.CallbackQuery, lot_key: str) -> None:
     _show_lot_card(chat_id, lot_key, message_id)
 
 
-def delete_one_lot(call: types.CallbackQuery, lot_key: str) -> None:
+def delete_one_lot(call: types.CallbackQuery, lot_key: str, *, expected_revision: Optional[str] = None) -> bool:
     chat_id, message_id, _ = _extract_call_ids(call)
     if chat_id is None:
         _safe_answer_callback(call)
-        return
+        return False
     removed = False
     with CONFIG_LOCK:
         cfg = load_config()
         lot_map = cfg.get("lot_mapping", {})
-        if lot_key in lot_map:
+        stale = expected_revision is not None and lot_mapping_revision(lot_map) != expected_revision
+        if lot_key in lot_map and not stale:
             del lot_map[lot_key]
             cfg["lot_mapping"] = lot_map
             reindex_lots(cfg, state=rt.STATE)
@@ -263,15 +264,16 @@ def delete_one_lot(call: types.CallbackQuery, lot_key: str) -> None:
                 reply_markup=generate_lots_keyboard(page_),
             )
     else:
-        _safe_answer_callback(call, "Лот не найден")
+        _safe_answer_callback(call, "Список лотов изменился. Откройте лот снова." if stale else "Лот не найден")
         if message_id is not None:
             _safe_edit_message_text(
-                f"❌ Лот {h(lot_key)} не найден.",
+                "Список лотов изменился. Откройте лот снова." if stale else f"Лот {h(lot_key)} не найден.",
                 chat_id,
                 message_id,
                 parse_mode="HTML",
                 reply_markup=generate_lots_keyboard(page_),
             )
+    return removed
 
 
 def lot_settings(call: types.CallbackQuery) -> None:
@@ -362,19 +364,19 @@ def delete_one_lot_callback(call: types.CallbackQuery) -> None:
     if chat_id is None:
         _safe_answer_callback(call)
         return
-    lot_key = _decode_prefixed_lot_key(call, "asmm:delete_one_lot_")
-    if not lot_key:
-        _safe_answer_callback(call)
-        lot_settings(call)
+    target = _decode_prefixed_lot_key(call, "asmm:delete_one_lot_")
+    lot_key, _, revision = target.rpartition(":")
+    lot_map = load_config().get("lot_mapping", {}) or {}
+    if not lot_key or lot_key not in lot_map or lot_mapping_revision(lot_map) != revision:
+        _safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
         return
     if _is_delete_confirm_grace_active(chat_id):
-        delete_one_lot(call, lot_key)
+        delete_one_lot(call, lot_key, expected_revision=revision)
         return
     _safe_answer_callback(call)
-    cfg = load_config()
-    lot_title = str(((cfg.get("lot_mapping", {}) or {}).get(lot_key) or {}).get("name") or lot_key)
+    lot_title = str(lot_map[lot_key].get("name") or lot_key)
     kb_ = InlineKeyboardMarkup(row_width=1)
-    kb_.add(InlineKeyboardButton("✅ Удалить", callback_data=_encode_callback_value("asmm:confirm_delete_one_lot_", lot_key)))
+    kb_.add(InlineKeyboardButton("Удалить", callback_data=_encode_callback_value("asmm:confirm_delete_one_lot_", target)))
     kb_.add(InlineKeyboardButton("◀️ Назад", callback_data=_encode_callback_value("asmm:edit_lot_", lot_key)))
     txt_ = (
         f"⚠️ <b>Удалить лот?</b>\n\n"
@@ -392,13 +394,13 @@ def confirm_delete_one_lot_callback(call: types.CallbackQuery) -> None:
     if chat_id is None:
         _safe_answer_callback(call)
         return
-    lot_key = _decode_prefixed_lot_key(call, "asmm:confirm_delete_one_lot_")
-    if not lot_key:
-        _safe_answer_callback(call)
-        lot_settings(call)
+    target = _decode_prefixed_lot_key(call, "asmm:confirm_delete_one_lot_")
+    lot_key, _, revision = target.rpartition(":")
+    if not lot_key or not revision:
+        _safe_answer_callback(call, "Подтверждение устарело. Откройте лот снова.")
         return
-    _set_delete_confirm_grace(chat_id, 30)
-    delete_one_lot(call, lot_key)
+    if delete_one_lot(call, lot_key, expected_revision=revision):
+        _set_delete_confirm_grace(chat_id, 30)
 
 
 register_navigation_target("asmm:lot_settings", lot_settings)

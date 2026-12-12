@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Callable, Optional, Tuple
 
 from telebot import types
@@ -48,6 +50,11 @@ def _decode_prefixed_lot_key(call: types.CallbackQuery, prefix: str) -> str:
     data = str(getattr(call, "data", "") or "")
     raw_arg = data.split(prefix, 1)[1] if prefix in data else ""
     return _decode_callback_value(raw_arg)
+
+
+def lot_mapping_revision(lot_map: Any) -> str:
+    encoded = json.dumps(lot_map, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.blake2s(encoded, digest_size=8).hexdigest()
 
 
 def _show_lot_card(
@@ -119,7 +126,10 @@ def _show_lot_card(
     if has_fallback:
         buttons.append(InlineKeyboardButton("❌ Сбросить резервную панель", callback_data=_encode_callback_value("asmm:clear_fallback_", lot_key)))
     buttons.extend([
-        InlineKeyboardButton("❌ Удалить лот", callback_data=_encode_callback_value("asmm:delete_one_lot_", lot_key)),
+        InlineKeyboardButton(
+            "Удалить лот",
+            callback_data=_encode_callback_value("asmm:delete_one_lot_", f"{lot_key}:{lot_mapping_revision(lot_map)}"),
+        ),
         InlineKeyboardButton(back_label, callback_data=back_callback),
     ])
 

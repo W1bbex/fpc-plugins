@@ -1528,5 +1528,24 @@ def test_large_backup_stays_local_instead_of_sending_an_unrestorable_document(tm
     assert backup.exists()
 
 
+def test_delete_confirmation_rejects_reindexed_lot(monkeypatch):
+    from src.tg import lot_editor, lots
+
+    bot, calls = _make_fake_bot()
+    monkeypatch.setattr(rt.STATE, "bot", bot)
+    storage.save_config({"lot_mapping": {f"lot_{i}": {"name": name} for i, name in enumerate("ABC", start=1)}})
+    lot_editor._show_lot_card(1001, "lot_2", message_id=55)
+    original_markup = calls["edits"][-1][3]["reply_markup"]
+    delete = next(b.callback_data for row in original_markup.keyboard for b in row if b.callback_data.startswith("asmm:delete_one_lot_"))
+    lots.delete_one_lot_callback(_make_call(data=delete))
+    confirm_markup = calls["edits"][-1][3]["reply_markup"]
+    confirm = next(b.callback_data for row in confirm_markup.keyboard for b in row if b.callback_data.startswith("asmm:confirm_delete_one_lot_"))
+    assert lots.delete_one_lot(_make_call(), "lot_1")
+
+    lots.confirm_delete_one_lot_callback(_make_call(data=confirm))
+
+    assert [lot["name"] for lot in storage.load_config()["lot_mapping"].values()] == ["B", "C"]
+
+
 if __name__ == "__main__":
     unittest.main()
