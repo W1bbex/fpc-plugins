@@ -15,6 +15,9 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 from .. import runtime as rt
 from ..storage.backups import _create_full_backup, _restore_backup_wrapper
 from ..storage.storage import (
+    CONFIG_LOCK,
+    ORDERS_LOCK,
+    STATE_LOCK,
     read_log_export_bytes,
     wipe_all_autosmm_data,
 )
@@ -72,16 +75,18 @@ def files_menu_callback(call: types.CallbackQuery) -> None:
 
 def _delete_autosmm_data_for_chat(chat_id: int) -> None:
     """Полная очистка данных AutoSMM для указанного чата после аварийного бэкапа."""
-    prev_running = rt.STATE.running
-    rt.STATE.running = False
-
-    try:
-        backup_path = _create_full_backup(reason="before_delete")
-    except Exception as ex:
-        rt.logger.exception(f"Не удалось создать аварийный бэкап перед очисткой: {ex}")
-        backup_path = None
+    with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
+        try:
+            backup_path = _create_full_backup(reason="before_delete")
+        except Exception as ex:
+            rt.logger.exception(f"Не удалось создать аварийный бэкап перед очисткой: {ex}")
+            backup_path = None
+        if backup_path:
+            rt.STATE.running = False
+            removed, failed = wipe_all_autosmm_data()
+        else:
+            removed, failed = 0, []
     if not backup_path:
-        rt.STATE.running = prev_running
         rt.STATE.bot.send_message(
             chat_id,
             "❌ Не удалось создать аварийный бэкап. Очистка отменена.",
@@ -92,11 +97,10 @@ def _delete_autosmm_data_for_chat(chat_id: int) -> None:
 
     try:
         with open(backup_path, "rb") as backup_file:
-            rt.STATE.bot.send_document(chat_id, backup_file, caption="Аварийный бэкап AutoSMM перед очисткой")
+            if os.fstat(backup_file.fileno()).st_size <= MAX_BACKUP_UPLOAD_BYTES:
+                rt.STATE.bot.send_document(chat_id, backup_file, caption="Аварийный бэкап AutoSMM перед очисткой")
     except Exception as ex:
         rt.logger.warning(f"Не удалось отправить аварийный бэкап пользователю: {ex}")
-
-    removed, failed = wipe_all_autosmm_data()
 
     filename = os.path.basename(backup_path)
     if failed:
@@ -159,7 +163,15 @@ def full_backup_confirm(call: types.CallbackQuery) -> None:
         return
     try:
         with open(backup_path, "rb") as backup_file:
-            rt.STATE.bot.send_document(chat_id, backup_file, caption="📤 Бэкап AutoSMM")
+            if os.fstat(backup_file.fileno()).st_size <= MAX_BACKUP_UPLOAD_BYTES:
+                rt.STATE.bot.send_document(chat_id, backup_file, caption="Бэкап AutoSMM")
+            else:
+                rt.STATE.bot.send_message(
+                    chat_id,
+                    f"Бэкап превышает лимит загрузки 20 МиБ. Копия сохранена локально: <code>{h(os.path.basename(backup_path))}</code>.",
+                    reply_markup=_files_back_kb(),
+                    parse_mode="HTML",
+                )
     except Exception as ex:
         rt.STATE.bot.send_message(
             chat_id,
@@ -345,6 +357,9 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
     try:
         file_info = rt.STATE.bot.get_file(document.file_id)
         downloaded_file = rt.STATE.bot.download_file(file_info.file_path)
+        if len(downloaded_file) > MAX_BACKUP_UPLOAD_BYTES:
+            rt.STATE.bot.send_message(chat_id, "Файл бэкапа превышает лимит 20 МиБ.", reply_markup=_files_back_kb())
+            return False, None
         data = json.loads(downloaded_file.decode("utf-8"))
         return True, data
     except json.JSONDecodeError as e:

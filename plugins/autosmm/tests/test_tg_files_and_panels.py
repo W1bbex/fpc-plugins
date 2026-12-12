@@ -1511,5 +1511,22 @@ class TgUiHardeningTests(unittest.TestCase):
             rt.STATE.bot = orig_bot
 
 
+def test_large_backup_stays_local_instead_of_sending_an_unrestorable_document(tmp_path, monkeypatch):
+    from src.tg import files as tg_files
+
+    backup = tmp_path / "large.json"
+    backup.write_text('{"some": "data"}', encoding="utf-8")
+    bot, calls = _make_fake_bot()
+    monkeypatch.setattr(rt.STATE, "bot", bot)
+    monkeypatch.setattr(tg_files, "MAX_BACKUP_UPLOAD_BYTES", 8)
+    monkeypatch.setattr(tg_files, "_create_full_backup", lambda **kwargs: str(backup))
+
+    tg_files.full_backup_confirm(_make_call())
+
+    assert not calls["documents"]
+    assert "large.json" in calls["messages"][-1][1]
+    assert backup.exists()
+
+
 if __name__ == "__main__":
     unittest.main()

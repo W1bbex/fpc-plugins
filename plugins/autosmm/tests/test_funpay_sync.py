@@ -1239,6 +1239,45 @@ class MissedSalesTests(unittest.TestCase):
             send_message=mock.Mock(return_value=[SimpleNamespace(id=1)]),
         )
 
+    def test_backup_failure_leaves_monitor_in_polling_loop(self):
+        from src.core import orders
+
+        ready = threading.Event()
+        release_recovery = threading.Event()
+        polled = threading.Event()
+
+        def wait_during_recovery(*args, **kwargs):
+            ready.set()
+            release_recovery.wait(4)
+
+        def fail_backup(**kwargs):
+            release_recovery.set()
+            self.assertTrue(polled.wait(3))
+            return None
+
+        with (
+            mock.patch.object(rt, "STATE", self.state),
+            mock.patch.object(self.state, "bot", mock.Mock()),
+            mock.patch.object(orders, "_run_funpay_status_sync", side_effect=wait_during_recovery),
+            mock.patch.object(orders, "_record_plugin_start_state"),
+            mock.patch.object(orders, "_retry_pending_completion_notifications", side_effect=lambda *a, **k: polled.set()),
+            mock.patch.object(self.events, "replay_pending_inbox_events"),
+            mock.patch.object(self.events, "reconcile_missed_funpay_orders"),
+            mock.patch.object(tg_files, "_create_full_backup", side_effect=fail_backup),
+        ):
+            monitor = threading.Thread(target=orders.start_order_checking, args=(self.cardinal,), daemon=True)
+            monitor.start()
+            try:
+                self.assertTrue(ready.wait(3))
+                tg_files._delete_autosmm_data_for_chat(1)
+                self.assertTrue(self.state.running)
+                self.assertTrue(polled.is_set())
+                self.assertTrue(monitor.is_alive())
+            finally:
+                self.state.stop_event.set()
+                release_recovery.set()
+                monitor.join(4)
+
     def test_unchanged_partial_refund_keeps_first_detection(self):
         from src.storage import db_orders
 
