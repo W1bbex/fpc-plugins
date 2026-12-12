@@ -22,6 +22,25 @@ def test_is_newer_version_handles_downgrades_and_prefixes() -> None:
     assert core.is_newer_version("1.0-beta2", "1.0-beta1") is True
 
 
+def test_loaded_plugin_with_different_uuid_is_not_matched_by_name() -> None:
+    cardinal = SimpleNamespace(plugins={"uuid-other": SimpleNamespace(name="Demo", uuid="uuid-other")})
+    assert core.find_loaded_plugin(cardinal, {"name": "Demo", "uuid": "uuid-catalog"}, None) == (None, None)
+
+
+def test_loader_without_build_offers_repair(isolated_hub: Path) -> None:
+    stub = isolated_hub / "plugins" / "Demo.py"
+    stub.write_text(f"{runtime.LOADER_HEADER}\n", encoding="utf-8")
+    bin_dir = isolated_hub / "plugins" / "w1bbex" / "demo"
+    bin_dir.mkdir(parents=True)
+    entry = {"stub_path": str(stub), "bin_dir": str(bin_dir), "version": "1.0"}
+
+    state = core.inspect_plugin_state(SimpleNamespace(plugins={}), {"id": "demo", "latest_version": "1.0"}, {"demo": entry})
+
+    assert state["status_code"] == "broken_files"
+    assert not state["needs_restart"]
+    assert stub.exists()
+
+
 def test_identity_extractors_never_emit_none_string() -> None:
     cardinal = make_fake_cardinal(fp_id=None, fp_username=None)
     fp = hub_api.get_funpay_identity(cardinal)

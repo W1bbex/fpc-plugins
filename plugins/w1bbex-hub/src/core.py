@@ -363,6 +363,8 @@ def find_loaded_plugin(
             pdata_uuid = str(getattr(pdata, "uuid", "") or "").strip().lower()
             if uid_str == target_uuid or pdata_uuid == target_uuid:
                 return str(uid), pdata
+    if target_uuid:
+        return None, None
 
     stub_norm = _normalize_plugin_path((installed_entry or {}).get("stub_path"))
     if stub_norm:
@@ -475,18 +477,27 @@ def _resolve_manual_version(
 def _extract_installed_entry_fields(
     installed: Optional[dict[str, Any]],
     pid: str,
-) -> tuple[Optional[dict[str, Any]], Optional[str], str, bool, str]:
+) -> tuple[Optional[dict[str, Any]], Optional[str], str, bool, str, bool]:
     """Unpack installed map entry, version, stub path, existence, and bin_dir."""
     installed_map = installed if isinstance(installed, dict) else {}
     raw_entry = installed_map.get(pid)
     installed_entry = raw_entry if isinstance(raw_entry, dict) else None
     if not installed_entry:
-        return None, None, "", False, ""
+        return None, None, "", False, "", False
     installed_version = str(installed_entry.get("version", "")) or None
     stub_path = str(installed_entry.get("stub_path") or "")
-    stub_exists = bool(stub_path and os.path.isfile(stub_path))
     bin_dir = str(installed_entry.get("bin_dir") or "")
-    return installed_entry, installed_version, stub_path, stub_exists, bin_dir
+    stub_exists = bool(stub_path and os.path.isfile(stub_path))
+    build_exists = True
+    if stub_exists and bin_dir:
+        try:
+            with os.scandir(bin_dir) as entries:
+                build_exists = any(item.name.endswith((".pyd", ".so", ".py")) and item.is_file() for item in entries)
+        except (FileNotFoundError, NotADirectoryError):
+            build_exists = False
+        except OSError:
+            logger.warning("Cannot inspect installed build in %s", bin_dir, exc_info=True)
+    return installed_entry, installed_version, stub_path, stub_exists, bin_dir, build_exists
 
 
 def _extract_key_status(keys: Optional[dict[str, Any]], pid: str) -> tuple[bool, str]:
@@ -518,6 +529,7 @@ def inspect_plugin_state(
         stub_path,
         stub_exists,
         bin_dir,
+        build_exists,
     ) = _extract_installed_entry_fields(installed, pid)
 
     plugins_registry_present = isinstance(getattr(cardinal, "plugins", None), dict)
@@ -538,7 +550,7 @@ def inspect_plugin_state(
 
     if installed_entry is not None:
         status_code, needs_restart, restart_action = _resolve_installed_entry_status(
-            stub_exists,
+            stub_exists and build_exists,
             plugins_registry_present,
             loaded_attrs["loaded_plugin"],
             installed_version,
