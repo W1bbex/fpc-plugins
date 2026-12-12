@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import logging
@@ -14,6 +15,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 from .. import runtime as rt
 from ..models import normalize_api_url
 from . import db_state, migrations
+from .defaults import DEFAULT_VALID_LINKS
 from .storage import (
     CONFIG_LOCK,
     ORDERS_LOCK,
@@ -30,7 +32,7 @@ SUPPORTED_BACKUP_VERSIONS = (1, 2)
 
 AUTOSMM_BACKUP_DEFAULTS: Dict[str, Any] = {
     "auto_lots.json": {},
-    "valid_link.json": [],
+    "valid_link.json": DEFAULT_VALID_LINKS,
 }
 
 LEGACY_BACKUP_DEFAULTS: Dict[str, Any] = {
@@ -86,7 +88,7 @@ def _read_backup_file_payload(
         bak_path = target_paths.config_bak_path
         if os.path.exists(path):
             try:
-                return _strict_load_json_file(path, dict)
+                primary = _strict_load_json_file(path, dict)
             except (OSError, ValueError) as primary_exc:
                 if bak_path and os.path.exists(bak_path):
                     bak_payload = _strict_load_json_file(bak_path, dict)
@@ -96,6 +98,13 @@ def _read_backup_file_payload(
                     )
                     return bak_payload
                 raise
+            if primary or not bak_path or not os.path.exists(bak_path):
+                return primary
+            try:
+                return _strict_load_json_file(bak_path, dict)
+            except ValueError as exc:
+                logger.warning("Пустой основной конфиг и повреждённая резервная копия: %s", exc)
+                return primary
         if bak_path and os.path.exists(bak_path):
             bak_payload = _strict_load_json_file(bak_path, dict)
             logger.warning(
@@ -118,6 +127,25 @@ def _build_full_backup_payload(
     target_paths = paths if paths is not None else rt.PATHS
     with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
         snapshot = db_state.export_snapshot(paths=target_paths)
+        files: Dict[str, Any] = {}
+        invalid_files: Dict[str, str] = {}
+        for file_name, file_path in get_backup_file_map(paths=target_paths).items():
+            try:
+                files[file_name] = _read_backup_file_payload(file_name, file_path, paths=target_paths)
+            except ValueError:
+                if reason != "before_restore":
+                    raise
+                paths_to_preserve = {file_name: file_path}
+                if file_name == "auto_lots.json" and target_paths.config_bak_path:
+                    paths_to_preserve["auto_lots.json.bak"] = target_paths.config_bak_path
+                for name, path in paths_to_preserve.items():
+                    try:
+                        with open(path, "rb") as fh:
+                            invalid_files[name] = base64.b64encode(fh.read()).decode("ascii")
+                    except FileNotFoundError:
+                        continue
+                logger.warning("Перед восстановлением исходные байты %s сохранены в аварийном бэкапе", file_name)
+                files[file_name] = _backup_default_for_file(file_name)
         return {
             "autosmm_backup_version": AUTOSMM_BACKUP_VERSION,
             "plugin": {
@@ -126,10 +154,8 @@ def _build_full_backup_payload(
                 "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "reason": reason,
             },
-            "files": {
-                file_name: _read_backup_file_payload(file_name, file_path, paths=target_paths)
-                for file_name, file_path in get_backup_file_map(paths=target_paths).items()
-            },
+            "files": files,
+            **({"invalid_files_base64": invalid_files} if invalid_files else {}),
             "orders": snapshot["orders"],
             "state": snapshot["state"],
             "event_inbox": snapshot["event_inbox"],
@@ -324,10 +350,6 @@ def _restore_backup_wrapper(
     ok, error = _validate_backup_wrapper(payload)
     if not ok:
         return False, error
-    emergency_backup = _create_full_backup(reason="before_restore", paths=target_paths)
-    if not emergency_backup:
-        return False, "Не удалось создать аварийный бэкап. Восстановление отменено."
-
     version = payload.get("autosmm_backup_version")
     files = payload.get("files") or {}
     if version == 1:
@@ -348,6 +370,9 @@ def _restore_backup_wrapper(
     try:
         file_map = get_backup_file_map(paths=target_paths)
         with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
+            emergency_backup = _create_full_backup(reason="before_restore", paths=target_paths)
+            if not emergency_backup:
+                return False, "Не удалось создать аварийный бэкап. Восстановление отменено."
             snapshot_paths = list(file_map.values())
             if target_paths.config_bak_path:
                 snapshot_paths.append(target_paths.config_bak_path)

@@ -41,6 +41,7 @@ class RuntimeStorageTests(unittest.TestCase):
                 rt.STATE.lot_mapping.clear()
                 rt.STATE.lot_mapping.update(orig_lot_mapping)
 
+
     def test_legacy_json_to_sqlite_migration_merges_orders_runtime_log_and_state(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
@@ -1219,12 +1220,44 @@ class StorageResilienceTests(unittest.TestCase):
                 rt.STATE.lot_mapping.clear()
                 rt.STATE.lot_mapping.update(orig_lot_mapping)
 
+def test_restore_preserves_default_domains_on_a_new_instance():
+    snapshot = backups._build_full_backup_payload("manual_export")
+    assert not Path(rt.PATHS.valid_links_path).exists()
+    before = storage.load_valid_links()
+    assert "t.me" in before
 
-def test_saving_panel_order_id_preserves_a_partial_refund():
-    db_orders.upsert_order_dict({"order_id": "FP-REFUND", "funpay_status": "partially_refunded"})
-    stored = db_orders.upsert_order(101, "FP-REFUND", 8, "pending", 0.0, "", 10, 1)
-    assert stored["id_zakaz"] == 8
-    assert stored["funpay_status"] == "partially_refunded"
+    ok, detail = backups._restore_backup_wrapper(snapshot)
+
+    assert ok, detail
+    assert storage.load_valid_links() == before
+
+
+def test_restore_preserves_original_bytes_of_corrupt_json():
+    import base64
+
+    links = Path(rt.PATHS.valid_links_path)
+    links.parent.mkdir(parents=True, exist_ok=True)
+    links.write_text('["t.me"]', encoding="utf-8")
+    snapshot = backups._build_full_backup_payload("manual_export")
+    links.write_bytes(b"{broken")
+
+    ok, detail = backups._restore_backup_wrapper(snapshot)
+
+    assert ok, detail
+    assert json.loads(links.read_text(encoding="utf-8")) == ["t.me"]
+    [copy_path] = Path(rt.PATHS.backups_dir).glob("autosmm_emergency_backup_*.json")
+    saved = json.loads(copy_path.read_text(encoding="utf-8"))
+    assert base64.b64decode(saved["invalid_files_base64"]["valid_link.json"]) == b"{broken"
+
+
+def test_export_reads_nonempty_backup_when_primary_config_is_empty():
+    primary = Path(rt.PATHS.config_path)
+    primary.parent.mkdir(parents=True, exist_ok=True)
+    primary.write_text("{}", encoding="utf-8")
+    cfg = {"lot_mapping": {"lot_1": {"name": "Lot"}}}
+    Path(rt.PATHS.config_bak_path).write_text(json.dumps(cfg), encoding="utf-8")
+
+    assert backups._build_full_backup_payload("manual_export")["files"]["auto_lots.json"] == cfg
 
 
 def test_panel_renumbering_migrates_lot_with_implicit_panel_one():
@@ -1239,3 +1272,10 @@ def test_panel_renumbering_migrates_lot_with_implicit_panel_one():
     cfg = storage.load_config()
     assert "1" not in cfg["services"]
     assert cfg["lot_mapping"]["lot_1"]["service_number"] == 2
+
+
+def test_saving_panel_order_id_preserves_a_partial_refund():
+    db_orders.upsert_order_dict({"order_id": "FP-REFUND", "funpay_status": "partially_refunded"})
+    stored = db_orders.upsert_order(101, "FP-REFUND", 8, "pending", 0.0, "", 10, 1)
+    assert stored["id_zakaz"] == 8
+    assert stored["funpay_status"] == "partially_refunded"
