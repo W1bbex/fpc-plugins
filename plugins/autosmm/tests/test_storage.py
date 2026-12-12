@@ -1225,3 +1225,17 @@ def test_saving_panel_order_id_preserves_a_partial_refund():
     stored = db_orders.upsert_order(101, "FP-REFUND", 8, "pending", 0.0, "", 10, 1)
     assert stored["id_zakaz"] == 8
     assert stored["funpay_status"] == "partially_refunded"
+
+
+def test_panel_renumbering_migrates_lot_with_implicit_panel_one():
+    storage.save_config({
+        "lot_mapping": {"lot_1": {"name": "Lot"}},
+        "services": {"1": {"name": "Panel", "api_url": "https://panel.example/api"}},
+    })
+
+    ok, detail = storage.rename_panel_service(1, 2, "Panel")
+
+    assert ok, detail
+    cfg = storage.load_config()
+    assert "1" not in cfg["services"]
+    assert cfg["lot_mapping"]["lot_1"]["service_number"] == 2

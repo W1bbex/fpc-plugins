@@ -441,7 +441,8 @@ def rename_panel_service(
                 for lot_data in lot_map.values():
                     if not isinstance(lot_data, dict):
                         continue
-                    if safe_int(lot_data.get("service_number")) == old_service_idx:
+                    raw_service_number = safe_int(lot_data.get("service_number"))
+                    if (1 if raw_service_number is None else raw_service_number) == old_service_idx:
                         lot_data["service_number"] = new_service_idx
                     if safe_int(lot_data.get("fallback_service_number")) == old_service_idx:
                         lot_data["fallback_service_number"] = new_service_idx
