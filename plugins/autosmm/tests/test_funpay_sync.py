@@ -528,22 +528,24 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
             ):
                 gate = threading.Event()
                 started = threading.Event()
+                lookup_finished = threading.Event()
                 waiting_at_send = []
 
                 def slow_get_chat(username):
                     if username == "buyer_slow":
                         started.set()
                         gate.wait(timeout=2.0)
+                        lookup_finished.set()
                         return SimpleNamespace(id=777)
                     return None
 
-                def fake_send_buyer(cardinal_arg, chat_id, text):
+                def fake_send_buyer(chat_id, text):
                     waiting_at_send.append((chat_id, dict(rt.STATE.waiting_for_link)))
-                    return True
+                    return [SimpleNamespace(id=1)]
 
                 cardinal = SimpleNamespace(
                     account=SimpleNamespace(get_order=mock.MagicMock(return_value=None), get_chat_by_name=slow_get_chat),
-                    send_message=mock.MagicMock(),
+                    send_message=mock.MagicMock(side_effect=fake_send_buyer),
                 )
                 slow_evt = _NewOrderEvent(
                     SimpleNamespace(
@@ -568,22 +570,18 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
                     )
                 )
                 try:
-                    with mock.patch.object(funpay_events, "_send_buyer_message", side_effect=fake_send_buyer):
-                        t0 = time.monotonic()
-                        funpay_events.auto_smm_handler(cardinal, slow_evt)
-                        dispatch_elapsed = time.monotonic() - t0
-                        self.assertLess(dispatch_elapsed, 0.25)
-                        self.assertTrue(started.wait(timeout=1.5))
+                    funpay_events.auto_smm_handler(cardinal, slow_evt)
+                    self.assertTrue(started.wait(timeout=1.5))
+                    self.assertFalse(lookup_finished.is_set())
 
-                        # Separate order without resolvable chat_id must still persist and never send to chat None.
-                        funpay_events.auto_smm_handler(cardinal, no_chat_evt)
-                        gate.set()
-                        funpay_events.flush_event_queue(timeout=5.0)
+                    funpay_events.auto_smm_handler(cardinal, no_chat_evt)
+                    gate.set()
+                    funpay_events.flush_event_queue(timeout=5.0)
                 finally:
                     gate.set()
 
                 funpay_events._send_buyer_message(cardinal, None, "ignored")
-                cardinal.send_message.assert_not_called()
+                cardinal.send_message.assert_called_once()
 
                 self.assertEqual(len(waiting_at_send), 1)
                 self.assertEqual(waiting_at_send[0][0], 777)
@@ -1109,6 +1107,7 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
                 if should_fail:
                     raise RuntimeError("temporary FunPay error")
                 sent.append((cid, text))
+                return [SimpleNamespace(id=1)]
 
             fake_c = SimpleNamespace(send_message=fake_send)
             order_obj = SimpleNamespace(id="FP-WLC-E2E", description="Lot", amount=1, price=100.0)
@@ -1326,6 +1325,35 @@ class MissedSalesTests(unittest.TestCase):
                 self.state.stop_event.set()
                 release_recovery.set()
                 monitor.join(4)
+
+    def test_missing_chat_welcome_is_sent_after_order_lookup_recovers(self):
+        from src.core import orders
+
+        self.sale.chat_id = None
+        self.cardinal.account.get_order = mock.Mock(side_effect=[TimeoutError(), SimpleNamespace(chat_id=550)])
+        with mock.patch.object(self.events, "resolve_lot_by_description", return_value=self.lot):
+            self.events._handle_new_order_event(self.cardinal, SimpleNamespace(order=self.sale))
+        self.assertTrue(storage.get_order_data(self.sale.id)["welcome_prompt_pending"])
+        self.cardinal.send_message.assert_not_called()
+        self.assertEqual(orders._retry_pending_welcome_prompts(self.cardinal, app_state=self.state), 1)
+        self.assertEqual(storage.get_order_data(self.sale.id)["chat_id"], 550)
+        self.assertTrue(storage.get_order_data(self.sale.id)["welcome_prompt_sent"])
+        self.cardinal.send_message.assert_called_once()
+
+    def test_welcome_resumes_after_last_confirmed_chunk(self):
+        from src.core import orders
+
+        cfg = {"messages": {"after_payment": "\n".join(f"Строка {n}" for n in range(20))}}
+        self.cardinal.send_message.side_effect = [[SimpleNamespace(id=1)], [], [SimpleNamespace(id=2)]]
+        self.events._persist_and_notify_matched_order(self.cardinal, cfg, self.sale, 550, 5, "buyer", self.lot)
+        pending = storage.get_order_data(self.sale.id)
+        self.assertTrue(pending["welcome_prompt_pending"])
+        self.assertEqual(pending["welcome_prompt_chunks_sent"], 1)
+        self.assertEqual(orders._retry_pending_welcome_prompts(self.cardinal, app_state=self.state), 1)
+        sent = self.cardinal.send_message.call_args_list
+        self.assertNotEqual(sent[0], sent[1])
+        self.assertEqual(sent[1], sent[2])
+        self.assertTrue(storage.get_order_data(self.sale.id)["welcome_prompt_sent"])
 
     def test_unchanged_partial_refund_keeps_first_detection(self):
         from src.storage import db_orders

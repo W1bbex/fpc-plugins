@@ -43,7 +43,7 @@ from ..storage.storage import (
     load_orders_data,
     update_order_fields,
 )
-from .buyer_messages import _render_welcome_prompt_message, _send_buyer_message
+from .buyer_delivery import _deliver_welcome_prompt
 from .engine import (
     BUYER_STATE_COMPLETED,
     BUYER_STATE_FAILED,
@@ -703,10 +703,18 @@ def _retry_pending_welcome_prompts(
         order_id = str(order_record.get("order_id") or "").strip()
         if not order_id:
             continue
-        if not bool(order_record.get("welcome_prompt_pending", False)):
-            continue
         if bool(order_record.get("welcome_prompt_sent", False)):
             continue
+        if not order_record.get("welcome_prompt_pending"):
+            if not (
+                "welcome_prompt_pending" not in order_record
+                and order_record.get("chat_id") in (None, "")
+                and order_record.get("buyer_flow_state") == BUYER_STATE_WAITING_LINK
+                and _get_effective_funpay_status(order_record) == "open"
+                and (_safe_int(order_record.get("service_id")) or 0) > 0
+            ):
+                continue
+            update_order_fields(order_id, welcome_prompt_pending=True)
         candidates.append(order_record)
         candidate_ids.add(order_id)
 
@@ -756,14 +764,9 @@ def _retry_pending_welcome_prompts(
                     target_state.welcome_prompt_retries.pop(order_id, None)
                 continue
 
-            chat_id = latest.get("chat_id")
-            if chat_id in (None, ""):
-                continue
-
-        msg_payment = _render_welcome_prompt_message(cfg, latest)
         try:
-            _send_buyer_message(c, chat_id, msg_payment)
-            update_order_fields(order_id, welcome_prompt_pending=False, welcome_prompt_sent=True)
+            if not _deliver_welcome_prompt(c, order_id, cfg, app_state=target_state):
+                continue
             with target_state.context_lock:
                 target_state.welcome_prompt_retries.pop(order_id, None)
             delivered += 1

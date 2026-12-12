@@ -681,6 +681,7 @@ def mark_order_refunded_atomic(
 
 
 COMPLETION_NOTIFY_LEASE_SECONDS = 120.0
+WELCOME_PROMPT_LEASE_SECONDS = 300.0
 
 
 def claim_completion_notification(
@@ -699,6 +700,7 @@ def claim_completion_notification(
     epoch_now = float(time.time() if now_ts is None else now_ts)
     lease_ttl = max(1.0, float(lease_seconds))
     with _connect(db_path, paths=paths) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         if row is None:
             return False, None
@@ -732,6 +734,43 @@ def claim_completion_notification(
     return True, snapshot
 
 
+def claim_welcome_prompt(order_id: str) -> Optional[Dict[str, Any]]:
+    now = time.time()
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+        if row is None:
+            return None
+        order = _row_to_order_dict(row)
+        if (
+            not order.get("welcome_prompt_pending")
+            or order.get("welcome_prompt_sent")
+            or get_effective_funpay_status(order) != "open"
+            or order.get("buyer_flow_state") != BuyerFlowState.WAITING_LINK.value
+            or (optional_float(order.get("welcome_prompt_lease_until")) or 0) > now
+        ):
+            return None
+        order["welcome_prompt_token"] = uuid.uuid4().hex
+        order["welcome_prompt_lease_until"] = now + WELCOME_PROMPT_LEASE_SECONDS
+        if not _update_order_fields_on_conn(conn, order_id, {
+            "welcome_prompt_token": order["welcome_prompt_token"],
+            "welcome_prompt_lease_until": order["welcome_prompt_lease_until"],
+        }):
+            return None
+        return order
+
+
+def update_claimed_order_fields(order_id: str, token_field: str, token: Any, **fields: Any) -> bool:
+    if not token:
+        return False
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+        if row is None or _row_to_order_dict(row).get(token_field) != token:
+            return False
+        return _update_order_fields_on_conn(conn, order_id, fields)
+
+
 def mark_completion_notification_sent(
     order_id: str,
     *,
@@ -740,20 +779,24 @@ def mark_completion_notification_sent(
     paths: Optional[rt.AutoSMMPaths] = None,
 ) -> bool:
     """Commit completion notification as delivered after network send succeeds."""
-    del claim_token
     target_id = str(order_id or "").strip()
     if not target_id:
         return False
     ts_now = rt.now_str()
     with _connect(db_path, paths=paths) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         if row is None:
             return False
         current = _row_to_order_dict(row)
+        if claim_token is not None and current.get("completion_notify_token") != claim_token:
+            return False
         current["completed_notification_sent"] = True
         current["completion_notify_state"] = "sent"
         current.pop("completion_notify_lease_until", None)
         current.pop("completion_notify_token", None)
+        current.pop("completion_notify_text", None)
+        current.pop("completion_notify_chunks_sent", None)
         current["updated_at"] = ts_now
         prepared = _prepare_order_params(current)
         if prepared is None:
@@ -775,6 +818,7 @@ def release_completion_notification_claim(
         return False
     ts_now = rt.now_str()
     with _connect(db_path, paths=paths) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
         if row is None:
             return False
@@ -784,7 +828,7 @@ def release_completion_notification_claim(
         if str(current.get("completion_notify_state") or "").strip().lower() == "sent":
             return False
         active_token = current.get("completion_notify_token")
-        if claim_token is not None and active_token and active_token != claim_token:
+        if claim_token is not None and active_token != claim_token:
             return False
         current["completed_notification_sent"] = False
         current["completion_notify_state"] = "pending"

@@ -14,6 +14,20 @@ from src.storage import storage
 
 
 class OrdersTests(unittest.TestCase):
+    def test_completion_remains_pending_when_cardinal_returns_no_messages(self):
+        from src.services import notifications
+        from src.storage import db_orders
+
+        record = db_orders.upsert_order(101, "FP-NO-ACK", 8, "completed", 0.0, "", 10, 1, funpay_status="open")
+        cardinal = SimpleNamespace(send_message=mock.Mock(return_value=[]))
+
+        self.assertFalse(notifications._send_completion_notification_if_needed(cardinal, record))
+
+        stored = db_orders.get_order("FP-NO-ACK")
+        self.assertFalse(stored["completed_notification_sent"])
+        self.assertEqual(stored["completion_notify_state"], "pending")
+        cardinal.send_message.assert_called_once()
+
     def test_record_plugin_start_state_preserves_unrelated_keys_under_concurrency(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
@@ -1114,6 +1128,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     if should_fail:
                         raise RuntimeError("temporary FunPay error")
                     sent.append((cid, text))
+                    return [SimpleNamespace(id=1)]
 
                 fake_c = SimpleNamespace(send_message=fake_send)
 
@@ -1287,7 +1302,11 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 # Simulate expired lease and run recovery retry loop
                 db_orders.update_order_fields("FP-LEASE-CRASH", completion_notify_lease_until=1.0)
                 sent = []
-                fake_c = SimpleNamespace(send_message=lambda cid, text: sent.append((cid, text)))
+                def send(cid, text):
+                    sent.append((cid, text))
+                    return [SimpleNamespace(id=1)]
+
+                fake_c = SimpleNamespace(send_message=send)
                 state = rt.AppState(running=True)
 
                 delivered = orders._retry_pending_completion_notifications(
@@ -1317,6 +1336,7 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     if should_fail:
                         raise RuntimeError("FunPay chat send temporary failure")
                     sent.append((cid, text))
+                    return [SimpleNamespace(id=1)]
 
                 fake_c = SimpleNamespace(send_message=fake_send)
                 db_orders.upsert_order(

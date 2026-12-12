@@ -736,7 +736,6 @@ class BuyerFlowEdgeTests(unittest.TestCase):
     def test_startup_recovery_does_not_block_and_verifies_refunds_async(self):
         import tempfile
         import threading
-        import time
         from pathlib import Path
         from types import SimpleNamespace
         from unittest import mock
@@ -752,6 +751,7 @@ class BuyerFlowEdgeTests(unittest.TestCase):
         rt.STATE.running = True
         gate = threading.Event()
         batch_called = threading.Event()
+        batch_finished = threading.Event()
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 rt.PATHS.db_path = str(Path(tmp) / "autosmm.db")
@@ -774,14 +774,13 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                 def slow_batch(cardinal_arg, order_ids):
                     batch_called.set()
                     gate.wait(timeout=2.0)
+                    batch_finished.set()
                     return {"FP-RECOV-ASYNC": {"ok": True, "funpay_status": "refunded"}}
 
                 cardinal = SimpleNamespace(account=SimpleNamespace(id=1), send_message=mock.MagicMock())
                 with mock.patch.object(buyer_recovery, "_fetch_funpay_statuses_batch", side_effect=slow_batch):
-                    t0 = time.monotonic()
                     buyer_recovery._recover_buyer_flow_runtime(cardinal)
-                    elapsed = time.monotonic() - t0
-                    self.assertLess(elapsed, 0.25)
+                    self.assertFalse(batch_finished.is_set())
                     self.assertIn("FP-RECOV-ASYNC", rt.STATE.waiting_for_link)
                     self.assertTrue(batch_called.wait(timeout=1.5))
                     gate.set()

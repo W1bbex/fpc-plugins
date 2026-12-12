@@ -4,7 +4,7 @@ import logging
 import re
 import unicodedata
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
@@ -335,6 +335,22 @@ def _send_buyer_message(c: Cardinal, chat_id: Any, text: str, max_lines: int = 1
         return
     for chunk in split_message_by_lines(text, max_lines=max_lines):
         c.send_message(target_chat_id, chunk)
+
+
+def _send_confirmed_chunks(
+    c: Cardinal, chat_id: Any, text: str, start: int, acknowledge: Callable[[int], bool]
+) -> None:
+    target_chat_id = _normalize_chat_id(chat_id)
+    if target_chat_id is None:
+        raise ValueError("Чат покупателя неизвестен")
+    chunks = split_message_by_lines(text)
+    if not chunks or not 0 <= start <= len(chunks):
+        raise ValueError("Некорректное состояние отправки уведомления")
+    for index, chunk in enumerate(chunks[start:], start=start + 1):
+        if not c.send_message(target_chat_id, chunk):
+            raise RuntimeError("Cardinal не подтвердил отправку сообщения")
+        if not acknowledge(index):
+            raise RuntimeError("Запись отправки больше не принадлежит текущему обработчику")
 
 def _render_template(template_text: str, order_record: Optional[Dict] = None, extra: Optional[Dict] = None) -> str:
     try:

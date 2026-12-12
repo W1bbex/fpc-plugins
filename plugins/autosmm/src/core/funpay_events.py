@@ -39,6 +39,7 @@ from .buyer_commands import (
     _handle_buyer_link_command,
     _handle_buyer_smm_command,
 )
+from .buyer_delivery import _deliver_welcome_prompt, _resolve_buyer_chat_target
 from .buyer_flow import _handle_buyer_flow_message
 from .buyer_messages import (
     BUYER_LOT_MATCH_MANUAL_TEXT,
@@ -373,6 +374,7 @@ def _persist_and_notify_matched_order(
         state=BUYER_STATE_WAITING_LINK,
         sale_created_at=_sale_timestamp(getattr(order_, "date", None)),
         sale_currency=_sale_currency(order_),
+        welcome_prompt_pending=True,
         create_only=True,
     )
     if created is False:
@@ -421,58 +423,12 @@ def _persist_and_notify_matched_order(
         },
     )
     if _normalize_chat_id(buyer_chat_id) is None:
-        logger.warning("BUYER PROMPT SKIPPED: missing buyer_chat_id for order=#%s", order_id)
+        logger.info("BUYER PROMPT PENDING: missing buyer_chat_id for order=#%s", order_id)
         return
     try:
-        update_order_fields(str(order_id), welcome_prompt_pending=True, welcome_prompt_sent=False)
-    except (sqlite3.Error, OSError) as db_exc:
-        logger.warning("Не удалось отметить welcome_prompt_pending для заказа #%s: %s", order_id, db_exc)
-    try:
-        _send_buyer_message(c, buyer_chat_id, msg_payment)
-        try:
-            update_order_fields(str(order_id), welcome_prompt_pending=False, welcome_prompt_sent=True)
-        except (sqlite3.Error, OSError) as db_exc:
-            logger.warning("Не удалось отметить welcome_prompt_sent для заказа #%s: %s", order_id, db_exc)
+        _deliver_welcome_prompt(c, str(order_id), cfg, app_state=rt.STATE, rendered_text=msg_payment)
     except Exception as exc:
         logger.warning("Не удалось отправить приветствие покупателю по заказу #%s: %s", order_id, exc)
-
-
-def _resolve_buyer_chat_target(c: Cardinal, order_: Any) -> tuple[Any, Any, str]:
-    """Resolve buyer numeric chat_id via Cardinal cache first, falling back to get_order only on miss."""
-    order_id = getattr(order_, "id", None)
-    buyer_id = getattr(order_, "buyer_id", None)
-    buyer_username = str(getattr(order_, "buyer_username", None) or "")
-    raw_chat_id = getattr(order_, "chat_id", None)
-    buyer_chat_id: Any = raw_chat_id if isinstance(raw_chat_id, int) else None
-
-    account = getattr(c, "account", None)
-    if buyer_chat_id is None and buyer_username and account is not None:
-        get_chat_by_name = getattr(account, "get_chat_by_name", None)
-        if callable(get_chat_by_name):
-            try:
-                chat_shortcut = get_chat_by_name(buyer_username)
-                cached_chat_id = getattr(chat_shortcut, "id", None)
-                if isinstance(cached_chat_id, int):
-                    buyer_chat_id = cached_chat_id
-            except Exception as exc:
-                logger.debug(f"get_chat_by_name({buyer_username}) cache lookup failed: {exc}")
-
-    if (buyer_chat_id is None or buyer_id is None) and account is not None and callable(getattr(account, "get_order", None)):
-        try:
-            od_full = account.get_order(order_id)
-            full_chat_id = getattr(od_full, "chat_id", None)
-            if full_chat_id is not None:
-                buyer_chat_id = full_chat_id
-            if buyer_id is None:
-                buyer_id = getattr(od_full, "buyer_id", None)
-            if not buyer_username:
-                buyer_username = str(getattr(od_full, "buyer_username", None) or "")
-        except Exception as exc:
-            logger.warning(f"Не удалось получить детали заказа #{order_id} через get_order: {exc}")
-
-    if buyer_chat_id is None:
-        buyer_chat_id = raw_chat_id
-    return buyer_chat_id, buyer_id, buyer_username
 
 
 def _sale_timestamp(value: Any) -> Optional[int]:

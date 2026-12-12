@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 import requests
@@ -12,14 +13,14 @@ if TYPE_CHECKING:
     from cardinal import Cardinal
 
 from .. import runtime as rt
-from ..core.buyer_messages import _render_template
+from ..core.buyer_messages import _render_template, _send_confirmed_chunks
 from ..core.panel_errors import (
     _build_transport_error_balance_note,
     _sanitize_secret_text,
     _validate_api_key_for_action,
 )
 from ..core.panel_http import _panel_api_json
-from ..models import get_effective_funpay_status, safe_float
+from ..models import get_effective_funpay_status, safe_float, safe_int
 from ..storage import db_orders
 from ..storage.defaults import DEFAULT_AFTER_COMPLETED_TEMPLATE
 from ..storage.storage import get_order_data, load_config, update_order_fields
@@ -366,27 +367,31 @@ def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -
         db_orders.release_completion_notification_claim(order_id_funpay, claim_token=claim_token)
         return False
     panel_order_id = active_record.get("id_zakaz")
-    cfg = load_config()
-    template_text = (cfg.get("messages") or {}).get("after_completed") or DEFAULT_AFTER_COMPLETED_TEMPLATE
-    message = _render_template(
-        template_text,
-        active_record,
-        {
-            "order_id_funpay": order_id_funpay,
-            "panel_order_id": panel_order_id,
-            "twiboost_id": panel_order_id,
-            "lot_title": active_record.get("lot_title") or active_record.get("service_name") or "—",
-        },
-    )
-
     try:
-        c.send_message(buyer_chat_id, message)
-        try:
-            db_orders.mark_completion_notification_sent(order_id_funpay, claim_token=claim_token)
-        except Exception as db_exc:
-            rt.logger.exception(
-                f"Completion-уведомление отправлено #{order_id_funpay}, но не удалось зафиксировать sent в БД: {db_exc}"
-            )
+        cfg = load_config()
+        template_text = (cfg.get("messages") or {}).get("after_completed") or DEFAULT_AFTER_COMPLETED_TEMPLATE
+        message = active_record.get("completion_notify_text") or _render_template(
+            template_text,
+            active_record,
+            {
+                "order_id_funpay": order_id_funpay,
+                "panel_order_id": panel_order_id,
+                "twiboost_id": panel_order_id,
+                "lot_title": active_record.get("lot_title") or active_record.get("service_name") or "—",
+            },
+        )
+        token_field = "completion_notify_token"
+        if not db_orders.update_claimed_order_fields(order_id_funpay, token_field, claim_token, completion_notify_text=message):
+            return False
+        _send_confirmed_chunks(
+            c, buyer_chat_id, message, safe_int(active_record.get("completion_notify_chunks_sent")) or 0,
+            lambda count: db_orders.update_claimed_order_fields(
+                order_id_funpay, token_field, claim_token, completion_notify_chunks_sent=count,
+                completion_notify_lease_until=time.time() + db_orders.COMPLETION_NOTIFY_LEASE_SECONDS,
+            ),
+        )
+        if not db_orders.mark_completion_notification_sent(order_id_funpay, claim_token=claim_token):
+            return False
         order_record["completed_notification_sent"] = True
         order_record["completion_notify_state"] = "sent"
         rt.logger.info(
