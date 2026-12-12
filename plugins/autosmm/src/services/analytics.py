@@ -127,11 +127,21 @@ def _resolve_order_spent_rub(
 
 
 def _calc_order_net_profit(order_record: Mapping[str, Any]) -> Optional[float]:
-    revenue = safe_float(order_record.get("summa"), 0.0)
+    revenue = _resolve_sale_revenue_rub(order_record)
     spent_rub, resolved = _resolve_order_spent_rub(order_record)
-    if not resolved or spent_rub is None:
+    if revenue is None or not resolved or spent_rub is None:
         return None
     return round(revenue - spent_rub, 2)
+
+
+def _resolve_sale_revenue_rub(
+    order: Mapping[str, Any], config_loader: Callable[[], Mapping[str, Any]] = load_config
+) -> Optional[float]:
+    revenue = safe_float(order.get("summa"), 0.0)
+    converted, _ = convert_to_rub(
+        revenue, order.get("sale_currency"), allow_network=False, config_loader=config_loader
+    )
+    return converted
 
 
 def _fmt_rub(x: float) -> str:
@@ -156,6 +166,7 @@ def _build_analytics_entry(rec: Dict[str, Any], log_rec: Optional[Dict[str, Any]
         "is_refunded": is_refunded_funpay_status(fp_status),
         "funpay_status": fp_status,
         "summa": safe_float(rec.get("summa", log_data.get("summa", 0)), 0.0),
+        "sale_currency": rec.get("sale_currency") or log_data.get("sale_currency") or "RUB",
         "spent": safe_float(rec.get("spent", log_data.get("spent", 0)), 0.0),
         "spent_rub": optional_float(rec.get("spent_rub", log_data.get("spent_rub"))),
         "fx_rate_to_rub": optional_float(rec.get("fx_rate_to_rub", log_data.get("fx_rate_to_rub"))),
@@ -213,6 +224,7 @@ def _analytics_merged_orders(
                 "is_refunded": False,
                 "funpay_status": None,
                 "summa": safe_float(rec.get("summa"), 0.0),
+                "sale_currency": rec.get("sale_currency") or "RUB",
                 "spent": safe_float(rec.get("spent"), 0.0),
                 "currency": str(rec.get("currency", "RUB") or "RUB"),
                 "chistota": safe_float(rec.get("chistota"), 0.0),
@@ -227,8 +239,14 @@ def _analytics_get_statistics(*, load_merged: Callable[[], List[Dict]]) -> Dict:
 
     def calc(p: str) -> Dict:
         _, lst = _filter_by_period(items, p)
-        total = sum(safe_float(o.get("summa"), 0.0) for o in lst if not is_order_refundedish(o))
-        ch = sum(safe_float(o.get("chistota"), 0.0) for o in lst if not is_order_refundedish(o))
+        sales = [o for o in lst if not is_order_refundedish(o)]
+        total = sum(_resolve_sale_revenue_rub(o) or 0.0 for o in sales)
+        ch = sum(
+            safe_float(o.get("chistota"), 0.0)
+            if normalize_currency_code(o.get("sale_currency")) == "RUB"
+            else (_calc_order_net_profit(o) or 0.0)
+            for o in sales
+        )
         return {"orders": len(lst), "total": round(total, 2), "chistota": round(ch, 2)}
 
     day = calc("24h")
@@ -257,6 +275,7 @@ def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callabl
     label, lst = _filter_by_period(items, period)
     total = len(lst)
     active = completed = refunded = partial = errors = unconverted_fx = unknown_charge = awaiting_confirmation = 0
+    unconverted_revenue = incomplete_losses = 0
     revenue = spent = profit = profit_pending = losses = 0.0
     cfg_snapshot = load_config()
     fx_cache: Dict[str, Optional[float]] = {}
@@ -269,18 +288,23 @@ def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callabl
         funpay_status = get_effective_funpay_status(o)
         refunded_like = funpay_status in ("refunded", "partially_refunded")
 
-        order_summa = safe_float(o.get("summa"), 0.0)
         order_spent_rub, fx_ok = _resolve_order_spent_rub(o, fx_cache=fx_cache, config_loader=_cfg_loader)
         if refunded_like:
             refunded += 1
-            if (panel_status in ("completed", "partial") or safe_float(o.get("spent"), 0.0) > 0) and fx_ok and order_spent_rub is not None:
+            if o.get("charge_known") is False or not fx_ok or order_spent_rub is None:
+                incomplete_losses += 1
+            elif panel_status in ("completed", "partial") or safe_float(o.get("spent"), 0.0) > 0:
                 losses += order_spent_rub
             continue
 
-        revenue += order_summa
+        order_summa = _resolve_sale_revenue_rub(o, _cfg_loader)
+        if order_summa is None:
+            unconverted_revenue += 1
+        else:
+            revenue += order_summa
         if fx_ok and order_spent_rub is not None:
             spent += order_spent_rub
-            order_net_profit = round(order_summa - order_spent_rub, 2)
+            order_net_profit = round(order_summa - order_spent_rub, 2) if order_summa is not None else None
         elif o.get("charge_known") is False:
             unknown_charge += 1
             order_net_profit = None
@@ -322,6 +346,8 @@ def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callabl
         "errors": int(errors),
         "unconverted_fx": int(unconverted_fx),
         "unknown_charge": int(unknown_charge),
+        "unconverted_revenue": unconverted_revenue,
+        "incomplete_losses": incomplete_losses,
         "awaiting_confirmation": int(awaiting_confirmation),
     }
 
@@ -364,6 +390,10 @@ def _analytics_format_analytics(
             parts.append(f"⚠️ Без курса в ₽: {int(d['unconverted_fx'])} зак.")
         if int(d.get("unknown_charge", 0) or 0) > 0:
             parts.append(f"⚠️ Без цены панели: {int(d['unknown_charge'])} зак.")
+        if d.get("unconverted_revenue"):
+            parts.append(f"Выручка без курса: {d['unconverted_revenue']} зак.")
+        if d.get("incomplete_losses"):
+            parts.append(f"Потери учтены частично: нет стоимости или курса для {d['incomplete_losses']} зак.")
         parts.extend(
             [
                 "",
@@ -394,6 +424,8 @@ def _analytics_format_analytics(
         parts.append(f"⚠️ Без курса в ₽: {int(d['unconverted_fx'])} зак.")
     if int(d.get("unknown_charge", 0) or 0) > 0:
         parts.append(f"⚠️ Без цены панели: {int(d['unknown_charge'])} зак.")
+    if d.get("unconverted_revenue"):
+        parts.append(f"Выручка без курса: {d['unconverted_revenue']} зак.")
     parts.extend(
         [
             "",
@@ -450,10 +482,9 @@ def _apply_charge_and_net(
             record["chistota"] = float(net_profit)
         except (ValueError, TypeError) as exc:
             logger.debug(f"Некорректный net_profit '{net_profit}': {exc}")
-    elif resolved_rub is not None:
-        record["chistota"] = round(safe_float(record.get("summa"), 0.0) - resolved_rub, 2)
     else:
-        record["chistota"] = 0.0
+        revenue_rub = _resolve_sale_revenue_rub(record)
+        record["chistota"] = round(revenue_rub - resolved_rub, 2) if revenue_rub is not None and resolved_rub is not None else 0.0
 
 
 def build_order_charge_fields(
@@ -466,6 +497,7 @@ def build_order_charge_fields(
     fx_rate_to_rub: Optional[float] = None,
     fallback_chistota: float = 0.0,
     charge_known: Optional[bool] = None,
+    sale_currency: Any = "RUB",
 ) -> Dict[str, Any]:
     """Compute normalized spend, RUB conversion, and net profit fields for an order."""
     currency_str = normalize_currency_code(currency or "USD")
@@ -483,10 +515,9 @@ def build_order_charge_fields(
     resolved_rub, resolved_rate = _resolve_charge_fx(spent_f, currency_str, spent_rub, fx_rate_to_rub)
     if net_profit is not None:
         chistota_val = safe_float(net_profit, fallback_chistota)
-    elif resolved_rub is not None:
-        chistota_val = round(safe_float(summa, 0.0) - resolved_rub, 2)
     else:
-        chistota_val = 0.0
+        revenue_rub = _resolve_sale_revenue_rub({"summa": summa, "sale_currency": sale_currency})
+        chistota_val = round(revenue_rub - resolved_rub, 2) if revenue_rub is not None and resolved_rub is not None else 0.0
     return {
         "spent": spent_f,
         "currency": currency_str,
@@ -536,6 +567,7 @@ def _analytics_update_order_charge_and_net(
                 spent_rub=resolved_rub,
                 fx_rate_to_rub=resolved_rate,
                 fallback_chistota=safe_float(existing.get("chistota"), 0.0),
+                sale_currency=existing.get("sale_currency"),
             )
             update_order_fields(str(order_id_funpay), **update_fields)
         return

@@ -12,6 +12,31 @@ from src.storage import storage
 
 
 class AnalyticsTests(unittest.TestCase):
+    def test_foreign_sale_without_rate_is_excluded_from_ruble_revenue(self):
+        order = {
+            "summa": 10,
+            "sale_currency": "USD",
+            "spent": 50,
+            "currency": "RUB",
+            "status": "completed",
+            "funpay_status": "closed",
+        }
+        with mock.patch.object(analytics, "convert_to_rub", return_value=(None, None)):
+            result = analytics._analytics_get_period_analytics("all", load_merged=lambda: [order])
+        self.assertEqual(result["revenue"], 0)
+        self.assertEqual(result["spent"], 50)
+        self.assertEqual(result["profit"], 0)
+        self.assertEqual(result["unconverted_revenue"], 1)
+
+    def test_refunded_order_with_unknown_cost_flags_incomplete_losses(self):
+        order = {"funpay_status": "refunded", "status": "completed", "charge_known": False}
+        result = analytics._analytics_get_period_analytics("all", load_merged=lambda: [order])
+        text = analytics._analytics_format_analytics(
+            "all", "more", get_period=lambda period: result, count_awaiting=lambda period: 0,
+        )
+        self.assertEqual(result["incomplete_losses"], 1)
+        self.assertIn("Потери учтены частично", text)
+
     def test_formatted_summary_uses_provided_statistics(self):
         rendered = analytics._analytics_format_analytics("all", get_period=lambda period: {"period_label": "За всё время", "revenue": 100, "profit": 60}, count_awaiting=lambda period: 0)
         self.assertIn("За всё время", rendered)
@@ -127,6 +152,8 @@ class AnalyticsTests(unittest.TestCase):
 
 class AnalyticsPeriodAndFxTests(unittest.TestCase):
     def test_update_charge_clears_stale_rub_when_fx_unavailable(self):
+        from unittest.mock import patch
+
         from src.services import analytics
 
         order = {
@@ -136,14 +163,15 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
             "fx_rate_to_rub": 90.0,
             "chistota": 320.0,
         }
-        analytics._apply_charge_and_net(
-            order,
-            spent_f=2.0,
-            currency="USD",
-            net_profit=None,
-            spent_rub=None,
-            fx_rate_to_rub=None,
-        )
+        with patch.object(analytics, "convert_to_rub", return_value=(None, None)):
+            analytics._apply_charge_and_net(
+                order,
+                spent_f=2.0,
+                currency="USD",
+                net_profit=None,
+                spent_rub=None,
+                fx_rate_to_rub=None,
+            )
         self.assertNotIn("spent_rub", order)
         self.assertNotIn("fx_rate_to_rub", order)
         self.assertEqual(order["chistota"], 0.0)

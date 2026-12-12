@@ -329,10 +329,11 @@ def compute_order_profit_rub(
     ttl_seconds: int = DEFAULT_FX_CACHE_TTL_SECONDS,
     http_get: Optional[Callable[..., Any]] = None,
     config_loader: Callable[[], Mapping[str, Any]] = load_config,
+    sale_currency: Any = "RUB",
 ) -> Dict[str, Any]:
     """Convert panel charge to RUB and calculate net RUB profit without masking unknown charge as 0."""
     code = normalize_currency_code(currency)
-    price_f = safe_float(lot_price_rub, 0.0)
+    price_f, _ = convert_to_rub(lot_price_rub, sale_currency, allow_network=False, config_loader=config_loader)
     charge_f = optional_float(charge)
     if charge_f is None:
         return {
@@ -352,7 +353,7 @@ def compute_order_profit_rub(
         http_get=http_get,
         config_loader=config_loader,
     )
-    net_profit = round(price_f - spent_rub, 2) if spent_rub is not None else None
+    net_profit = round(price_f - spent_rub, 2) if price_f is not None and spent_rub is not None else None
     return {
         "spent": charge_f,
         "currency": code,

@@ -157,7 +157,8 @@ def _fetch_start_notification_charge(
             else:
                 stored_order = get_order_data(order_id_funpay) or {}
                 currency = normalize_currency_code(stored_order.get("currency") or "RUB")
-        fx_info = compute_order_profit_rub(lot_price, charge, currency)
+        sale_currency = (get_order_data(order_id_funpay) or {}).get("sale_currency")
+        fx_info = compute_order_profit_rub(lot_price, charge, currency, sale_currency=sale_currency)
         try:
             update_order_charge_and_net(
                 order_id_funpay,
@@ -199,6 +200,7 @@ def _format_order_started_text(
     order_url: str,
     spent_rub: Optional[float] = None,
     net_profit: Optional[float] = None,
+    sale_currency: Any = "RUB",
 ) -> str:
     norm_cur = normalize_currency_code(currency)
     resolved_spent_rub = spent_rub if charge is not None else None
@@ -208,10 +210,12 @@ def _format_order_started_text(
         else:
             resolved_spent_rub, _rate = convert_to_rub(charge, norm_cur, allow_network=False)
 
+    sale_code = normalize_currency_code(sale_currency)
+    revenue_rub, _ = convert_to_rub(lot_price, sale_code, allow_network=False)
     computed_profit = (
         net_profit
         if net_profit is not None
-        else (round(float(lot_price) - resolved_spent_rub, 2) if resolved_spent_rub is not None else None)
+        else (round(revenue_rub - resolved_spent_rub, 2) if revenue_rub is not None and resolved_spent_rub is not None else None)
     )
 
     parts = [title, ""]
@@ -224,7 +228,8 @@ def _format_order_started_text(
         parts.append(f"Действие: {action_text}")
     if reason or action_text:
         parts.append("")
-    parts.append(f"💰 FunPay: {_format_alert_money(lot_price)} ₽")
+    sale_label = "₽" if sale_code == "RUB" else sale_code
+    parts.append(f"💰 FunPay: {_format_alert_money(lot_price)} {sale_label}")
     if charge is None:
         parts.append("💸 Сайт: стоимость уточняется")
     elif norm_cur == "RUB" or resolved_spent_rub is None:
@@ -236,6 +241,8 @@ def _format_order_started_text(
         parts.append(f"📈 Профит: {_format_alert_money(computed_profit)} ₽")
     elif charge is None:
         parts.append("📈 Профит: уточняется")
+    elif revenue_rub is None:
+        parts.append(f"Профит: недоступен (нет курса выручки {sale_code})")
     else:
         parts.append(f"📈 Профит: недоступен (валюта панели: {norm_cur})")
     parts.extend(["", f"📦 Итоговое количество: {real_amount}", f"🔗 {order_url}"])
@@ -304,6 +311,7 @@ def send_order_started_notification(
             title=title,
             info_title=info_title,
             order_id_funpay=order_id_funpay,
+            sale_currency=stored_order.get("sale_currency"),
             buyer_username=buyer_username,
             reason=reason,
             action_text=action_text,

@@ -206,7 +206,7 @@ def _apply_status_result(
     fx_info: Optional[Dict[str, Any]] = None
     if charge is not None and charge >= 0:
         try:
-            fx_info = compute_order_profit_rub(lot_summa, charge, currency)
+            fx_info = compute_order_profit_rub(lot_summa, charge, currency, sale_currency=latest_initial.get("sale_currency"))
         except (ValueError, TypeError) as ex:
             rt.logger.error(f"Не удалось рассчитать затраты/профит для заказа #{order_id_funpay}: {ex}")
 
@@ -275,6 +275,7 @@ def _apply_status_result(
                 analytics.build_order_charge_fields(
                     latest_summa,
                     fx_info["spent"],
+                    sale_currency=latest.get("sale_currency"),
                     currency=fx_info["currency"],
                     net_profit=net_profit_val,
                     spent_rub=spent_rub_val,
