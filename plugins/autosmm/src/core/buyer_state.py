@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from .. import runtime as rt
@@ -10,7 +11,7 @@ from ..models import is_order_refundedish as _is_order_refundedish
 from ..models import normalize_funpay_status as _normalize_funpay_status
 from ..models import safe_float
 from ..storage import db_orders
-from ..storage.storage import ORDERS_LOCK, load_orders_data, update_order_fields
+from ..storage.storage import ORDERS_LOCK, load_orders_data, order_transaction, update_order_fields
 from .buyer_messages import _buyer_selection_key
 from .engine import (
     BUYER_STATE_COMPLETED,
@@ -64,16 +65,21 @@ def _upsert_buyer_flow_order_record(
     state: str = BUYER_STATE_WAITING_LINK,
     saved_link: Optional[str] = None,
     lot_key: Optional[str] = None,
+    sale_created_at: Optional[int] = None,
+    sale_currency: Optional[str] = None,
+    welcome_prompt_pending: bool = False,
+    create_only: bool = False,
 ) -> bool:
     """Persist the buyer-flow order without resetting an already protected order."""
     order_id_str = str(order_id_funpay)
     now_str_val = rt.now_str()
-    with ORDERS_LOCK:
-        base = db_orders.get_order(order_id_str) or {}
-        if base and _buyer_order_is_protected(base):
+    with ORDERS_LOCK, order_transaction() as conn:
+        base = db_orders.get_order(order_id_str, conn=conn) or {}
+        if base and (create_only or _buyer_order_is_protected(base)):
             return False
 
-        created_at = int(safe_float(base.get("created_at"), time.time()))
+        origin_ts = time.time() if sale_created_at is None else sale_created_at
+        created_at = int(safe_float(base.get("created_at"), origin_ts))
         resolved_lot_key = lot_key if lot_key not in (None, "") else base.get("lot_key")
         resolved_funpay_status = (
             _normalize_funpay_status(base.get("funpay_status"))
@@ -117,12 +123,19 @@ def _upsert_buyer_flow_order_record(
         }
         merged = dict(base)
         merged.update(record_update)
+        if not base:
+            merged["imported_at"] = now_str_val
+            if sale_created_at is not None:
+                merged["date"] = datetime.fromtimestamp(sale_created_at).strftime("%Y-%m-%d %H:%M:%S")
+            if sale_currency:
+                merged["sale_currency"] = sale_currency
+            if welcome_prompt_pending:
+                merged["welcome_prompt_pending"] = True
         if resolved_lot_key not in (None, ""):
             merged["lot_key"] = resolved_lot_key
         if effective_saved_link in (None, ""):
             merged.pop("saved_link", None)
-        db_orders.upsert_order_dict(merged)
-        return True
+        return db_orders.upsert_order_dict(merged, conn=conn) is not None
 
 
 def _save_waiting_context(data: Dict, state: Optional[str] = None, saved_link_marker: Any = "__keep__") -> None:

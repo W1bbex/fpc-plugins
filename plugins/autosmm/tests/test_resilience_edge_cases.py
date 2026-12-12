@@ -37,33 +37,26 @@ class ResilienceEdgeCasesTests(TestCase):
 
     def test_upsert_buyer_flow_order_record_preserves_zero_order_price(self):
         from src.core import buyer_state, engine
+        from src.storage import db_orders
 
-        captured: list[dict] = []
-        with (
-            mock.patch.object(buyer_state.db_orders, "get_order", return_value={"order_id": "FP-FREE-1", "summa": 99.0}),
-            mock.patch.object(
-                buyer_state.db_orders,
-                "upsert_order_dict",
-                side_effect=lambda rec: captured.append(dict(rec)) or rec,
-            ),
-        ):
-            ok = buyer_state._upsert_buyer_flow_order_record(
-                chat_id=10,
-                buyer_id=20,
-                buyer_username="buyer",
-                order_id_funpay="FP-FREE-1",
-                lot_title="Promo",
-                order_price=0.0,
-                order_amount=1,
-                service_id=5,
-                real_amount=100,
-                service_number=1,
-                state=engine.BUYER_STATE_WAITING_LINK,
-            )
+        db_orders.upsert_order_dict({"order_id": "FP-FREE-1", "summa": 99.0})
+        ok = buyer_state._upsert_buyer_flow_order_record(
+            chat_id=10,
+            buyer_id=20,
+            buyer_username="buyer",
+            order_id_funpay="FP-FREE-1",
+            lot_title="Promo",
+            order_price=0.0,
+            order_amount=1,
+            service_id=5,
+            real_amount=100,
+            service_number=1,
+            state=engine.BUYER_STATE_WAITING_LINK,
+        )
         self.assertTrue(ok)
-        self.assertEqual(len(captured), 1)
-        self.assertEqual(captured[0]["summa"], 0.0)
-        self.assertEqual(captured[0]["order_price"], 0.0)
+        stored = db_orders.get_order("FP-FREE-1")
+        self.assertEqual(stored["summa"], 0.0)
+        self.assertEqual(stored["order_price"], 0.0)
 
     def test_analytics_charge_ignores_bool_currency_argument(self):
         from src.services import analytics

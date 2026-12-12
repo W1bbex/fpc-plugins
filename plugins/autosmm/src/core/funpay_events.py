@@ -10,8 +10,9 @@ import sqlite3
 import threading
 import time
 import zlib
+from datetime import datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, Iterator, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
@@ -28,6 +29,7 @@ from ..models import is_order_refundedish as _is_order_refundedish
 from ..models import normalize_chat_id as _normalize_chat_id
 from ..models import safe_int as _safe_int
 from ..runtime import now_str as _now_str
+from ..services.currency import normalize_currency_code
 from ..services.notifications import _send_lot_match_manual_alert
 from ..storage import db_inbox
 from ..storage.storage import get_order_data, load_config, update_order_fields
@@ -271,6 +273,9 @@ def _handle_unmatched_order(
     buyer_id: Any,
     buyer_username: Any,
     lot_result: dict,
+    *,
+    sale_created_at: Optional[int] = None,
+    sale_currency: Optional[str] = None,
 ) -> None:
     if _is_lot_match_no_match(lot_result):
         logger.info(
@@ -300,6 +305,9 @@ def _handle_unmatched_order(
         funpay_status="open",
         state=BUYER_STATE_FAILED,
         saved_link=None,
+        sale_created_at=sale_created_at,
+        sale_currency=sale_currency,
+        create_only=True,
     )
     if created is False:
         logger.info("DUPLICATE UNMATCHED NEW_ORDER SKIPPED ON UPSERT: order=%s", order_id)
@@ -363,6 +371,9 @@ def _persist_and_notify_matched_order(
         lot_key=matched_lot_key,
         funpay_status="open",
         state=BUYER_STATE_WAITING_LINK,
+        sale_created_at=_sale_timestamp(getattr(order_, "date", None)),
+        sale_currency=_sale_currency(order_),
+        create_only=True,
     )
     if created is False:
         logger.info("DUPLICATE NEW_ORDER EVENT SKIPPED ON UPSERT: order=#%s", order_id)
@@ -400,7 +411,7 @@ def _persist_and_notify_matched_order(
             "orderPrice": order_price,
             "order_amount": order_amount,
             "orderAmount": order_amount,
-            "currency": "RUB",
+            "currency": _sale_currency(order_) or "RUB",
             "total_quantity": real_amount,
             "done_quantity": 0,
             "left_quantity": real_amount,
@@ -464,8 +475,30 @@ def _resolve_buyer_chat_target(c: Cardinal, order_: Any) -> tuple[Any, Any, str]
     return buyer_chat_id, buyer_id, buyer_username
 
 
+def _sale_timestamp(value: Any) -> Optional[int]:
+    try:
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value)
+        timestamp = value.timestamp() if isinstance(value, datetime) else value
+        if type(timestamp) in (float, int) and 0 < timestamp <= time.time() + 86400:
+            return int(timestamp)
+    except (ValueError, OSError, OverflowError):
+        logger.warning("Не удалось прочитать время продажи FunPay")
+    return None
+
+
+def _sale_currency(order: Any) -> Optional[str]:
+    currency = getattr(order, "currency", None)
+    if currency is None:
+        return None
+    return normalize_currency_code(getattr(currency, "code", None) or getattr(currency, "name", currency))
+
+
 def _handle_new_order_event(c: Cardinal, e: NewOrderEvent) -> None:
     order_ = e.order
+    raw_status = getattr(order_, "status", None)
+    if _map_cardinal_order_status_to_funpay_status(raw_status) not in (None, "open"):
+        return
     order_id = order_.id
     order_desc = order_.description
     order_amount = order_.amount
@@ -483,32 +516,15 @@ def _handle_new_order_event(c: Cardinal, e: NewOrderEvent) -> None:
             )
             return
         buyer_chat_id, buyer_id, buyer_username = _resolve_buyer_chat_target(c, order_)
-        with rt.get_order_lock(order_id):
-            _handle_unmatched_order(
-                c,
-                order_id,
-                order_desc,
-                order_price,
-                order_amount,
-                buyer_chat_id,
-                buyer_id,
-                buyer_username,
-                lot_result,
-            )
+        _handle_unmatched_order(
+            c, order_id, order_desc, order_price, order_amount, buyer_chat_id, buyer_id, buyer_username, lot_result,
+            sale_created_at=_sale_timestamp(getattr(order_, "date", None)), sale_currency=_sale_currency(order_),
+        )
         return
 
     cfg = load_config()
     buyer_chat_id, buyer_id, buyer_username = _resolve_buyer_chat_target(c, order_)
-    with rt.get_order_lock(order_id):
-        _persist_and_notify_matched_order(
-            c,
-            cfg,
-            order_,
-            buyer_chat_id,
-            buyer_id,
-            buyer_username,
-            lot_result,
-        )
+    _persist_and_notify_matched_order(c, cfg, order_, buyer_chat_id, buyer_id, buyer_username, lot_result)
 
 
 _EVENT_WORKER_COUNT = 4
@@ -517,6 +533,8 @@ _EVENT_CRITICAL_OVERFLOW_MAXSIZE = 512
 _EVENT_ENQUEUE_TIMEOUT_SECONDS = 0.25
 _EVENT_WORKERS_LOCK = threading.RLock()
 _NON_AUTOSMM_CACHE_MAX = 1000
+_NON_AUTOSMM_CACHE_TTL = 3600
+_MAX_SALES_PAGES = 10
 
 
 class _ShardMailbox:
@@ -813,28 +831,28 @@ def _json_scalar(value: Any) -> Any:
     return str(value)
 
 
+def _new_order_payload(order: Any, order_id: str) -> Dict[str, Any]:
+    return {
+        "id": order_id,
+        "description": str(getattr(order, "description", "") or ""),
+        "amount": _json_scalar(getattr(order, "amount", None)),
+        "price": _json_scalar(getattr(order, "price", None)),
+        "chat_id": _json_scalar(getattr(order, "chat_id", None)),
+        "buyer_id": _json_scalar(getattr(order, "buyer_id", None)),
+        "buyer_username": str(getattr(order, "buyer_username", None) or getattr(order, "buyer_name", None) or ""),
+        "status": _json_scalar(getattr(order, "status", None)),
+        "date": _sale_timestamp(getattr(order, "date", None)),
+        "currency": _sale_currency(order),
+    }
+
+
 def _serialize_critical_event(e: Any) -> Optional[Tuple[str, str, Dict[str, Any]]]:
     if isinstance(e, NewOrderEvent):
         order_obj = getattr(e, "order", None)
         order_id = str(getattr(order_obj, "id", "") or "").strip().lstrip("#")
         if not order_id:
             return None
-        return (
-            f"new_order:{order_id}",
-            "new_order",
-            {
-                "id": order_id,
-                "description": str(getattr(order_obj, "description", "") or ""),
-                "amount": _json_scalar(getattr(order_obj, "amount", None)),
-                "price": _json_scalar(getattr(order_obj, "price", None)),
-                "chat_id": _json_scalar(getattr(order_obj, "chat_id", None)),
-                "buyer_id": _json_scalar(getattr(order_obj, "buyer_id", None)),
-                "buyer_username": str(
-                    getattr(order_obj, "buyer_username", None) or getattr(order_obj, "buyer_name", None) or ""
-                ),
-                "status": _json_scalar(getattr(order_obj, "status", None)),
-            },
-        )
+        return f"new_order:{order_id}", "new_order", _new_order_payload(order_obj, order_id)
     if OrderStatusChangedEvent is not None and isinstance(e, OrderStatusChangedEvent):
         order_obj = getattr(e, "order", None)
         order_id = str(getattr(order_obj, "id", "") or "").strip().lstrip("#")
@@ -923,6 +941,8 @@ def replay_pending_inbox_events(
                     buyer_id=payload.get("buyer_id"),
                     buyer_username=payload.get("buyer_username") or "",
                     status=payload.get("status"),
+                    date=payload.get("date"),
+                    currency=payload.get("currency"),
                 )
                 _handle_new_order_event(c, SimpleNamespace(order=order_ns))
                 db_inbox.mark_inbox_event_done(event_key)
@@ -966,6 +986,44 @@ def replay_pending_inbox_events(
     return processed
 
 
+def _iter_sales_for_reconciliation(get_sales: Callable[..., Any], state: rt.AppState) -> Iterator[Any]:
+    with state.context_lock:
+        cursor = state.sales_reconcile_cursor
+        generation = state.lot_mapping_generation
+    seen = {cursor}
+    for _ in range(_MAX_SALES_PAGES):
+        if not state.running or state.stop_event.is_set():
+            return
+        kwargs: Dict[str, Any] = {"include_paid": True, "include_closed": False, "include_refunded": False}
+        if cursor is not None:
+            kwargs["start_from"] = cursor
+        try:
+            try:
+                raw = get_sales(**kwargs)
+            except TypeError:
+                raw = get_sales() if cursor is None else get_sales(start_from=cursor)
+        except Exception as exc:
+            logger.warning("FunPay get_sales reconciliation failed: %s", exc)
+            return
+
+        if isinstance(raw, tuple) and len(raw) > 1 and isinstance(raw[1], (list, tuple)):
+            raw_cursor, sales = raw[:2]
+            cursor = raw_cursor.strip() if isinstance(raw_cursor, str) else None
+        elif isinstance(raw, (list, tuple)):
+            cursor, sales = None, raw
+        else:
+            logger.warning("FunPay get_sales reconciliation returned an invalid response")
+            return
+        yield from sales
+        with state.context_lock:
+            if not state.running or state.stop_event.is_set() or state.lot_mapping_generation != generation:
+                return
+            state.sales_reconcile_cursor = cursor if cursor and cursor not in seen else None
+        if not cursor or cursor in seen:
+            return
+        seen.add(cursor)
+
+
 def reconcile_missed_funpay_orders(
     c: Cardinal,
     *,
@@ -978,24 +1036,8 @@ def reconcile_missed_funpay_orders(
     if not callable(get_sales_fn):
         return 0
 
-    try:
-        try:
-            raw_sales = get_sales_fn(include_paid=True, include_closed=False, include_refunded=False)
-        except TypeError:
-            raw_sales = get_sales_fn()
-    except Exception as exc:
-        logger.warning("FunPay get_sales reconciliation failed: %s", exc)
-        return 0
-
-    if isinstance(raw_sales, tuple):
-        orders_list = raw_sales[1] if len(raw_sales) > 1 and isinstance(raw_sales[1], (list, tuple)) else []
-    elif isinstance(raw_sales, (list, tuple)):
-        orders_list = raw_sales
-    else:
-        orders_list = []
-
     recovered = 0
-    for order_obj in orders_list:
+    for order_obj in _iter_sales_for_reconciliation(get_sales_fn, target_state):
         if not target_state.running or target_state.stop_event.is_set():
             break
         raw_status = getattr(order_obj, "status", None)
@@ -1008,8 +1050,10 @@ def reconcile_missed_funpay_orders(
             continue
 
         with target_state.context_lock:
-            if order_id in target_state.checked_non_autosmm_order_ids:
+            checked_at = target_state.checked_non_autosmm_order_ids.get(order_id)
+            if checked_at is not None and time.monotonic() - checked_at < _NON_AUTOSMM_CACHE_TTL:
                 continue
+            generation = target_state.lot_mapping_generation
 
         if get_order_data(order_id) is not None:
             continue
@@ -1019,11 +1063,14 @@ def reconcile_missed_funpay_orders(
         lot_result = resolve_lot_by_description(order_desc, order_amount)
         if not lot_result.get("ok") and _is_lot_match_no_match(lot_result):
             with target_state.context_lock:
+                if target_state.lot_mapping_generation != generation:
+                    continue
+                target_state.checked_non_autosmm_order_ids.pop(order_id, None)
                 if len(target_state.checked_non_autosmm_order_ids) >= _NON_AUTOSMM_CACHE_MAX:
                     oldest_key = next(iter(target_state.checked_non_autosmm_order_ids), None)
                     if oldest_key is not None:
                         target_state.checked_non_autosmm_order_ids.pop(oldest_key, None)
-                target_state.checked_non_autosmm_order_ids[order_id] = time.time()
+                target_state.checked_non_autosmm_order_ids[order_id] = time.monotonic()
             continue
 
         inbox_key: Optional[str] = None
@@ -1033,20 +1080,7 @@ def reconcile_missed_funpay_orders(
             db_inbox.enqueue_inbox_event(
                 inbox_key,
                 "new_order",
-                {
-                    "id": order_id,
-                    "description": str(order_desc or ""),
-                    "amount": _json_scalar(order_amount),
-                    "price": _json_scalar(getattr(order_obj, "price", None)),
-                    "chat_id": _json_scalar(getattr(order_obj, "chat_id", None)),
-                    "buyer_id": _json_scalar(getattr(order_obj, "buyer_id", None)),
-                    "buyer_username": str(
-                        getattr(order_obj, "buyer_username", None)
-                        or getattr(order_obj, "buyer_name", None)
-                        or ""
-                    ),
-                    "status": _json_scalar(raw_status),
-                },
+                _new_order_payload(order_obj, order_id),
             )
         except (sqlite3.Error, OSError, ValueError, TypeError):
             inbox_key = None

@@ -381,16 +381,19 @@ def upsert_order_dict(
     db_path: Optional[str] = None,
     *,
     paths: Optional[rt.AutoSMMPaths] = None,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> Optional[Dict[str, Any]]:
     """Insert or update an order row from a full dictionary."""
+    if conn is None:
+        with _connect(db_path, paths=paths) as owned_conn:
+            return upsert_order_dict(order, conn=owned_conn)
     prepared = _prepare_order_params(order)
     if prepared is None:
         return None
     target_id = str(prepared[0])
-    with _connect(db_path, paths=paths) as conn:
-        conn.execute(_UPSERT_ORDER_SQL, prepared)
-        row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
-        return _row_to_order_dict(row) if row is not None else None
+    conn.execute(_UPSERT_ORDER_SQL, prepared)
+    row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
+    return _row_to_order_dict(row) if row is not None else None
 
 
 def _apply_fallback_fields(target: Dict[str, Any], fallback_used: Any, fallback_reason: Any) -> None:

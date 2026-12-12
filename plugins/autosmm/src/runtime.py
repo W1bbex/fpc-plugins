@@ -109,6 +109,8 @@ class AppState:
     completion_notify_retries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     welcome_prompt_retries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     checked_non_autosmm_order_ids: Dict[str, float] = field(default_factory=dict)
+    lot_mapping_generation: int = 0
+    sales_reconcile_cursor: Optional[str] = None
 
 
 @dataclass
@@ -436,6 +438,9 @@ def clear_memory_contexts(
         target_state.waiting_for_link.clear()
         target_state.buyer_order_selection.clear()
         target_state.completion_notify_retries.clear()
+        target_state.checked_non_autosmm_order_ids.clear()
+        target_state.lot_mapping_generation += 1
+        target_state.sales_reconcile_cursor = None
     with target_ui.context_lock:
         for container in (
             target_ui.lot_page_context,

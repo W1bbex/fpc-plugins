@@ -743,7 +743,7 @@ class FunPayBatchAndNewOrderTests(unittest.TestCase):
         ):
             funpay_events._handle_new_order_event(fake_cardinal, fake_event)
 
-        self.assertEqual(call_order, ["resolve_target", "lock_enter", "lock_exit"])
+        self.assertEqual(call_order, ["resolve_target"])
         self.assertEqual(lock_held_during_resolve, [False])
 
     def test_stop_event_workers_prevents_lingering_worker_from_running_queued_event(self):
@@ -1238,6 +1238,46 @@ class MissedSalesTests(unittest.TestCase):
             account=SimpleNamespace(get_sales=mock.Mock(return_value=(None, [self.sale]))),
             send_message=mock.Mock(return_value=[SimpleNamespace(id=1)]),
         )
+
+    def test_reconciles_paid_order_after_empty_first_page(self):
+        self.cardinal.account.get_sales.side_effect = [("older", []), (None, [self.sale])]
+        with mock.patch.object(self.events, "resolve_lot_by_description", return_value=self.lot):
+            self.assertEqual(self.events.reconcile_missed_funpay_orders(self.cardinal, app_state=self.state), 1)
+        self.assertEqual(self.cardinal.account.get_sales.call_args.kwargs["start_from"], "older")
+        self.assertIsNotNone(storage.get_order_data(self.sale.id))
+
+    def test_reconciliation_stops_on_repeating_cursor(self):
+        self.cardinal.account.get_sales.return_value = ("older", [self.sale])
+        with mock.patch.object(self.events, "resolve_lot_by_description", return_value=self.lot):
+            self.assertEqual(self.events.reconcile_missed_funpay_orders(self.cardinal, app_state=self.state), 1)
+        self.assertEqual(self.cardinal.account.get_sales.call_count, 2)
+
+    def test_reconciliation_checks_sale_again_after_lot_mapping_changes(self):
+        unmatched = {"ok": False, "error": "no_match"}
+        with mock.patch.object(self.events, "resolve_lot_by_description", return_value=unmatched):
+            self.assertEqual(self.events.reconcile_missed_funpay_orders(self.cardinal, app_state=self.state), 0)
+        self.assertIn(self.sale.id, self.state.checked_non_autosmm_order_ids)
+        storage.save_config({"lot_mapping": {"lot_1": {"name": self.sale.description}}}, state=self.state)
+        with mock.patch.object(self.events, "resolve_lot_by_description", return_value=self.lot):
+            self.assertEqual(self.events.reconcile_missed_funpay_orders(self.cardinal, app_state=self.state), 1)
+
+    def test_reconciliation_preserves_sale_date_and_currency(self):
+        from datetime import datetime, timedelta
+
+        self.sale.date = datetime.now().astimezone() - timedelta(days=10)
+        self.sale.currency = SimpleNamespace(code="USD")
+        with mock.patch.object(self.events, "resolve_lot_by_description", return_value=self.lot):
+            self.assertEqual(self.events.reconcile_missed_funpay_orders(self.cardinal, app_state=self.state), 1)
+        record = storage.get_order_data(self.sale.id)
+        self.assertEqual(record["created_at"], int(self.sale.date.timestamp()))
+        self.assertEqual(record["sale_currency"], "USD")
+
+    def test_refunded_new_order_does_not_open_buyer_flow(self):
+        self.sale.status = "REFUNDED"
+        with mock.patch.object(self.events, "resolve_lot_by_description", return_value=self.lot):
+            self.events._handle_new_order_event(self.cardinal, SimpleNamespace(order=self.sale))
+        self.assertIsNone(storage.get_order_data(self.sale.id))
+        self.cardinal.send_message.assert_not_called()
 
     def test_api_pagination_callback_is_registered(self):
         from src import plugin

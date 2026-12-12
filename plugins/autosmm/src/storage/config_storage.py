@@ -155,9 +155,14 @@ def _sync_runtime_config_refs(cfg: Any, *, state: Optional[rt.AppState] = None) 
         target_state.config.clear()
         target_state.config.update(copy.deepcopy(cfg))
         lot_map = cfg.get("lot_mapping")
-        target_state.lot_mapping.clear()
-        if isinstance(lot_map, dict):
-            target_state.lot_mapping.update(copy.deepcopy(lot_map))
+        lot_map = lot_map if isinstance(lot_map, dict) else {}
+        with target_state.context_lock:
+            if target_state.lot_mapping != lot_map:
+                target_state.lot_mapping.clear()
+                target_state.lot_mapping.update(copy.deepcopy(lot_map))
+                target_state.checked_non_autosmm_order_ids.clear()
+                target_state.lot_mapping_generation += 1
+                target_state.sales_reconcile_cursor = None
 
 
 def load_config(
