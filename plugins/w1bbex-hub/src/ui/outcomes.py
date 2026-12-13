@@ -378,12 +378,16 @@ def render_missing_key_notice(plugin_id: str, plugin_label: str) -> tuple[str, I
     return card.build(), kb.build()
 
 
-def render_catalog_unavailable(plugin_id: str) -> tuple[str, InlineKeyboardMarkup]:
+def render_catalog_unavailable(
+    plugin_id: str,
+    confirmed_version: Optional[str] = None,
+) -> tuple[str, InlineKeyboardMarkup]:
     """Render offline/outage notice when catalog check fails before install."""
     card = CardBuilder(tg_icon("alert"), "Каталог плагинов временно недоступен")
     card.paragraph("Не удалось проверить статус плагина на сервере. Повторите попытку чуть позже.")
     kb = KeyboardBuilder()
-    kb.row(Btn("Повторить", f"hub:install:{plugin_id}", style="primary"))
+    retry_cb = f"hub:upd:{plugin_id}:{confirmed_version}" if confirmed_version else f"hub:info:{plugin_id}"
+    kb.row(Btn("Повторить", retry_cb, style="primary"))
     kb.row(Btn("Главная", "hub:main"))
     return card.build(), kb.build()
 

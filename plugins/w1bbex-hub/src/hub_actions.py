@@ -219,7 +219,7 @@ class HubActions:
             was_installed = plugin_name in installed
             key = (data.get("keys") or {}).get(plugin_name)
             if not plugin_info and not catalog and not key:
-                text, kb = render_catalog_unavailable(plugin_name)
+                text, kb = render_catalog_unavailable(plugin_name, confirmed_version=confirmed_version)
                 if _can_edit():
                     self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
                 return
@@ -426,12 +426,17 @@ class HubActions:
                 self._hub._ack(c, "Запрашиваю пробный ключ…")
             except Exception:
                 logger.debug("Early callback ack failed for trial:%s", plugin_name, exc_info=True)
-            threading.Thread(
+            worker = threading.Thread(
                 target=self._hub._run_trial_confirm,
                 args=(c, plugin_name, msg_obj, action_key),
                 name=f"hub-trial-{plugin_name}",
                 daemon=True,
-            ).start()
+            )
+            try:
+                worker.start()
+            except Exception:
+                self._hub._end_action(action_key)
+                raise
             return CB_ANSWERED
 
         self._hub._run_trial_confirm(c, plugin_name, msg_obj, action_key)
@@ -651,13 +656,18 @@ class HubActions:
 
         version_kwargs = {"confirmed_version": confirmed_version} if confirmed_version is not None else {}
         if background:
-            threading.Thread(
+            worker = threading.Thread(
                 target=self._hub._run_hub_update,
                 args=(msg_obj, action_key),
                 kwargs=version_kwargs,
                 name="hub-self-update",
                 daemon=True,
-            ).start()
+            )
+            try:
+                worker.start()
+            except Exception:
+                self._hub._end_action(action_key)
+                raise
             return CB_ANSWERED
 
         self._hub._run_hub_update(msg_obj, action_key, **version_kwargs)

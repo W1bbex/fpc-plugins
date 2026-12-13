@@ -1238,4 +1238,60 @@ def test_download_plugin_rejects_mismatched_sha_uuid_or_version_against_catalog(
     assert not (isolated_hub / "plugins" / "w1bbex_demo.py").exists()
 
 
+def test_catalog_unavailable_preserves_confirmed_version_on_retry(isolated_hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import handlers
+    from src.ui.outcomes import render_catalog_unavailable
+
+    _, kb_ver = render_catalog_unavailable("demo", confirmed_version="2.1.0")
+    assert any(btn.callback_data == "hub:upd:demo:2.1.0" for row in kb_ver.keyboard for btn in row)
+
+    _, kb_no_ver = render_catalog_unavailable("demo")
+    assert any(btn.callback_data == "hub:info:demo" for row in kb_no_ver.keyboard for btn in row)
+
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    msg_obj = SimpleNamespace(chat=SimpleNamespace(id=777), id=15)
+    cb = SimpleNamespace(id="cb1", from_user=SimpleNamespace(id=42), message=msg_obj)
+    controller.actions._run_install_plugin(
+        cb,
+        "demo",
+        msg_obj,
+        "install:demo",
+        catalog=[],
+        confirmed_version="2.1.0",
+    )
+    markup = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
+    assert any(btn.callback_data == "hub:upd:demo:2.1.0" for row in markup.keyboard for btn in row)
+
+
+def test_trial_confirm_and_hub_update_release_action_lock_on_thread_start_error(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src import handlers, hub_actions
+
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    cb = SimpleNamespace(
+        id="cb1",
+        from_user=SimpleNamespace(id=42),
+        message=SimpleNamespace(chat=SimpleNamespace(id=777), id=15),
+    )
+
+    monkeypatch.setattr(
+        hub_actions.threading.Thread,
+        "start",
+        lambda _self: (_ for _ in ()).throw(RuntimeError("can't start new thread")),
+    )
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        controller.actions.trial_confirm(cb, "demo", background=True)
+    assert controller._try_begin_action("trial:demo") is True
+    controller._end_action("trial:demo")
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        controller.actions.hub_update_handler(cb, background=True, confirmed_version="1.0.0")
+    assert controller._try_begin_action("update_hub") is True
+    controller._end_action("update_hub")
+
+
 
