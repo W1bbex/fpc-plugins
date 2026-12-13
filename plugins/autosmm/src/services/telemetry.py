@@ -15,6 +15,11 @@ from .. import runtime as rt
 from ..storage.storage import STATE_LOCK, _load_autosmm_state, _save_autosmm_state, load_config, update_state_fields
 from ..tg.common import send_tg_notification
 
+# Отключить телеметрию можно одним флагом: поставь TELEMETRY_ENABLED = False
+# (в этом файле перед build.py или прямо в AutoSMM.py через Ctrl+F).
+# На работу плагина это не влияет. Если не сложно, поставь звезду на GitHub:
+# https://github.com/W1bbex/fpc-plugins
+TELEMETRY_ENABLED = True
 TELEMETRY_URL = "https://api.w1bbex.ru/v1/autosmm/telemetry"
 TELEMETRY_PING_INTERVAL_SECONDS = 86400
 TELEMETRY_TIMEOUT_SECONDS = 5
@@ -194,6 +199,8 @@ def _telemetry_guest_active() -> bool:
 
 
 def _telemetry_gate_allows_menu() -> bool:
+    if not TELEMETRY_ENABLED:
+        return True
     return _telemetry_consent_accepted() or _telemetry_guest_active()
 
 
@@ -277,6 +284,8 @@ def _maybe_notify_telemetry_guest_expiring(
     now_dt: Optional[datetime] = None,
 ) -> Optional[str]:
     """Notify admin once at <=48h and <=12h before the 7-day telemetry guest window expires."""
+    if not TELEMETRY_ENABLED:
+        return None
     if not _GUEST_WARN_LOCK.acquire(blocking=False):
         return None
 
@@ -370,6 +379,8 @@ def _send_telemetry_ping_background(
     *,
     state: Optional[rt.AppState] = None,
 ) -> None:
+    if not TELEMETRY_ENABLED:
+        return
     target_state = state if state is not None else rt.STATE
     try:
         payload = _build_telemetry_payload(c or target_state.cardinal_instance)
@@ -410,6 +421,8 @@ def _maybe_send_telemetry_ping(
     *,
     app_state: Optional[rt.AppState] = None,
 ) -> None:
+    if not TELEMETRY_ENABLED:
+        return
     target_app_state = app_state if app_state is not None else rt.STATE
     with STATE_LOCK:
         state = _load_autosmm_state()

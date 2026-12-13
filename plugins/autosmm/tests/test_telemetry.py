@@ -198,3 +198,51 @@ class TelemetryIdentityTests(unittest.TestCase):
                 state = storage._load_autosmm_state()
                 self.assertTrue(state.get("telemetry_guest_warn_48h_sent_at"))
                 self.assertTrue(state.get("telemetry_guest_warn_12h_sent_at"))
+
+    def test_telemetry_disabled_flag_short_circuits_gate_pings_warnings_and_menu(self):
+        from src.tg import settings as tg_settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            cfg_path = Path(tmp) / "auto_lots.json"
+            bak_path = Path(tmp) / "auto_lots.json.bak"
+            cfg_path.write_text('{"lot_mapping": {}, "services": {}}', encoding="utf-8")
+            sent_messages = []
+
+            class _FakeBot:
+                def send_message(self, chat_id, text, **kwargs):
+                    sent_messages.append((chat_id, text, kwargs))
+                    return SimpleNamespace(message_id=1)
+
+                def edit_message_text(self, text, chat_id, message_id, **kwargs):
+                    sent_messages.append((chat_id, text, kwargs))
+                    return SimpleNamespace(message_id=message_id)
+
+            cardinal = SimpleNamespace(account=SimpleNamespace(username="SellerOne", id=987654))
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                mock.patch.object(rt.STATE, "bot", _FakeBot()),
+                mock.patch.object(telemetry, "TELEMETRY_ENABLED", False),
+                mock.patch("src.services.telemetry.requests.post") as post_mock,
+            ):
+                base_dt = datetime(2025, 1, 1, 12, 0, 0)
+                telemetry._activate_telemetry_guest_7d(chat_id=5050, now_dt=base_dt)
+                self.assertTrue(telemetry._telemetry_gate_allows_menu())
+                self.assertIsNone(
+                    telemetry._maybe_notify_telemetry_guest_expiring(
+                        cardinal,
+                        now_dt=base_dt + timedelta(days=6, hours=14),
+                    )
+                )
+                telemetry._maybe_send_telemetry_ping(cardinal, force=True)
+                telemetry._send_telemetry_ping_background(cardinal)
+                post_mock.assert_not_called()
+
+                with mock.patch.object(tg_settings, "_remember_telemetry_chat_id") as remember_mock:
+                    tg_settings._open_main_settings_menu(999001)
+                    remember_mock.assert_not_called()
+
+                text_value, _ = tg_settings.build_main_menu_text_and_kb(storage.load_config())
+                self.assertNotIn("Гостевой режим", text_value)

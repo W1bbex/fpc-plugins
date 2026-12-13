@@ -11,6 +11,7 @@ from .. import runtime as rt
 from ..core import panel_balances as core_panel_balances
 from ..core.links import _is_plausible_allowed_domain, _normalize_allowed_domain
 from ..services import analytics
+from ..services import telemetry as telemetry_service
 from ..services.telemetry import (
     _format_telemetry_guest_remaining,
     _get_telemetry_guest_remaining_seconds,
@@ -62,7 +63,7 @@ from .telemetry import _show_telemetry_gate
 
 
 def _open_main_settings_menu(chat_id: int, message_id: Optional[int] = None) -> None:
-    if not _telemetry_consent_accepted():
+    if telemetry_service.TELEMETRY_ENABLED and not _telemetry_consent_accepted():
         _remember_telemetry_chat_id(chat_id)
     cfg = load_config()
     txt_, kb = build_main_menu_text_and_kb(cfg)
@@ -122,7 +123,7 @@ def build_main_menu_text_and_kb(cfg: Dict[str, Any]) -> Tuple[str, InlineKeyboar
         f"💰 <b>Профит за 24ч:</b> <code>{h(day_profit_fmt)} ₽</code>",
         f"💳 <b>Баланс панелей:</b> <code>{h(total_balance_text)}</code>",
     ]
-    if not _telemetry_consent_accepted():
+    if telemetry_service.TELEMETRY_ENABLED and not _telemetry_consent_accepted():
         remaining_secs = _get_telemetry_guest_remaining_seconds()
         if remaining_secs is not None and remaining_secs > 0:
             lines.append(
