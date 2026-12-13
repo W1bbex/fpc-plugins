@@ -268,6 +268,12 @@ class HubNavigation:
         return self.plugins_menu(callback, force_refresh=refresh, page=page, view=view)
 
     def plugin_info_menu(self, callback: Any, plugin_name: str | None, view: str = "info") -> Any:
+        desc_page = 0
+        if view == "description" and plugin_name and ":" in plugin_name:
+            pid_part, _, raw_page = plugin_name.rpartition(":")
+            if raw_page.isascii() and raw_page.isdigit() and len(raw_page) < 8:
+                plugin_name = pid_part
+                desc_page = int(raw_page)
         states, _ = self._hub._states(cached_only=True)
         state = next((item for item in states if item["id"] == plugin_name), None)
         if state is None:
@@ -276,7 +282,12 @@ class HubNavigation:
             text, markup = render_plugin_diagnostics(state)
         else:
             previous = self._get_catalog_view(callback.message.chat.id, callback.message.id)
-            text, markup = render_plugin_info(state, expanded=view == "description", catalog_view=previous)
+            text, markup = render_plugin_info(
+                state,
+                expanded=view == "description",
+                catalog_view=previous,
+                desc_page=desc_page,
+            )
         self._hub._edit_html(
             text, callback.message.chat.id, callback.message.id, reply_markup=markup, disable_web_page_preview=True
         )
@@ -447,13 +458,15 @@ class HubNavigation:
                     states, _ = self._hub._states(force_refresh=True)
                     available = bool(catalog_status()["available"])
                     with background.lock:
-                        previous, _ = background.version or (None, False)
-                        if previous and (not latest or is_newer_version(previous, latest)):
-                            latest = previous
-                        newer = bool(latest and is_newer_version(latest, VERSION))
                         if latest:
+                            previous, _ = background.version or (None, False)
+                            if previous and is_newer_version(previous, latest):
+                                latest = previous
+                            newer = bool(is_newer_version(latest, VERSION))
                             background.version = (latest, newer)
                             background.checked = time.monotonic()
+                        else:
+                            newer = False
                     updates = (
                         [state for state in states if state.get("has_update") and not state.get("needs_restart")]
                         if available

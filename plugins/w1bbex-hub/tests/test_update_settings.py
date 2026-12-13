@@ -179,3 +179,27 @@ def test_cold_catalog_loads_when_auto_check_off_and_failed_fetch_does_not_freeze
     assert len(fetch_calls) == 2
     with controller._menu_background.lock:
         assert controller._menu_background.checked > 0.0
+
+
+def test_manual_check_failed_release_fetch_does_not_mask_as_up_to_date_or_update_checked(isolated_hub, monkeypatch):
+    controller = handlers.HubController(make_fake_cardinal(authorized_users={42}))
+    monkeypatch.setattr(navigation, "fetch_release_notes", lambda *, force_refresh: (None, None))
+    monkeypatch.setattr(navigation, "catalog_status", lambda: {"available": False})
+    monkeypatch.setattr(controller, "_states", lambda **kw: ([], {}))
+    done = threading.Event()
+    rendered = []
+
+    def edit(text, *args, **kwargs):
+        rendered.append(text)
+        if "не удалось проверить" in text:
+            done.set()
+
+    monkeypatch.setattr(controller, "_edit_html", edit)
+    controller.check_updates_menu(callback())
+
+    assert done.wait(2)
+    assert "не удалось проверить" in rendered[-1]
+    assert "последняя версия установлена" not in rendered[-1]
+    with controller._menu_background.lock:
+        assert controller._menu_background.checked == 0.0
+        assert controller._menu_background.version == (runtime.VERSION, False)

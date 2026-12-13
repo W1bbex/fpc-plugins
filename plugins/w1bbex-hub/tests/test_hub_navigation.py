@@ -304,3 +304,55 @@ def test_background_menu_edits_release_lock_before_telegram_io(isolated_hub: Pat
     controller.check_updates_menu(callback())
     assert check_done.wait(2)
     assert check_unlocked == [True]
+
+
+def test_long_description_paginates_and_expand_button_tracks_actual_truncation(
+    isolated_hub: Path, monkeypatch
+) -> None:
+    from src import ui
+
+    short_state = state(description="Короткое описание.")
+    short_text, short_kb = ui.render_plugin_info(short_state, expanded=False)
+    assert "Короткое описание." in short_text
+    assert all("Полное описание" not in btn.text for row in short_kb.keyboard for btn in row)
+
+    long_desc = "\n\n".join(f"Абзац {i}: " + ("подробный текст плагина " * 12) for i in range(1, 25))
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.init_cardinal(cardinal)
+    monkeypatch.setattr(controller, "_states", lambda **kw: ([state(description=long_desc)], {"keys": {}}))
+    monkeypatch.setattr(controller, "_schedule_menu", lambda *args: None)
+
+    collapsed_text, collapsed_kb = ui.render_plugin_info(state(description=long_desc), expanded=False)
+    assert len(collapsed_text) <= 4096
+    expand_cb = next(
+        btn.callback_data
+        for row in collapsed_kb.keyboard
+        for btn in row
+        if "Полное описание" in btn.text
+    )
+    assert expand_cb == "hub:description:autosmm:0"
+
+    cb = callback()
+    routes = cardinal.telegram.cbq_routes
+    cb.data = expand_cb
+    next(fn for fn, pred in routes if pred(cb))(cb)
+    page1_text = cardinal.telegram.bot.edit_message_text.call_args.args[0]
+    page1_kb = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
+    assert len(page1_text) <= 4096
+    assert "Страница 1 из" in page1_text
+    next_cb = next(
+        btn.callback_data
+        for row in page1_kb.keyboard
+        for btn in row
+        if "Далее" in btn.text
+    )
+    assert next_cb == "hub:description:autosmm:1"
+
+    cb.data = next_cb
+    next(fn for fn, pred in routes if pred(cb))(cb)
+    page2_text = cardinal.telegram.bot.edit_message_text.call_args.args[0]
+    page2_kb = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
+    assert len(page2_text) <= 4096
+    assert "Страница 2 из" in page2_text
+    assert any(btn.callback_data == "hub:description:autosmm:0" for row in page2_kb.keyboard for btn in row)
+    assert any(btn.callback_data == "hub:info:autosmm" and "Свернуть" in btn.text for row in page2_kb.keyboard for btn in row)

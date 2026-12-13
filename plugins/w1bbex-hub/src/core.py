@@ -548,7 +548,12 @@ def inspect_plugin_state(
 
     has_key, masked_key = _extract_key_status(keys, pid)
 
+    broken_reason: Optional[str] = None
     if installed_entry is not None:
+        if not stub_exists:
+            broken_reason = "missing_stub"
+        elif not build_exists:
+            broken_reason = "missing_build"
         status_code, needs_restart, restart_action = _resolve_installed_entry_status(
             stub_exists and build_exists,
             plugins_registry_present,
@@ -592,6 +597,8 @@ def inspect_plugin_state(
         "stub_path": stub_path,
         "stub_exists": stub_exists,
         "bin_dir": bin_dir,
+        "build_exists": build_exists,
+        "broken_reason": broken_reason,
         "loaded_uuid": loaded_attrs["loaded_uuid"],
         "loaded_version": loaded_attrs["loaded_version"],
         "loaded_enabled": loaded_attrs["loaded_enabled"],

@@ -792,3 +792,33 @@ def test_archive_and_generate_loader_propagates_catalog_uuid(
     finally:
         sys.modules.pop("test_cat_uuid_stub", None)
         sys.modules.pop("w1bbex_plugin_catalog_uuid", None)
+
+
+def test_broken_reason_differentiates_stub_and_build(isolated_hub: Path) -> None:
+    from src import ui
+
+    plugin_dir = isolated_hub / "plugins" / "w1bbex" / "BrokenDemo"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "BrokenDemo.py").write_text("NAME = 'BrokenDemo'\n", encoding="utf-8")
+    stub_file = isolated_hub / "plugins" / "w1bbex_broken_demo.py"
+    stub_file.write_text("# stub\n", encoding="utf-8")
+
+    state_missing_build = core.inspect_plugin_state(
+        SimpleNamespace(plugins={}),
+        {"id": "demo", "latest_version": "1.0"},
+        {"demo": {"stub_path": str(stub_file), "bin_dir": str(isolated_hub / "plugins" / "w1bbex" / "missing_dir"), "version": "1.0"}},
+    )
+    assert state_missing_build["status_code"] == "broken_files"
+    assert state_missing_build["broken_reason"] == "missing_build"
+    text_build, _ = ui.render_plugin_info(state_missing_build)
+    assert "Сборка плагина не найдена" in text_build
+
+    state_missing_stub = core.inspect_plugin_state(
+        SimpleNamespace(plugins={}),
+        {"id": "demo", "latest_version": "1.0"},
+        {"demo": {"stub_path": str(isolated_hub / "plugins" / "missing_stub.py"), "bin_dir": str(plugin_dir), "version": "1.0"}},
+    )
+    assert state_missing_stub["status_code"] == "broken_files"
+    assert state_missing_stub["broken_reason"] == "missing_stub"
+    text_stub, _ = ui.render_plugin_info(state_missing_stub)
+    assert "Файл загрузчика не найден" in text_stub
