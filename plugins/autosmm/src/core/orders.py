@@ -140,6 +140,25 @@ def _record_plugin_start_state() -> None:
         _save_autosmm_state(state)
 
 
+def _is_order_panel_uid_mismatched(
+    order_record: Mapping[str, Any],
+    cfg: Any,
+    service_number: int,
+) -> Tuple[bool, str, str]:
+    """Return True when a panel-tracked order belongs to a deleted or replaced panel."""
+    order_panel_uid = str(order_record.get("panel_uid") or "").strip()
+    if not order_panel_uid:
+        return False, "", ""
+    services = cfg.get("services") if isinstance(cfg, Mapping) else None
+    service_raw = services.get(str(service_number)) if isinstance(services, Mapping) else None
+    if not isinstance(service_raw, Mapping):
+        return True, order_panel_uid, "<missing>"
+    current_panel_uid = str(service_raw.get("panel_uid") or "").strip()
+    if current_panel_uid and current_panel_uid != order_panel_uid:
+        return True, order_panel_uid, current_panel_uid
+    return False, order_panel_uid, current_panel_uid
+
+
 def _mark_order_unknown(
     order_record: Dict,
     stop_reason: str,
@@ -147,6 +166,7 @@ def _mark_order_unknown(
     alert_reason: str = "не удалось подтвердить состояние заказа",
     *,
     request_seq: Optional[int] = None,
+    panel_status: Optional[str] = None,
 ) -> None:
     order_id_funpay = str(order_record.get("order_id"))
     fields: Dict[str, Any] = {
@@ -156,6 +176,8 @@ def _mark_order_unknown(
         "status_last_checked_at": rt.now_str(),
         "status_applied_seq": request_seq if request_seq is not None else _next_order_status_seq(),
     }
+    if panel_status:
+        fields["panel_status"] = panel_status
     with ORDERS_LOCK:
         latest = get_order_data(order_id_funpay)
         if latest is None or _is_order_refundedish(latest):
@@ -400,6 +422,25 @@ def _sync_single_order_status(c: "Cardinal", order_record: Dict, background_sync
     order_id_funpay = str(order_record.get("order_id"))
 
     req_seq = _next_order_status_seq()
+    mismatched, order_uid, current_uid = _is_order_panel_uid_mismatched(
+        order_record,
+        load_config(),
+        service_number,
+    )
+    if mismatched:
+        _mark_order_unknown(
+            order_record,
+            "panel_mismatch",
+            f"service=#{service_number} order_panel_uid={order_uid} current_panel_uid={current_uid}",
+            alert_reason=(
+                f"панель #{service_number} удалена или заменена на другую; "
+                f"статус заказа нужно проверить вручную"
+            ),
+            request_seq=req_seq,
+            panel_status="manual_check",
+        )
+        return
+
     result = _fetch_single_order_status(service_number, panel_order_id)
     if result.get("ok"):
         _apply_status_result(c, order_record, result, background_sync=background_sync, request_seq=req_seq)
@@ -500,10 +541,33 @@ def _check_pending_orders_batch(
     for service_number, orders_group in grouped.items():
         if target_state.stop_event.is_set():
             return
-        for start_idx in range(0, len(orders_group), STATUS_BATCH_SIZE):
+        current_cfg = load_config()
+        filtered_group: List[Dict] = []
+        for candidate in orders_group:
+            mismatched, order_uid, current_uid = _is_order_panel_uid_mismatched(
+                candidate,
+                current_cfg,
+                service_number,
+            )
+            if mismatched:
+                _mark_order_unknown(
+                    candidate,
+                    "panel_mismatch",
+                    f"service=#{service_number} order_panel_uid={order_uid} current_panel_uid={current_uid}",
+                    alert_reason=(
+                        f"панель #{service_number} удалена или заменена на другую; "
+                        f"статус заказа нужно проверить вручную"
+                    ),
+                    panel_status="manual_check",
+                )
+            else:
+                filtered_group.append(candidate)
+        if not filtered_group:
+            continue
+        for start_idx in range(0, len(filtered_group), STATUS_BATCH_SIZE):
             if target_state.stop_event.is_set():
                 return
-            chunk = orders_group[start_idx:start_idx + STATUS_BATCH_SIZE]
+            chunk = filtered_group[start_idx:start_idx + STATUS_BATCH_SIZE]
             order_ids = [oid for oid in (_safe_int(r.get("id_zakaz")) for r in chunk) if oid is not None]
             if not order_ids:
                 continue

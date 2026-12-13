@@ -442,6 +442,7 @@ class PanelServiceConfig:
     api_key: str
     name: str = ""
     currency: str = "RUB"
+    panel_uid: str = ""
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "PanelServiceConfig":
@@ -450,15 +451,19 @@ class PanelServiceConfig:
             api_key=str(raw.get("api_key") or "").strip(),
             name=str(raw.get("name") or "").strip(),
             currency=str(raw.get("currency") or "RUB").strip().upper(),
+            panel_uid=str(raw.get("panel_uid") or "").strip(),
         )
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        payload: Dict[str, Any] = {
             "api_url": self.api_url,
             "api_key": self.api_key,
             "name": self.name,
             "currency": self.currency,
         }
+        if self.panel_uid:
+            payload["panel_uid"] = self.panel_uid
+        return payload
 
     def __getitem__(self, key: str) -> Any:
         try:

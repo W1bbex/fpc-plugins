@@ -13,10 +13,17 @@ from ..models import is_order_refundedish as _is_order_refundedish
 from ..models import normalize_chat_id as _normalize_chat_id
 from ..services.notifications import (
     _send_admin_order_alert,
+    _send_manual_check_alert_once,
     _send_transport_error_after_add_alert,
     send_order_started_notification,
 )
-from ..storage.storage import get_order_data, get_order_record
+from ..storage.storage import (
+    CONFIG_LOCK,
+    get_order_data,
+    get_order_record,
+    load_config,
+    resolve_service_number_by_panel_uid,
+)
 from .buyer_messages import (
     BUYER_ADD_TRANSPORT_MANUAL_TEXT,
     _render_template,
@@ -73,14 +80,28 @@ def mark_persist_failure_after_add(
     service_number: int,
     link_: str,
     exc: Exception,
+    panel_uid: Optional[str] = None,
 ) -> None:
     """Lock order after post-add DB failure and alert both buyer and admin."""
     order_id_str = str(order_id_funpay)
+    with CONFIG_LOCK:
+        resolved_service_number, _panel_exists = resolve_service_number_by_panel_uid(
+            load_config(),
+            panel_uid,
+            fallback_service_number=service_number,
+        )
     rt.logger.exception(
         f"PERSIST FAILED AFTER PANEL ADD: order=#{order_id_str}, panel_order_id={panel_order_id}, "
-        f"service=#{service_number}, link={link_}, error={exc}"
+        f"service=#{resolved_service_number}, link={link_}, error={exc}"
     )
-    mark_persist_failure_state(order_id_str, panel_order_id, service_number, link_, exc)
+    mark_persist_failure_state(
+        order_id_str,
+        panel_order_id,
+        resolved_service_number,
+        link_,
+        exc,
+        panel_uid=panel_uid,
+    )
 
     try:
         resolved_chat_id = _normalize_chat_id(buyer_chat_id)
@@ -92,9 +113,9 @@ def mark_persist_failure_after_add(
     try:
         _send_admin_order_alert(
             order_id_funpay=order_id_str,
-            reason=f"ошибка сохранения заказа после успешного создания на панели #{service_number} (panel_order_id={panel_order_id}): {exc}",
+            reason=f"ошибка сохранения заказа после успешного создания на панели #{resolved_service_number} (panel_order_id={panel_order_id}): {exc}",
             bot_action="повторное создание заказа заблокировано, заказ переведён на ручную проверку",
-            action=f"проверьте заказ #{panel_order_id} на панели #{service_number} и занесите данные вручную",
+            action=f"проверьте заказ #{panel_order_id} на панели #{resolved_service_number} и занесите данные вручную",
             title="⚠️ Сбой сохранения после создания заказа на панели",
         )
     except Exception as alert_ex:
@@ -196,8 +217,12 @@ def finalize_created_order(
     notification_info_title: Optional[str] = None,
     notification_reason: Optional[str] = None,
     notification_action: Optional[str] = None,
+    panel_uid: Optional[str] = None,
 ) -> None:
     """Persist created panel order first, then check concurrent refund and emit notifications."""
+    persist_kwargs: Dict[str, Any] = {}
+    if panel_uid:
+        persist_kwargs["panel_uid"] = panel_uid
     try:
         persist_created_order_records(
             buyer_chat_id=buyer_chat_id,
@@ -209,6 +234,7 @@ def finalize_created_order(
             lot_price=lot_price,
             fallback_used=fallback_used,
             fallback_reason=fallback_reason,
+            **persist_kwargs,
         )
     except Exception as exc:
         mark_persist_failure_after_add(
@@ -219,15 +245,28 @@ def finalize_created_order(
             service_number=service_number,
             link_=link_,
             exc=exc,
+            panel_uid=panel_uid,
         )
         return
 
     with rt.STATE.context_lock:
         rt.STATE.waiting_for_link.pop(str(order_id_funpay), None)
-    try:
-        schedule_single_panel_balance_refresh(int(service_number or 1), cfg=cfg)
-    except Exception as balance_ex:
-        rt.logger.debug(f"Не удалось запустить обновление баланса панели #{service_number}: {balance_ex}")
+
+    latest_cfg = cfg
+    if panel_uid:
+        with CONFIG_LOCK:
+            latest_cfg = load_config()
+    resolved_service_number, panel_still_exists = resolve_service_number_by_panel_uid(
+        latest_cfg,
+        panel_uid,
+        fallback_service_number=service_number,
+    )
+
+    if panel_still_exists:
+        try:
+            schedule_single_panel_balance_refresh(int(resolved_service_number or 1), cfg=latest_cfg)
+        except Exception as balance_ex:
+            rt.logger.debug(f"Не удалось запустить обновление баланса панели #{resolved_service_number}: {balance_ex}")
 
     latest_record = get_order_record(order_id_funpay)
     latest_after_save = latest_record.to_dict() if latest_record else get_order_data(order_id_funpay)
@@ -235,18 +274,39 @@ def finalize_created_order(
         rt.logger.warning(
             f"CONCURRENT REFUND DETECTED AFTER PANEL ADD: order=#{order_id_funpay}, panel_order_id={panel_order_id}"
         )
-        _attempt_panel_cancel_after_funpay_refund(latest_after_save, source="concurrent_refund_after_add")
+        if panel_still_exists:
+            _attempt_panel_cancel_after_funpay_refund(latest_after_save, source="concurrent_refund_after_add")
+        return
+
+    if not panel_still_exists:
+        rt.logger.warning(
+            f"PANEL DELETED DURING ADD: order=#{order_id_funpay}, panel_order_id={panel_order_id}, panel_uid={panel_uid}"
+        )
+        try:
+            send_buyer_order_confirmation(c, latest_cfg, buyer_chat_id, order_id_funpay, panel_order_id, link_, real_amount)
+        except Exception as buyer_ex:
+            rt.logger.warning(f"Не удалось отправить подтверждение покупателю по #{order_id_funpay}: {buyer_ex}")
+        _send_manual_check_alert_once(
+            latest_after_save
+            or {
+                "order_id": str(order_id_funpay),
+                "id_zakaz": panel_order_id,
+                "service_number": resolved_service_number,
+                "customer_url": link_,
+            },
+            f"панель #{resolved_service_number} была удалена во время создания заказа #{panel_order_id}",
+        )
         return
 
     _notify_created_order_side_effects(
         c=c,
-        cfg=cfg,
+        cfg=latest_cfg,
         buyer_chat_id=buyer_chat_id,
         order_id_funpay=order_id_funpay,
         panel_order_id=panel_order_id,
         link_=link_,
         real_amount=real_amount,
-        service_number=service_number,
+        service_number=resolved_service_number,
         lot_price=lot_price,
         notification_info_title=notification_info_title,
         notification_reason=notification_reason,
@@ -271,6 +331,7 @@ def handle_transport_error_after_add(
     fallback_reason: Optional[str] = None,
     wait_before_balance_check: bool = False,
     *,
+    panel_uid: Optional[str] = None,
     app_state: Optional[rt.AppState] = None,
 ) -> Optional[threading.Thread]:
     """Block refunds/retries and move the order to manual verification after an ambiguous add error."""
@@ -280,6 +341,9 @@ def handle_transport_error_after_add(
     rt.logger.error("FALLBACK BLOCKED")
 
     order_id_str = str(order_id_funpay)
+    transport_kwargs: Dict[str, Any] = {}
+    if panel_uid:
+        transport_kwargs["panel_uid"] = panel_uid
     mark_transport_error_state(
         order_id_str=order_id_str,
         buyer_chat_id=buyer_chat_id,
@@ -291,7 +355,18 @@ def handle_transport_error_after_add(
         lot_price=lot_price,
         lot_title=lot_title,
         fallback_reason=fallback_reason,
+        **transport_kwargs,
     )
+
+    resolved_service_number = service_number
+    panel_still_exists = True
+    if panel_uid:
+        with CONFIG_LOCK:
+            resolved_service_number, panel_still_exists = resolve_service_number_by_panel_uid(
+                load_config(),
+                panel_uid,
+                fallback_service_number=service_number,
+            )
 
     try:
         resolved_chat_id = _normalize_chat_id(buyer_chat_id)
@@ -300,10 +375,10 @@ def handle_transport_error_after_add(
     except Exception as ex:
         rt.logger.warning(f"Не удалось отправить buyer manual text по transport-error #{order_id_str}: {ex}")
 
-    def _emit_alert(resolved_after: Optional[Dict[str, Any]]) -> None:
+    def _emit_alert(resolved_after: Optional[Dict[str, Any]], alert_service_number: Any) -> None:
         _send_transport_error_after_add_alert(
             order_id_funpay=order_id_str,
-            service_number=service_number,
+            service_number=alert_service_number,
             service_id=service_id,
             real_amount=real_amount,
             link_=link_,
@@ -316,16 +391,26 @@ def handle_transport_error_after_add(
     if wait_before_balance_check and balance_after is None:
         def _delayed_risk_alert() -> None:
             resolved_after = None
+            alert_num = resolved_service_number
+            still_exists = panel_still_exists
             try:
                 delay = float(_TRANSPORT_RISK_DELAY_SECONDS or 0.0)
                 if delay > 0 and not target_state.stop_event.is_set():
                     target_state.stop_event.wait(timeout=delay)
                 if not target_state.stop_event.is_set():
-                    resolved_after = _get_panel_balance_for_risk_check(int(service_number or 1))
+                    if panel_uid:
+                        with CONFIG_LOCK:
+                            alert_num, still_exists = resolve_service_number_by_panel_uid(
+                                load_config(),
+                                panel_uid,
+                                fallback_service_number=resolved_service_number,
+                            )
+                    if still_exists:
+                        resolved_after = _get_panel_balance_for_risk_check(int(alert_num or 1))
             except Exception as ex:
                 rt.logger.warning(f"Отложенная проверка баланса после transport-error #{order_id_str} не удалась: {ex}")
             try:
-                _emit_alert(resolved_after)
+                _emit_alert(resolved_after, alert_num)
             except Exception as ex:
                 rt.logger.exception(f"Ошибка отправки отложенного alert #{order_id_str}: {ex}")
 
@@ -338,5 +423,5 @@ def handle_transport_error_after_add(
         worker.start()
         return worker
 
-    _emit_alert(balance_after)
+    _emit_alert(balance_after, resolved_service_number)
     return None

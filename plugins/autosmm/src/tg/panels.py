@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import re
-from typing import Any, Dict, List, Optional, Tuple
+import sqlite3
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from telebot import types
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -17,8 +20,19 @@ from ..core.panel_errors import (
     _normalize_api_key,
 )
 from ..core.panel_http import _panel_api_json
-from ..models import safe_int
-from ..storage.storage import CONFIG_LOCK, load_config, rename_panel_service, save_config, sort_service_items
+from ..models import BuyerFlowState, is_order_refundedish, resolve_panel_order_id, safe_int
+from ..services.notifications import _send_manual_check_alert_once
+from ..storage.storage import (
+    CONFIG_LOCK,
+    ORDERS_LOCK,
+    generate_panel_uid,
+    load_config,
+    load_orders_data,
+    rename_panel_service,
+    save_config,
+    sort_service_items,
+    update_order_fields,
+)
 from .common import (
     _clear_navigation_states,
     _clear_step_handler,
@@ -621,6 +635,7 @@ def process_add_service(message: types.Message) -> None:
             duplicate = True
         else:
             services[service_key] = {
+                "panel_uid": generate_panel_uid(),
                 "name": build_service_display_name(srv_num, "https://example.com/api/v2", None),
                 "api_url": "https://example.com/api/v2",
                 "api_key": "YOUR_API_KEY",
@@ -660,10 +675,74 @@ def _find_lots_bound_to_service(cfg: Dict[str, Any], srv_num: int) -> List[Tuple
     return bound
 
 
+def _build_service_delete_token(service_cfg: Mapping[str, Any]) -> str:
+    payload = "|".join([
+        str(service_cfg.get("panel_uid") or "").strip(),
+        str(service_cfg.get("api_url") or "").strip(),
+        str(service_cfg.get("api_key") or "").strip(),
+        str(service_cfg.get("name") or "").strip(),
+    ])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _order_belongs_to_service(
+    order: Mapping[str, Any],
+    srv_num: int,
+    target_uid: str,
+) -> bool:
+    order_uid = str(order.get("panel_uid") or "").strip()
+    if order_uid and target_uid:
+        return order_uid == target_uid
+    return safe_int(order.get("service_number")) == srv_num
+
+
+def _collect_active_orders_for_service(
+    srv_num: int,
+    service_cfg: Mapping[str, Any],
+) -> Tuple[List[Dict[str, Any]], int]:
+    target_uid = str(service_cfg.get("panel_uid") or "").strip()
+    pending_orders: List[Dict[str, Any]] = []
+    waiting_ids = set()
+    waiting_states = {
+        BuyerFlowState.WAITING_LINK.value,
+        BuyerFlowState.LINK_PAUSED.value,
+        BuyerFlowState.WAITING_CONFIRM.value,
+    }
+    try:
+        all_orders = load_orders_data()
+    except (sqlite3.Error, OSError, ValueError):
+        all_orders = []
+
+    for order in all_orders:
+        if not isinstance(order, dict) or is_order_refundedish(order):
+            continue
+        if not _order_belongs_to_service(order, srv_num, target_uid):
+            continue
+        order_id = str(order.get("order_id") or "").strip()
+        status = str(order.get("status") or "").strip().lower()
+        if status == "pending":
+            pending_orders.append(dict(order))
+        flow_state = str(order.get("buyer_flow_state") or "").strip().lower()
+        if order_id and flow_state in waiting_states and resolve_panel_order_id(order) is None:
+            waiting_ids.add(order_id)
+
+    with rt.STATE.context_lock:
+        for order_id, ctx in rt.STATE.waiting_for_link.items():
+            if not isinstance(ctx, dict):
+                continue
+            if _order_belongs_to_service(ctx, srv_num, target_uid):
+                waiting_ids.add(str(order_id))
+
+    return pending_orders, len(waiting_ids)
+
+
 def _build_delete_service_confirmation_text(
     srv_num: int,
     service_cfg: Dict[str, Any],
     bound_lots: List[Tuple[str, str, str]],
+    *,
+    pending_count: int = 0,
+    waiting_count: int = 0,
 ) -> str:
     display_name = build_service_display_name(srv_num, service_cfg.get("api_url"), service_cfg.get("name"))
     lines = [
@@ -672,6 +751,17 @@ def _build_delete_service_confirmation_text(
         f"Панель: <b>{h(display_name)}</b>",
         "",
     ]
+    if pending_count > 0 or waiting_count > 0:
+        parts = []
+        if pending_count > 0:
+            parts.append(f"в работе (pending): <b>{pending_count} шт.</b>")
+        if waiting_count > 0:
+            parts.append(f"ожидают ссылку: <b>{waiting_count} шт.</b>")
+        lines.extend([
+            "🚨 <b>На этой панели есть незавершённые заказы</b> (" + ", ".join(parts) + ").",
+            "При удалении активные заказы будут остановлены и переведены на ручную проверку.",
+            "",
+        ])
     if bound_lots:
         lines.append(f"К этому номеру привязаны такие лоты (<b>{len(bound_lots)} шт.</b>):")
         quote_lines: List[str] = []
@@ -717,7 +807,10 @@ def process_delete_service(message: types.Message) -> None:
     missing = False
     service_cfg: Dict[str, Any] = {}
     bound_lots: List[Tuple[str, str, str]] = []
-    with CONFIG_LOCK:
+    pending_orders: List[Dict[str, Any]] = []
+    waiting_count = 0
+    delete_token = ""
+    with CONFIG_LOCK, ORDERS_LOCK:
         cfg = load_config()
         services = cfg.get("services", {}) or {}
         service_key = str(srv_num)
@@ -726,15 +819,23 @@ def process_delete_service(message: types.Message) -> None:
         else:
             service_cfg = dict(services.get(service_key) or {})
             bound_lots = _find_lots_bound_to_service(cfg, srv_num)
+            pending_orders, waiting_count = _collect_active_orders_for_service(srv_num, service_cfg)
+            delete_token = _build_service_delete_token(service_cfg)
     if missing:
         _repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{srv_num} не существует.")
         return
 
     _clear_step_handler(message.chat.id)
     _clear_ui_input_state(message.chat.id)
-    confirm_text = _build_delete_service_confirmation_text(srv_num, service_cfg, bound_lots)
+    confirm_text = _build_delete_service_confirmation_text(
+        srv_num,
+        service_cfg,
+        bound_lots,
+        pending_count=len(pending_orders),
+        waiting_count=waiting_count,
+    )
     confirm_kb = _inline_kb(
-        ("✅ Да, удалить", f"asmm:confirm_delete_service_{srv_num}"),
+        ("✅ Да, удалить", f"asmm:confirm_delete_service_{srv_num}:{delete_token}"),
         ("◀️ Отмена", "asmm:api_settings"),
     )
     rt.STATE.bot.send_message(message.chat.id, confirm_text, parse_mode="HTML", reply_markup=confirm_kb)
@@ -746,30 +847,70 @@ def confirm_delete_service_callback(call: types.CallbackQuery) -> None:
         _safe_answer_callback(call)
         return
     data = str(getattr(call, "data", "") or "")
-    raw_srv = data.split("asmm:confirm_delete_service_", 1)[1] if "asmm:confirm_delete_service_" in data else ""
+    raw_payload = data.split("asmm:confirm_delete_service_", 1)[1] if "asmm:confirm_delete_service_" in data else ""
+    if ":" not in raw_payload:
+        _safe_answer_callback(call, "⚠️ Подтверждение устарело. Откройте удаление панели заново.")
+        _clear_step_handler(chat_id)
+        _clear_navigation_states(chat_id)
+        _open_api_menu(chat_id, message_id=message_id)
+        return
+    raw_srv, provided_token = raw_payload.split(":", 1)
+    provided_token = provided_token.strip()
     try:
         srv_num = int(raw_srv)
-        if srv_num <= 0:
+        if srv_num <= 0 or not provided_token:
             raise ValueError
     except ValueError:
         _safe_answer_callback(call)
         api_settings_menu(call)
         return
 
-    removed = False
-    with CONFIG_LOCK:
+    outcome = "missing"
+    affected_pending: List[Dict[str, Any]] = []
+    with CONFIG_LOCK, ORDERS_LOCK:
         cfg = load_config()
         services = cfg.get("services", {}) or {}
         service_key = str(srv_num)
         if service_key in services:
-            del services[service_key]
-            cfg["services"] = {k: v for k, v in sort_service_items(services)}
-            save_config(cfg, state=rt.STATE)
-            removed = True
+            service_cfg = dict(services.get(service_key) or {})
+            expected_token = _build_service_delete_token(service_cfg)
+            if not hmac.compare_digest(provided_token, expected_token):
+                outcome = "stale"
+            else:
+                pending_orders, _waiting = _collect_active_orders_for_service(srv_num, service_cfg)
+                del services[service_key]
+                cfg["services"] = {k: v for k, v in sort_service_items(services)}
+                save_config(cfg, state=rt.STATE)
+                outcome = "removed"
+                now_ts = rt.now_str()
+                for pending_order in pending_orders:
+                    order_id = str(pending_order.get("order_id") or "").strip()
+                    if not order_id:
+                        continue
+                    fields: Dict[str, Any] = {
+                        "status": "unknown",
+                        "panel_status": "manual_check",
+                        "buyer_flow_state": BuyerFlowState.FAILED.value,
+                        "status_stop_reason": "panel_deleted",
+                        "status_last_error": "panel_deleted",
+                        "updated_at": now_ts,
+                    }
+                    if update_order_fields(order_id, **fields):
+                        snapshot = dict(pending_order)
+                        snapshot.update(fields)
+                        affected_pending.append(snapshot)
 
-    if removed:
+    for order_snapshot in affected_pending:
+        _send_manual_check_alert_once(
+            order_snapshot,
+            f"панель #{srv_num} была удалена; заказ остановлен для ручной проверки",
+        )
+
+    if outcome == "removed":
         _invalidate_balance_cache()
         _safe_answer_callback(call, f"Панель #{srv_num} удалена")
+    elif outcome == "stale":
+        _safe_answer_callback(call, "⚠️ Подтверждение устарело (панель изменилась). Откройте удаление заново.")
     else:
         _safe_answer_callback(call, f"Панель #{srv_num} не найдена")
     _clear_step_handler(chat_id)

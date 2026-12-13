@@ -189,14 +189,15 @@ class ResilienceEdgeCasesTests(TestCase):
                     self.assertNotIn("Other Lot", text)
                     self.assertLessEqual(len(text), 4096)
                     cb_values = [btn.callback_data for row in kwargs["reply_markup"].keyboard for btn in row]
-                    self.assertIn("asmm:confirm_delete_service_2", cb_values)
+                    confirm_cb = next((cb for cb in cb_values if cb.startswith("asmm:confirm_delete_service_2:")), None)
+                    self.assertIsNotNone(confirm_cb)
                     self.assertIn("asmm:api_settings", cb_values)
 
                     with mock.patch.object(tg_panels.core_panel_balances, "schedule_panel_balances_refresh", return_value=None):
                         tg_panels.confirm_delete_service_callback(
                             SimpleNamespace(
                                 id="cb_confirm_srv",
-                                data="asmm:confirm_delete_service_2",
+                                data=confirm_cb,
                                 message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=701),
                                 from_user=SimpleNamespace(id=42),
                             )

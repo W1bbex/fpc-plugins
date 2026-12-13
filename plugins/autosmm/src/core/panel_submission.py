@@ -11,9 +11,12 @@ from .. import runtime as rt
 from ..models import normalize_chat_id as _normalize_chat_id
 from ..models import safe_int as _safe_int
 from ..storage.storage import (
+    CONFIG_LOCK,
     claim_order_for_panel_submission,
     get_order_data,
+    get_service_panel_uid,
     load_config,
+    resolve_service_number_by_panel_uid,
 )
 from .buyer_messages import (
     BUYER_ADD_TRANSPORT_MANUAL_TEXT,
@@ -107,6 +110,25 @@ def _get_fallback_block_spec(
     return None
 
 
+def _capture_submission_panel_target(
+    service_number: int,
+    initial_panel_uid: Optional[str] = None,
+) -> Tuple[int, Optional[str]]:
+    """Resolve current slot number and immutable panel_uid right before submitting to panel."""
+    with CONFIG_LOCK:
+        live_cfg = load_config()
+    if initial_panel_uid:
+        resolved_num, exists = resolve_service_number_by_panel_uid(
+            live_cfg,
+            initial_panel_uid,
+            fallback_service_number=service_number,
+        )
+        if exists:
+            return resolved_num, initial_panel_uid
+    captured_uid = get_service_panel_uid(live_cfg, service_number)
+    return int(service_number), captured_uid
+
+
 def _execute_fallback_order_submission(
     c: "Cardinal",
     cfg: Dict,
@@ -126,17 +148,22 @@ def _execute_fallback_order_submission(
     """Attempt order creation on the configured fallback panel and route the outcome."""
     fallback_reason = _detect_fallback_reason(primary_error)
     rt.logger.warning("FALLBACK STARTED")
-    record_fallback_attempt(str(order_id_funpay), fallback_service_number, fallback_reason)
-    fallback_balance_before = _get_panel_balance_for_risk_check(fallback_service_number)
+    fb_initial_uid = get_service_panel_uid(cfg, fallback_service_number)
+    fb_submit_number, fb_panel_uid = _capture_submission_panel_target(fallback_service_number, fb_initial_uid)
+    record_fallback_attempt(str(order_id_funpay), fb_submit_number, fallback_reason)
+    fallback_balance_before = _get_panel_balance_for_risk_check(fb_submit_number)
     ok2, panel_order_id2, payload2 = send_order_to_service(
         c=c,
-        service_number=fallback_service_number,
+        service_number=fb_submit_number,
         service_id=fallback_service_id,
         link=panel_link,
         quantity=real_amount,
     )
 
     if ok2 and panel_order_id2 is not None:
+        finalize_kwargs: Dict[str, Any] = {}
+        if fb_panel_uid:
+            finalize_kwargs["panel_uid"] = fb_panel_uid
         finalize_created_order(
             c=c,
             cfg=cfg,
@@ -145,13 +172,14 @@ def _execute_fallback_order_submission(
             panel_order_id=panel_order_id2,
             link_=link_,
             real_amount=real_amount,
-            service_number=fallback_service_number,
+            service_number=fb_submit_number,
             lot_price=lot_price,
             fallback_used=True,
             fallback_reason=fallback_reason,
             notification_info_title="ℹ️ Заказ переведён на резервную панель",
             notification_reason=f"{primary_error} на панели #{service_number}",
-            notification_action=f"заказ отправлен через резервную панель #{fallback_service_number}",
+            notification_action=f"заказ отправлен через резервную панель #{fb_submit_number}",
+            **finalize_kwargs,
         )
         return
 
@@ -159,11 +187,14 @@ def _execute_fallback_order_submission(
     detail2 = payload2.get("detail", str(payload2))
     rt.logger.error(f"Резервная панель попытка тоже провалена ({err2}) | {detail2}")
     if err2 in AMBIGUOUS_ADD_ERRORS:
+        transport_kwargs: Dict[str, Any] = {}
+        if fb_panel_uid:
+            transport_kwargs["panel_uid"] = fb_panel_uid
         handle_transport_error_after_add(
             c=c,
             order_id_funpay=order_id_funpay,
             buyer_chat_id=buyer_chat_id,
-            service_number=fallback_service_number,
+            service_number=fb_submit_number,
             service_id=fallback_service_id,
             real_amount=real_amount,
             link_=link_,
@@ -174,6 +205,7 @@ def _execute_fallback_order_submission(
             lot_title=lot_title,
             fallback_reason=fallback_reason,
             wait_before_balance_check=True,
+            **transport_kwargs,
         )
         return
 
@@ -352,11 +384,13 @@ def process_link_without_confirmation(
         if claimed_order is None:
             return
 
-        balance_before = _get_panel_balance_for_risk_check(service_number)
+        initial_primary_uid = get_service_panel_uid(cfg, service_number)
+        submit_service_number, primary_panel_uid = _capture_submission_panel_target(service_number, initial_primary_uid)
+        balance_before = _get_panel_balance_for_risk_check(submit_service_number)
         lot_data = _find_lot_data_for_order(
             cfg,
             service_id,
-            service_number,
+            submit_service_number,
             lot_title=order_lot_title,
             lot_key=order_lot_key,
         )
@@ -364,13 +398,16 @@ def process_link_without_confirmation(
 
         ok, panel_order_id, payload = send_order_to_service(
             c=c,
-            service_number=service_number,
+            service_number=submit_service_number,
             service_id=service_id,
             link=panel_link,
             quantity=real_amount,
         )
         if ok and panel_order_id is not None:
             rt.logger.info("PRIMARY ADD: SUCCESS")
+            finalize_kwargs: Dict[str, Any] = {}
+            if primary_panel_uid:
+                finalize_kwargs["panel_uid"] = primary_panel_uid
             finalize_created_order(
                 c=c,
                 cfg=cfg,
@@ -379,8 +416,9 @@ def process_link_without_confirmation(
                 panel_order_id=panel_order_id,
                 link_=link_,
                 real_amount=real_amount,
-                service_number=service_number,
+                service_number=submit_service_number,
                 lot_price=lot_price,
+                **finalize_kwargs,
             )
             return
 
@@ -389,11 +427,14 @@ def process_link_without_confirmation(
         rt.logger.warning(f"PRIMARY ERROR: {primary_error}")
 
         if primary_error in AMBIGUOUS_ADD_ERRORS:
+            transport_kwargs: Dict[str, Any] = {}
+            if primary_panel_uid:
+                transport_kwargs["panel_uid"] = primary_panel_uid
             handle_transport_error_after_add(
                 c=c,
                 order_id_funpay=order_id_str,
                 buyer_chat_id=buyer_chat_id,
-                service_number=service_number,
+                service_number=submit_service_number,
                 service_id=service_id,
                 real_amount=real_amount,
                 link_=link_,
@@ -403,6 +444,7 @@ def process_link_without_confirmation(
                 lot_price=lot_price,
                 lot_title=order_lot_title,
                 wait_before_balance_check=True,
+                **transport_kwargs,
             )
             return
 

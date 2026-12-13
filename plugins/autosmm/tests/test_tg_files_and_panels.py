@@ -1071,15 +1071,90 @@ class TgUiHardeningTests(unittest.TestCase):
                         self.assertIn("2", storage.load_config()["services"])
                         tg_panels.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
                         self.assertIn("2", storage.load_config()["services"])
+                        delete_prompt_kb = sent_messages[-1][2]["reply_markup"]
+                        confirm_cb = next(
+                            btn.callback_data
+                            for row in delete_prompt_kb.keyboard
+                            for btn in row
+                            if btn.callback_data.startswith("asmm:confirm_delete_service_2:")
+                        )
+                        # Unsigned legacy callback must be rejected.
                         tg_panels.confirm_delete_service_callback(
                             SimpleNamespace(
-                                id="cbdel2",
+                                id="cbdel_legacy",
                                 data="asmm:confirm_delete_service_2",
                                 message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50),
                                 from_user=SimpleNamespace(id=42),
                             )
                         )
+                        self.assertIn("2", storage.load_config()["services"])
+
+                        tg_panels.confirm_delete_service_callback(
+                            SimpleNamespace(
+                                id="cbdel2",
+                                data=confirm_cb,
+                                message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50),
+                                from_user=SimpleNamespace(id=42),
+                            )
+                        )
                         self.assertNotIn("2", storage.load_config()["services"])
+
+                        # Re-adding panel #2 creates a brand-new panel_uid; stale confirm_cb must NOT delete it.
+                        tg_panels.process_add_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
+                        self.assertIn("2", storage.load_config()["services"])
+                        tg_panels.confirm_delete_service_callback(
+                            SimpleNamespace(
+                                id="cbdel_stale",
+                                data=confirm_cb,
+                                message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50),
+                                from_user=SimpleNamespace(id=42),
+                            )
+                        )
+                        self.assertIn("2", storage.load_config()["services"])
+
+                        # Deleting panel with active pending + waiting_link orders warns and transitions pending orders.
+                        cfg_now = storage.load_config()
+                        uid_2 = cfg_now["services"]["2"]["panel_uid"]
+                        db_orders.upsert_order(
+                            10,
+                            "FP-DEL-PEND",
+                            7001,
+                            "pending",
+                            50.0,
+                            "https://t.me/test",
+                            100,
+                            2,
+                            funpay_status="open",
+                            panel_uid=uid_2,
+                        )
+                        with rt.STATE.context_lock:
+                            rt.STATE.waiting_for_link["FP-DEL-WAIT"] = {"service_number": 2, "panel_uid": uid_2}
+                        tg_panels.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="2"))
+                        warn_text = sent_messages[-1][1]
+                        self.assertIn("в работе (pending)", warn_text)
+                        self.assertIn("ожидают ссылку", warn_text)
+                        confirm_cb_2 = next(
+                            btn.callback_data
+                            for row in sent_messages[-1][2]["reply_markup"].keyboard
+                            for btn in row
+                            if btn.callback_data.startswith("asmm:confirm_delete_service_2:")
+                        )
+                        with mock.patch.object(tg_panels, "_send_manual_check_alert_once") as alert_mock:
+                            tg_panels.confirm_delete_service_callback(
+                                SimpleNamespace(
+                                    id="cbdel_active",
+                                    data=confirm_cb_2,
+                                    message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50),
+                                    from_user=SimpleNamespace(id=42),
+                                )
+                            )
+                        self.assertNotIn("2", storage.load_config()["services"])
+                        stopped_order = db_orders.get_order("FP-DEL-PEND")
+                        self.assertEqual(stopped_order["status"], "unknown")
+                        self.assertEqual(stopped_order["status_stop_reason"], "panel_deleted")
+                        alert_mock.assert_called_once()
+                        with rt.STATE.context_lock:
+                            rt.STATE.waiting_for_link.pop("FP-DEL-WAIT", None)
 
                     # 5. add_website & _delete_allowed_website_and_refresh serialize config write under lock and do TG I/O outside lock.
                     site_io_lock_free = []

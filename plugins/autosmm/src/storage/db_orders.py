@@ -968,6 +968,7 @@ def rename_orders_service_number(
     new_service_number: int,
     db_path: Optional[str] = None,
     *,
+    panel_uid: Optional[str] = None,
     paths: Optional[rt.AutoSMMPaths] = None,
 ) -> int:
     """Update order service_number references atomically when a panel number is renamed."""
@@ -975,15 +976,21 @@ def rename_orders_service_number(
     new_num = safe_int(new_service_number)
     if old_num is None or new_num is None or old_num == new_num:
         return 0
+    target_uid = str(panel_uid or "").strip()
     ts_now = rt.now_str()
     updated = 0
     with _connect(db_path, paths=paths) as conn:
         rows = conn.execute("SELECT * FROM orders").fetchall()
         for row in rows:
             order = _row_to_order_dict(row)
+            order_uid = str(order.get("panel_uid") or "").strip()
+            if order_uid and target_uid and order_uid != target_uid:
+                continue
             changed = False
             if safe_int(order.get("service_number")) == old_num:
                 order["service_number"] = new_num
+                if target_uid and not order_uid:
+                    order["panel_uid"] = target_uid
                 changed = True
             if safe_int(order.get("panel_add_service_number")) == old_num:
                 order["panel_add_service_number"] = new_num

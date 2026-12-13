@@ -1394,3 +1394,71 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     self.assertEqual(len(sent), 1)
                     self.assertFalse(db_orders.get_order("FP-WELCOME-MOVED").get("welcome_prompt_pending"))
 
+    def test_status_polling_blocks_orders_when_panel_uid_mismatches_slot(self):
+        from src.storage import db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            db_path = tmp_dir / "autosmm.db"
+            cfg_path = tmp_dir / "auto_lots.json"
+            bak_path = tmp_dir / "auto_lots.json.bak"
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+            ):
+                storage.save_config(
+                    {
+                        "services": {
+                            "2": {
+                                "name": "Replacement #2",
+                                "api_url": "https://newpanel.example/api/v2",
+                                "api_key": "NEWKEY12345",
+                                "panel_uid": "pnl_new_panel_2",
+                            }
+                        },
+                        "lot_mapping": {},
+                    }
+                )
+                db_orders.upsert_order(
+                    701,
+                    "FP-MISMATCH-BATCH",
+                    5501,
+                    "pending",
+                    10.0,
+                    "https://t.me/test1",
+                    100,
+                    2,
+                    funpay_status="open",
+                    panel_uid="pnl_old_panel_2",
+                )
+                db_orders.upsert_order(
+                    702,
+                    "FP-MISMATCH-SINGLE",
+                    5502,
+                    "pending",
+                    10.0,
+                    "https://t.me/test2",
+                    100,
+                    2,
+                    funpay_status="open",
+                    panel_uid="pnl_old_panel_2",
+                )
+                fake_c = SimpleNamespace()
+                with (
+                    mock.patch.object(orders, "_fetch_batch_order_status") as batch_mock,
+                    mock.patch.object(orders, "_fetch_single_order_status") as single_mock,
+                    mock.patch.object(orders, "_send_manual_check_alert_once") as alert_mock,
+                ):
+                    orders._check_pending_orders_batch(fake_c)
+                    batch_mock.assert_not_called()
+                    orders._sync_single_order_status(fake_c, db_orders.get_order("FP-MISMATCH-SINGLE"))
+                    single_mock.assert_not_called()
+
+                self.assertEqual(alert_mock.call_count, 2)
+                for oid in ("FP-MISMATCH-BATCH", "FP-MISMATCH-SINGLE"):
+                    stored = db_orders.get_order(oid)
+                    self.assertEqual(stored["status"], "unknown")
+                    self.assertEqual(stored["panel_status"], "manual_check")
+                    self.assertEqual(stored["status_stop_reason"], "panel_mismatch")
+

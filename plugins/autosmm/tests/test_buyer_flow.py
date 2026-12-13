@@ -1442,3 +1442,67 @@ class BuyerFlowEdgeTests(unittest.TestCase):
             self.assertTrue(buyer_flow._handle_buyer_flow_message(fake_c, "https://t.me/multi", 301, 401))
         self.assertEqual(len(sent), 1)
         self.assertIn("!ссылка", sent[0][1])
+
+    def test_panel_renumber_during_in_flight_add_resolves_target_via_panel_uid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            db_path = tmp_dir / "autosmm.db"
+            cfg_path = tmp_dir / "auto_lots.json"
+            bak_path = tmp_dir / "auto_lots.json.bak"
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+            ):
+                storage.save_config(
+                    {
+                        "services": {
+                            "1": {
+                                "name": "Original #1",
+                                "api_url": "https://orig.example/api/v2",
+                                "api_key": "ORIGKEY12345",
+                                "panel_uid": "pnl_stable_orig",
+                            }
+                        },
+                        "lot_mapping": {
+                            "lot_1": {"name": "Test Lot", "service_number": 1, "service_id": 77, "quantity": 100}
+                        },
+                    }
+                )
+                fake_c = SimpleNamespace(
+                    account=SimpleNamespace(get_order=lambda oid: SimpleNamespace(status="PAID")),
+                )
+
+                def _renumber_during_add(**_kwargs):
+                    ok, _msg = storage.rename_panel_service(1, 3, "Renamed #3")
+                    self.assertTrue(ok)
+                    return True, 998877, {"order": 998877}
+
+                order_payload = {
+                    "order_id_funpay": "FP-RENUM-1",
+                    "chat_id": 101,
+                    "buyer_id": 202,
+                    "buyer_username": "buyer",
+                    "link": "https://t.me/test",
+                    "service_id": 77,
+                    "real_amount": 100,
+                    "service_number": 1,
+                    "price": 25.0,
+                    "lot_key": "lot_1",
+                    "lot_title": "Test Lot",
+                }
+                with (
+                    mock.patch.object(panel_submission, "_apply_refund_gate", return_value=False),
+                    mock.patch.object(panel_submission, "_get_panel_balance_for_risk_check", return_value=None),
+                    mock.patch.object(panel_submission, "send_order_to_service", side_effect=_renumber_during_add),
+                    mock.patch("src.core.panel_submission_outcomes._notify_created_order_side_effects") as notify_mock,
+                    mock.patch("src.core.panel_submission_outcomes.schedule_single_panel_balance_refresh") as bal_mock,
+                ):
+                    panel_submission.process_link_without_confirmation(fake_c, order_payload)
+
+                stored = storage.get_order_data("FP-RENUM-1")
+                self.assertEqual(stored["service_number"], 3)
+                self.assertEqual(stored["panel_uid"], "pnl_stable_orig")
+                self.assertEqual(stored["id_zakaz"], 998877)
+                self.assertEqual(notify_mock.call_args.kwargs["service_number"], 3)
+                self.assertEqual(bal_mock.call_args.args[0], 3)

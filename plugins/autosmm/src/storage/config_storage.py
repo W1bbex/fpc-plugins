@@ -12,9 +12,10 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Set, Tuple
 
 from .. import runtime as rt
+from ..models import PanelServiceConfig, safe_int
 from .defaults import _ensure_config_defaults, create_default_config
 
 logger = logging.getLogger("FPC.autosmm")
@@ -147,6 +148,82 @@ def _resolve_config_paths(
     return cfg_file, bak_file
 
 
+def generate_panel_uid() -> str:
+    """Generate a unique immutable panel identifier independent of mutable panel numbers."""
+    return f"pnl_{uuid.uuid4().hex[:12]}"
+
+
+def ensure_service_panel_uids(cfg: Any) -> bool:
+    """Assign unique stable panel_uid values to every panel dict missing one."""
+    if not isinstance(cfg, dict):
+        return False
+    services = cfg.get("services")
+    if not isinstance(services, dict):
+        return False
+    changed = False
+    seen_uids: Set[str] = set()
+    for service_cfg in services.values():
+        if not isinstance(service_cfg, dict):
+            continue
+        raw_uid = str(service_cfg.get("panel_uid") or "").strip()
+        if not raw_uid or raw_uid in seen_uids:
+            raw_uid = generate_panel_uid()
+            while raw_uid in seen_uids:
+                raw_uid = generate_panel_uid()
+            service_cfg["panel_uid"] = raw_uid
+            changed = True
+        seen_uids.add(raw_uid)
+    return changed
+
+
+def get_service_panel_uid(cfg: Any, service_number: Any) -> Optional[str]:
+    """Return the configured panel_uid for a panel slot number if present."""
+    if not isinstance(cfg, Mapping):
+        return None
+    services = cfg.get("services")
+    if not isinstance(services, Mapping):
+        return None
+    service_raw = services.get(str(service_number))
+    if isinstance(service_raw, Mapping):
+        uid = str(service_raw.get("panel_uid") or "").strip()
+        return uid or None
+    if isinstance(service_raw, PanelServiceConfig):
+        uid = str(service_raw.panel_uid or "").strip()
+        return uid or None
+    return None
+
+
+def resolve_service_number_by_panel_uid(
+    cfg: Any,
+    panel_uid: Optional[str],
+    fallback_service_number: Any = None,
+) -> Tuple[int, bool]:
+    """Resolve the current panel slot number for a captured panel_uid.
+
+    Returns `(service_number, exists)` where `exists` is `False` only when a non-empty
+    `panel_uid` was supplied and no configured panel currently owns it.
+    """
+    parsed_fallback = safe_int(fallback_service_number)
+    fallback_num = parsed_fallback if parsed_fallback is not None and parsed_fallback > 0 else 1
+    target_uid = str(panel_uid or "").strip()
+    if not target_uid:
+        return fallback_num, True
+    services = cfg.get("services") if isinstance(cfg, Mapping) else None
+    if isinstance(services, Mapping):
+        for raw_key, service_raw in services.items():
+            if isinstance(service_raw, Mapping):
+                candidate_uid = str(service_raw.get("panel_uid") or "").strip()
+            elif isinstance(service_raw, PanelServiceConfig):
+                candidate_uid = str(service_raw.panel_uid or "").strip()
+            else:
+                continue
+            if candidate_uid == target_uid:
+                resolved_num = safe_int(raw_key)
+                if resolved_num is not None and resolved_num > 0:
+                    return resolved_num, True
+    return fallback_num, False
+
+
 def _sync_runtime_config_refs(cfg: Any, *, state: Optional[rt.AppState] = None) -> None:
     if not isinstance(cfg, dict):
         return
@@ -239,7 +316,9 @@ def load_config(
             save_config(cfg, config_path=cfg_file, config_bak_path=bak_file, state=state)
             return cfg
 
-        if _ensure_config_defaults(raw_data) and read_os_error is None:
+        defaults_changed = _ensure_config_defaults(raw_data)
+        uids_changed = ensure_service_panel_uids(raw_data)
+        if (defaults_changed or uids_changed) and read_os_error is None:
             save_config(raw_data, config_path=cfg_file, config_bak_path=bak_file, state=state)
         elif state is not None:
             _sync_runtime_config_refs(raw_data, state=state)
@@ -258,6 +337,7 @@ def save_config(
     logger.debug("Сохранение конфигурации (файл настроек)...")
     cfg_file, bak_file = _resolve_config_paths(config_path, config_bak_path, paths)
     with CONFIG_LOCK:
+        ensure_service_panel_uids(cfg)
         try:
             _write_json_atomic(cfg_file, cfg)
             if state is not None:

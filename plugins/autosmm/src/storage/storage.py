@@ -32,7 +32,16 @@ from .config_storage import (
     _write_bytes_atomic as _write_bytes_atomic,
 )
 from .config_storage import (
+    generate_panel_uid as generate_panel_uid,
+)
+from .config_storage import (
+    get_service_panel_uid as get_service_panel_uid,
+)
+from .config_storage import (
     reindex_lots as reindex_lots,
+)
+from .config_storage import (
+    resolve_service_number_by_panel_uid as resolve_service_number_by_panel_uid,
 )
 from .config_storage import (
     update_config as update_config,
@@ -431,6 +440,8 @@ def rename_panel_service(
 
         old_cfg = copy.deepcopy(cfg)
         service_cfg = dict(services.pop(old_key))
+        panel_uid = str(service_cfg.get("panel_uid") or "").strip() or generate_panel_uid()
+        service_cfg["panel_uid"] = panel_uid
         service_cfg["name"] = new_service_name
         services[new_key] = service_cfg
         cfg["services"] = dict(sorted(services.items(), key=_service_sort_key))
@@ -449,7 +460,12 @@ def rename_panel_service(
 
             save_config(cfg, paths=target_paths, state=target_state)
             try:
-                db_orders.rename_orders_service_number(old_service_idx, new_service_idx, paths=target_paths)
+                db_orders.rename_orders_service_number(
+                    old_service_idx,
+                    new_service_idx,
+                    panel_uid=panel_uid,
+                    paths=target_paths,
+                )
             except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
                 logger.exception(
                     f"Ошибка миграции заказов при смене номера панели #{old_service_idx} -> #{new_service_idx}: {exc}"
