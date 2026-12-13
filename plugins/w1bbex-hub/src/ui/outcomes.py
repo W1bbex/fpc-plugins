@@ -52,6 +52,7 @@ def render_install_result(
     success: bool,
     message: str,
     is_update: bool,
+    confirmed_version: Optional[str] = None,
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Render outcome screen after downloading/updating a plugin."""
     kb = KeyboardBuilder()
@@ -71,7 +72,8 @@ def render_install_result(
     else:
         card = CardBuilder(tg_icon("cross"), f"Не удалось установить {plugin_label}")
         card.quote(esc(message[:3500]))
-        kb.row(Btn("Повторить", f"hub:install:{plugin_id}", style="primary"))
+        if confirmed_version is None:
+            kb.row(Btn("Повторить", f"hub:install:{plugin_id}", style="primary"))
         kb.row(
             Btn("К плагину", f"hub:info:{plugin_id}"),
             Btn("Главная", "hub:main"),
@@ -127,7 +129,7 @@ def render_hub_release(current: str, latest: Optional[str], notes: Optional[str]
     kb = KeyboardBuilder()
     if not loading:
         if latest:
-            kb.row(Btn("Обновить Hub", "hub:download_hub", style="success", icon="download"))
+            kb.row(Btn("Обновить Hub", f"hub:download_hub:{latest}", style="success", icon="download"))
         else:
             kb.row(Btn("Повторить проверку", "hub:update_hub", style="primary", icon="refresh"))
     kb.row(Btn("Назад", "hub:main", style="danger", icon="back"))
@@ -432,8 +434,8 @@ def render_update_notification(
         kb.row(Btn(f"Обновить Hub до {update['latest']}", "hub:update_hub", style="success", icon="download"))
         remind_key = update.get("update_key") or update["id"]
     else:
-        kb.row(Btn(f"Обновить до {update['latest']}", f"hub:upd:{update['id']}", style="success"))
-        remind_key = update["id"]
+        kb.row(Btn(f"Обновить до {update['latest']}", f"hub:upd:{update['id']}:{update['latest']}", style="success"))
+        remind_key = update.get("update_key") or f"{update['id']}_{update['latest']}"
     toggle_label = "Все уведомления: вкл" if notify_enabled else "Все уведомления: выкл"
     kb.row(
         Btn("Напомнить завтра", f"hub:remind:{remind_key}"),

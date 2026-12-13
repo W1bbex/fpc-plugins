@@ -52,7 +52,7 @@ def test_legacy_autosmm_009_is_detected_and_notified_before_hub_command(isolated
     state = core.inspect_plugin_state(cardinal, plugin, {}, {})
     assert state["status_code"] == "manual" and state["manual_version"] == "0.0.9" and state["has_update"]
     _, markup = ui.render_plugin_info(state)
-    assert any(b.callback_data == "hub:install:autosmm" and "Обновить" in b.text for row in markup.keyboard for b in row)
+    assert any(b.callback_data == "hub:upd:autosmm:1.0.1" and "Обновить" in b.text for row in markup.keyboard for b in row)
     assert lifecycle.run_update_check_cycle(cardinal) == 1
     assert lifecycle.run_update_check_cycle(cardinal) == 0
     assert cardinal.telegram.bot.send_message.call_args.args[0] == 42

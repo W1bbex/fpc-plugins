@@ -27,7 +27,7 @@ def test_release_metadata_comes_from_downloaded_artifact(monkeypatch):
     text, keyboard = render_hub_release("0.5.7", "0.6.0", "New <feature>")
     assert "0.5.7" in text and "0.6.0" in text
     assert "<blockquote>New &lt;feature&gt;</blockquote>" in text
-    assert keyboard.keyboard[0][0].callback_data == "hub:download_hub"
+    assert keyboard.keyboard[0][0].callback_data == "hub:download_hub:0.6.0"
 
 
 def test_release_metadata_network_failure_is_explicit(monkeypatch):

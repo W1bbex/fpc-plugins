@@ -13,6 +13,26 @@ from src import handlers, hub_api, hub_updates, lifecycle, runtime, storage, ui
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
+def test_plugin_reminder_applies_to_the_selected_version(isolated_hub: Path, monkeypatch) -> None:
+    from src.core import collect_pending_updates
+
+    data = {"installed": {"demo": {"version": "1.0"}}, "notified_updates": {"demo_2.0": -1}}
+    storage.save_data(data)
+    controller = handlers.HubController(make_fake_cardinal(authorized_users={42}))
+    callback = SimpleNamespace(id="remind", message=None)
+    monkeypatch.setattr(handlers.time, "time", lambda: 100.0)
+    update = {"id": "demo", "name": "Demo", "curr_ver": "1.0", "latest": "2.0", "update_key": "demo_2.0"}
+    _, keyboard = ui.render_update_notification(update, notify_enabled=True)
+    reminder = next(b.callback_data for row in keyboard.keyboard for b in row if b.callback_data.startswith("hub:remind:"))
+
+    controller.remind_handler(callback, reminder.removeprefix("hub:remind:"))
+
+    saved = storage.load_data()
+    assert not collect_pending_updates(saved, [{"id": "demo", "latest_version": "2.0"}], 101)
+    assert collect_pending_updates(saved, [{"id": "demo", "latest_version": "2.0"}], 86501)
+    assert collect_pending_updates(saved, [{"id": "demo", "latest_version": "3.0"}], 101)
+
+
 @pytest.fixture()
 def releases(isolated_hub: Path, monkeypatch):
     storage.save_data({"keys": {}, "owner_tg_id": 777, "notify_updates": True})

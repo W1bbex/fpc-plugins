@@ -728,8 +728,8 @@ def test_update_notification_uses_short_callback_and_routes_cleanly(
     buttons = [b for row in kb.keyboard for b in row]
     cb_datas = [b.callback_data for b in buttons]
 
-    assert "hub:upd:autosmm" in cb_datas
-    assert "hub:remind:autosmm" in cb_datas
+    assert "hub:upd:autosmm:2.0.0" in cb_datas
+    assert "hub:remind:autosmm_2.0.0" in cb_datas
     for cb in cb_datas:
         assert len(cb.encode("utf-8")) <= 64
         assert not cb.startswith("hub:cb:")
@@ -738,15 +738,15 @@ def test_update_notification_uses_short_callback_and_routes_cleanly(
     controller = handlers.init_cardinal(cardinal)
     assert controller is not None
     called_with = []
-    monkeypatch.setattr(controller, "install_plugin", lambda c, arg, **kw: called_with.append(arg))
+    monkeypatch.setattr(controller.actions, "install_plugin", lambda c, arg, **kw: called_with.append((arg, kw)))
 
     # Test route registration and dispatch for hub:upd:
-    cb_obj = _make_callback(data="hub:upd:autosmm", chat_id=123, msg_id=456)
+    cb_obj = _make_callback(data="hub:upd:autosmm:2.0.0", chat_id=123, msg_id=456)
     for prefix, fn in controller._prefix_routes:
         if prefix == "hub:upd:":
-            fn(cb_obj, "autosmm")
+            fn(cb_obj, "autosmm:2.0.0")
             break
-    assert called_with == ["autosmm"]
+    assert called_with == [("autosmm", {"background": True, "confirmed_version": "2.0.0"})]
 
 
 def test_navigation_screens_rendered_via_ui_layer(isolated_hub: Path) -> None:
@@ -800,7 +800,7 @@ def test_plugin_update_dto_contract_and_rendering(isolated_hub: Path) -> None:
     assert "Test Plugin" in text
     assert "v1.0 → v2.0" in text
     assert "Major overhaul" in text
-    assert any(b.callback_data == "hub:upd:test_plug" for row in kb.keyboard for b in row)
+    assert any(b.callback_data == "hub:upd:test_plug:v2.0" for row in kb.keyboard for b in row)
 
     # Test collect_pending_updates produces DTO
     cfg_data = {

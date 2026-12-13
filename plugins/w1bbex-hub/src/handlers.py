@@ -201,11 +201,23 @@ class HubController:
         *,
         background: bool = False,
         catalog: Optional[list[dict[str, Any]]] = None,
+        confirmed_version: Optional[str] = None,
     ) -> None:
-        self.actions._run_install_plugin(c, plugin_name, msg_obj, action_key, background=background, catalog=catalog)
+        self.actions._run_install_plugin(
+            c, plugin_name, msg_obj, action_key, background=background, catalog=catalog, confirmed_version=confirmed_version
+        )
 
     def install_plugin(self, c: CallbackQuery, plugin_name: Optional[str], *, background: bool = False) -> Any:
+        version = self._shown_plugin_update_version(getattr(c, "message", None), getattr(c, "data", None))
+        if version:
+            return self.actions.install_plugin(c, plugin_name, background=background, confirmed_version=version)
         return self.actions.install_plugin(c, plugin_name, background=background)
+
+    def update_plugin(self, c: CallbackQuery, arg: Optional[str]) -> Any:
+        plugin_name, _, version = (arg or "").rpartition(":")
+        if not plugin_name or not version:
+            return self.plugin_info_menu(c, arg)
+        return self.actions.install_plugin(c, plugin_name, background=True, confirmed_version=version)
 
     def trial_request(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
         return self.actions.trial_request(c, plugin_name)
@@ -228,11 +240,13 @@ class HubController:
     def restart_cardinal_handler(self, c: CallbackQuery, arg: Optional[str]) -> Any:
         return self.actions.restart_cardinal_handler(c, arg)
 
-    def _run_hub_update(self, msg_obj: Any, action_key: str) -> None:
-        self.actions._run_hub_update(msg_obj, action_key)
+    def _run_hub_update(self, msg_obj: Any, action_key: str, *, confirmed_version: Optional[str] = None) -> None:
+        self.actions._run_hub_update(msg_obj, action_key, confirmed_version=confirmed_version)
 
-    def hub_update_handler(self, c: CallbackQuery, *, background: bool = False) -> Any:
-        return self.actions.hub_update_handler(c, background=background)
+    def hub_update_handler(
+        self, c: CallbackQuery, *, background: bool = False, confirmed_version: Optional[str] = None
+    ) -> Any:
+        return self.actions.hub_update_handler(c, background=background, confirmed_version=confirmed_version)
 
     def hub_command(self, message: Message) -> None:
         self.actions.hub_command(message)
@@ -337,16 +351,30 @@ class HubController:
             self.settings_menu(c)
         return None
 
+    @staticmethod
+    def _shown_plugin_update_version(message: Any, callback_data: Optional[str]) -> Optional[str]:
+        if not callback_data:
+            return None
+        markup = getattr(message, "reply_markup", None)
+        for row in getattr(markup, "keyboard", ()) or ():
+            for button in row:
+                if button.callback_data == callback_data and button.text.startswith("Обновить до "):
+                    return button.text.removeprefix("Обновить до ").strip() or None
+        return None
+
     def remind_handler(self, c: CallbackQuery, pid_ver: Optional[str]) -> Any:
         if not pid_ver:
             return self._alert(c, "Некорректные данные")
+        msg = c.message
+        shown_version = self._shown_plugin_update_version(msg, f"hub:upd:{pid_ver}")
+        if shown_version:
+            pid_ver = f"{pid_ver}_{shown_version}"
         try:
             update_data(lambda d: d.setdefault("notified_updates", {}).__setitem__(pid_ver, time.time() + 86400))
         except OSError as exc:
             return self._alert(c, f"Ошибка сохранения: {exc}")
 
         self._alert(c, "Напоминание отложено на 24 часа")
-        msg = c.message
         if msg is not None:
             try:
                 self.bot.delete_message(msg.chat.id, msg.id)
@@ -429,7 +457,7 @@ def init_cardinal(cardinal: Optional[Cardinal]) -> Optional[HubController]:
         "hub:custom_interval": controller.custom_interval_prompt,
         "hub:environment": controller.environment_menu,
         "hub:update_hub": controller.hub_release_menu,
-        "hub:download_hub": lambda c: controller.hub_update_handler(c, background=True),
+        "hub:download_hub": controller.hub_release_menu,
         "hub:toggle_notify": controller.toggle_notify,
         "hub:toggle_notify_main": lambda c: controller.toggle_notify(c, return_to_main=True),
         "hub:toggle_notify_from_msg": controller.toggle_notify_msg_handler,
@@ -444,7 +472,12 @@ def init_cardinal(cardinal: Optional[Cardinal]) -> Optional[HubController]:
         ("hub:diagnostics:", lambda c, arg: controller.plugin_info_menu(c, arg, view="diagnostics")),
         ("hub:catalog:", controller.catalog_page),
         ("hub:install:", lambda c, arg: controller.install_plugin(c, arg, background=True)),
-        ("hub:upd:", lambda c, arg: controller.install_plugin(c, arg, background=True)),
+        ("hub:upd:", controller.update_plugin),
+        (
+            "hub:download_hub:",
+            lambda c, arg: controller.hub_update_handler(c, background=True, confirmed_version=arg)
+            if arg else controller.hub_release_menu(c),
+        ),
         ("hub:trial:", controller.trial_request),
         ("hub:trial_confirm:", lambda c, arg: controller.trial_confirm(c, arg, background=True)),
         ("hub:delete_confirm:", controller.delete_confirm_handler),

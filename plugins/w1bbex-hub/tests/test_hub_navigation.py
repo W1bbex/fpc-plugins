@@ -146,7 +146,7 @@ def test_card_moves_file_details_to_diagnostics_and_places_status_first() -> Non
     assert "Бесплатный плагин" not in text and "Команда:" not in text
     assert "На диске" not in text
     buttons = [b for row in markup.keyboard for b in row]
-    assert buttons[0].callback_data == "hub:install:autosmm"
+    assert buttons[0].callback_data == "hub:upd:autosmm:1.1"
     assert any(b.text == "Включить" for b in buttons)
     diagnostic, _ = ui.render_plugin_diagnostics(plugin)
     assert "На диске" in diagnostic and "Загружена" in diagnostic

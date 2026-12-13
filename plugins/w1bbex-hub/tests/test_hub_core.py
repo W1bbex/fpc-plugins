@@ -42,6 +42,40 @@ def test_loader_without_build_offers_repair(isolated_hub: Path) -> None:
     assert stub.exists()
 
 
+def test_plugin_download_stops_if_catalog_changed_after_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(installer, "get_plugins", lambda: [{"id": "demo", "latest_version": "2.0"}])
+    download = MagicMock()
+    monkeypatch.setattr(installer, "_fetch_download_response", download)
+
+    ok, detail = installer.download_plugin(make_fake_cardinal(), "demo", None, None, confirmed_version="1.0")
+
+    assert not ok
+    assert "изменилась" in detail
+    download.assert_not_called()
+
+
+def test_python_build_version_is_compared_to_download_metadata() -> None:
+    content = b'VERSION = "1.0"\n'
+    response = SimpleNamespace(
+        content=content,
+        headers={"X-File-SHA256": hashlib.sha256(content).hexdigest(), "X-Plugin-Version": "2.0"},
+    )
+    error, verified = installer._verify_downloaded_content(response, "demo.py", {"latest_version": "2.0"})
+    assert error
+    assert not verified
+
+
+def test_download_version_is_used_when_python_source_has_no_version() -> None:
+    content = b'NAME = "Demo"\n'
+    response = SimpleNamespace(
+        content=content,
+        headers={"X-File-SHA256": hashlib.sha256(content).hexdigest(), "X-Plugin-Version": "2.0"},
+    )
+    error, verified = installer._verify_downloaded_content(response, "demo.py", {})
+    assert error is None
+    assert verified["version"] == "2.0"
+
+
 def test_delete_records_actual_deferred_directory(isolated_hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plugin_dir = isolated_hub / "plugins"
     stub = plugin_dir / "Demo.py"

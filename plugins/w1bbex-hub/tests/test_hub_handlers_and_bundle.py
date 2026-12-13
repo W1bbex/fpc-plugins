@@ -18,6 +18,18 @@ from conftest import REPO_ROOT, make_fake_cardinal
 from src import core, handlers, hub_api, installer, lifecycle, navigation, runtime, storage
 
 
+def test_legacy_update_button_uses_the_version_shown_to_operator(isolated_hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = handlers.HubController(make_fake_cardinal(authorized_users={42}))
+    action = MagicMock()
+    monkeypatch.setattr(controller.actions, "install_plugin", action)
+    button = SimpleNamespace(text="Обновить до 1.0", callback_data="hub:install:demo")
+    call = SimpleNamespace(data=button.callback_data, message=SimpleNamespace(reply_markup=SimpleNamespace(keyboard=[[button]])))
+
+    controller.install_plugin(call, "demo", background=True)
+
+    action.assert_called_once_with(call, "demo", background=True, confirmed_version="1.0")
+
+
 def test_trial_response_preserves_manually_saved_key(isolated_hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
@@ -259,7 +271,8 @@ def test_built_w1bbex_hub_bundle_matches_cardinal_and_server_contracts(tmp_path:
 
     fake_cardinal = make_fake_cardinal(authorized_users={1})
     controller = mod.init_cardinal(fake_cardinal)
-    assert len(fake_cardinal.telegram.cbq_routes) == 34
+    versioned_update = SimpleNamespace(data="hub:download_hub:1.0")
+    assert sum(predicate(versioned_update) for _, predicate in fake_cardinal.telegram.cbq_routes) == 1
     assert len(fake_cardinal.telegram.msg_routes) == 3
     assert callable(mod.BIND_TO_DELETE)
     assert controller is not None

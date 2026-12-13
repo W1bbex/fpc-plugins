@@ -478,7 +478,10 @@ def _verify_downloaded_content(
         return "UUID загруженного плагина не совпадает с записью каталога.", {}
 
     header_ver = str(resp.headers.get("X-Plugin-Version") or resp.headers.get("X-Version") or "").strip()
-    actual_ver = header_ver or str(extracted_meta.get("version") or "").strip()
+    source_ver = str(extracted_meta.get("version") or "").strip()
+    if header_ver and source_ver and header_ver.lstrip("vV") != source_ver.lstrip("vV"):
+        return "Версия в Python-бандле расходится с метаданными загрузки.", {}
+    actual_ver = source_ver or header_ver
     catalog_ver = str((plugin_info or {}).get("latest_version") or "").strip()
     if catalog_ver and actual_ver:
         if actual_ver.lstrip("vV") != catalog_ver.lstrip("vV"):
@@ -488,7 +491,7 @@ def _verify_downloaded_content(
                 {},
             )
 
-    if actual_ver and "version" not in extracted_meta:
+    if actual_ver:
         extracted_meta["version"] = actual_ver
     return None, extracted_meta
 
@@ -709,6 +712,8 @@ def download_plugin(
     plugin_name: str,
     license_key: Optional[str],
     tg_user: Any,
+    *,
+    confirmed_version: Optional[str] = None,
 ) -> tuple[bool, str]:
     """Download, verify, install, and persist metadata for a plugin build (.py, .pyd, .so)."""
     plugin_info = next((x for x in get_plugins() if x.get("id") == plugin_name), None)
@@ -717,6 +722,8 @@ def download_plugin(
         if isinstance(plugin_info, dict)
         else None
     )
+    if confirmed_version is not None and confirmed_version != expected_version:
+        return False, "Версия в каталоге изменилась. Откройте карточку и подтвердите обновление."
     resp, err = _fetch_download_response(
         cardinal,
         plugin_name,
@@ -738,6 +745,9 @@ def download_plugin(
     verify_err, verified_meta = _verify_downloaded_content(resp, filename, plugin_info)
     if verify_err:
         return False, verify_err
+    catalog_hash = (plugin_info or {}).get("sha256")
+    if confirmed_version is not None and not verified_meta.get("version") and not catalog_hash:
+        return False, "Загрузка не подтвердила выбранную версию плагина."
 
     (
         plugin_label,
@@ -835,7 +845,9 @@ def validate_hub_source(raw_bytes: bytes, content_type: str = "") -> tuple[bool,
     return True, ""
 
 
-def download_and_update_hub(target_path: Optional[str] = None, *, force: bool = False) -> tuple[bool, str]:
+def download_and_update_hub(
+    target_path: Optional[str] = None, *, force: bool = False, confirmed_version: Optional[str] = None
+) -> tuple[bool, str]:
     """Download latest W1bbexHub.py, validate syntax/metadata, and write atomically."""
     try:
         resp = requests.get(f"{API_BASE}/download_client", timeout=15, proxies=NO_PROXY)
@@ -880,6 +892,8 @@ def download_and_update_hub(target_path: Optional[str] = None, *, force: bool = 
     except Exception:
         new_version = None
 
+    if confirmed_version is not None and (new_version or "").lstrip("vV") != confirmed_version.lstrip("vV"):
+        return False, "Версия Hub изменилась. Снова откройте описание релиза и подтвердите обновление."
     if not force and new_version and is_newer_version(VERSION, new_version):
         return False, f"Скачанная версия Hub ({new_version}) старее текущей ({VERSION})."
 

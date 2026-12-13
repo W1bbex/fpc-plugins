@@ -233,7 +233,7 @@ def _append_primary_action_buttons(kb: KeyboardBuilder, state: dict[str, Any], p
         kb.row(Btn("Перезапустить Cardinal", f"hub:restart:{state['restart_action']}:{pid}", style="success", icon="refresh"))
         return
     if state["has_update"] and (state["installed_entry"] or status == "manual"):
-        kb.row(Btn(f"Обновить до {latest}", f"hub:install:{pid}", style="success", icon="download"))
+        kb.row(Btn(f"Обновить до {latest}", f"hub:upd:{pid}:{latest}", style="success", icon="download"))
     elif status == "broken_files":
         kb.row(Btn("Восстановить плагин", f"hub:install:{pid}", style="primary", icon="refresh"))
     elif status in {"active", "manual"} and state.get("loaded_enabled") and format_primary_command(commands):

@@ -202,6 +202,7 @@ class HubActions:
         *,
         background: bool = False,
         catalog: Optional[list[dict[str, Any]]] = None,
+        confirmed_version: Optional[str] = None,
     ) -> None:
         def _can_edit() -> bool:
             return not background or not STOP_EVENT.is_set()
@@ -234,7 +235,8 @@ class HubActions:
                     msg_obj.chat.id,
                     msg_obj.id,
                 )
-            success, msg = installer.download_plugin(self._hub.cardinal, plugin_name, key, c.from_user)
+            version_kwargs = {"confirmed_version": confirmed_version} if confirmed_version is not None else {}
+            success, msg = installer.download_plugin(self._hub.cardinal, plugin_name, key, c.from_user, **version_kwargs)
             if success:
                 after_installed = load_data().get("installed")
                 after_entry = after_installed.get(plugin_name) if isinstance(after_installed, dict) else None
@@ -249,7 +251,9 @@ class HubActions:
                     expected_uuid=str((plugin_info or {}).get("uuid") or ""),
                 )
 
-            text, kb = render_install_result(plugin_name, plugin_label, success, msg, is_update=was_installed)
+            text, kb = render_install_result(
+                plugin_name, plugin_label, success, msg, is_update=was_installed, confirmed_version=confirmed_version
+            )
             if _can_edit():
                 self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         except Exception:
@@ -268,7 +272,9 @@ class HubActions:
         finally:
             self._hub._end_action(action_key)
 
-    def install_plugin(self, c: CallbackQuery, plugin_name: Optional[str], *, background: bool = False) -> Any:
+    def install_plugin(
+        self, c: CallbackQuery, plugin_name: Optional[str], *, background: bool = False, confirmed_version: Optional[str] = None
+    ) -> Any:
         if not plugin_name:
             return self._hub._alert(c, "Некорректный идентификатор плагина")
         msg_obj = getattr(c, "message", None)
@@ -279,6 +285,7 @@ class HubActions:
         if not self._hub._try_begin_action(action_key):
             return self._hub._alert(c, "Операция над плагином уже выполняется · подождите")
 
+        version_kwargs = {"confirmed_version": confirmed_version} if confirmed_version is not None else {}
         if background:
             with CACHE_LOCK:
                 cached = PLUGINS_CACHE.get("items")
@@ -292,7 +299,7 @@ class HubActions:
             worker = threading.Thread(
                 target=self._hub._run_install_plugin,
                 args=(c, plugin_name, msg_obj, action_key),
-                kwargs={"background": True},
+                kwargs={"background": True, **version_kwargs},
                 name=f"hub-install-{plugin_name}",
                 daemon=True,
             )
@@ -320,7 +327,7 @@ class HubActions:
             self._hub._end_action(action_key)
             raise
 
-        self._hub._run_install_plugin(c, plugin_name, msg_obj, action_key, background=False, catalog=catalog)
+        self._hub._run_install_plugin(c, plugin_name, msg_obj, action_key, background=False, catalog=catalog, **version_kwargs)
         return CB_ANSWERED
 
     def trial_request(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
@@ -592,10 +599,13 @@ class HubActions:
         installer.trigger_cardinal_restart()
         return CB_ANSWERED
 
-    def _run_hub_update(self, msg_obj: Any, action_key: str) -> None:
+    def _run_hub_update(self, msg_obj: Any, action_key: str, *, confirmed_version: Optional[str] = None) -> None:
         try:
             self._hub._edit_html("<i>Скачивание обновления Hub...</i>", msg_obj.chat.id, msg_obj.id)
-            ok, message = installer.download_and_update_hub()
+            if confirmed_version is None:
+                ok, message = installer.download_and_update_hub()
+            else:
+                ok, message = installer.download_and_update_hub(confirmed_version=confirmed_version)
             if ok:
                 disk_ver = None
                 if PATHS.hub_file and os.path.isfile(PATHS.hub_file):
@@ -625,7 +635,9 @@ class HubActions:
         finally:
             self._hub._end_action(action_key)
 
-    def hub_update_handler(self, c: CallbackQuery, *, background: bool = False) -> Any:
+    def hub_update_handler(
+        self, c: CallbackQuery, *, background: bool = False, confirmed_version: Optional[str] = None
+    ) -> Any:
         msg_obj = getattr(c, "message", None)
         if msg_obj is None:
             return self._hub._alert(c, "Сообщение устарело. Откройте /hub заново.")
@@ -637,16 +649,18 @@ class HubActions:
         except Exception:
             logger.debug("Early callback ack failed for hub_update_handler", exc_info=True)
 
+        version_kwargs = {"confirmed_version": confirmed_version} if confirmed_version is not None else {}
         if background:
             threading.Thread(
                 target=self._hub._run_hub_update,
                 args=(msg_obj, action_key),
+                kwargs=version_kwargs,
                 name="hub-self-update",
                 daemon=True,
             ).start()
             return CB_ANSWERED
 
-        self._hub._run_hub_update(msg_obj, action_key)
+        self._hub._run_hub_update(msg_obj, action_key, **version_kwargs)
         return CB_ANSWERED
 
     def hub_command(self, message: Message) -> None:
