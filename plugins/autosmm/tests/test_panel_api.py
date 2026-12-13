@@ -466,3 +466,35 @@ class PanelApiHardeningTests(unittest.TestCase):
             bal_bad = panel_api._get_panel_balance_for_risk_check(1)
         self.assertFalse(bal_bad["ok"])
 
+    def test_batch_entry_rate_limited_and_transient_errors_stay_soft(self):
+        from src.core import panel_status_parser
+
+        rate_res = panel_status_parser._build_status_result_from_entry({"error": "Too many requests"})
+        self.assertFalse(rate_res["ok"])
+        self.assertEqual(rate_res["error"], "rate_limited")
+
+        status_rate_res = panel_status_parser._build_status_result_from_entry({"status": "Rate limit exceeded"})
+        self.assertFalse(status_rate_res["ok"])
+        self.assertEqual(status_rate_res["error"], "rate_limited")
+
+        timeout_res = panel_status_parser._build_status_result_from_entry({"error": "Gateway timeout"})
+        self.assertFalse(timeout_res["ok"])
+        self.assertEqual(timeout_res["error"], "timeout")
+
+    def test_transport_error_balance_note_distinguishes_increase_and_zero_delta(self):
+        inc_note, inc_code = panel_errors._build_transport_error_balance_note(
+            {"ok": True, "balance": 100.0, "currency": "RUB"},
+            {"ok": True, "balance": 115.5, "currency": "RUB"},
+        )
+        self.assertEqual(inc_code, "manual_check_balance_increased")
+        self.assertIn("+15.50 RUB", inc_note)
+        self.assertIn("Баланс увеличился", inc_note)
+        self.assertNotIn("Разница: 0", inc_note)
+
+        same_note, same_code = panel_errors._build_transport_error_balance_note(
+            {"ok": True, "balance": 100.0, "currency": "RUB"},
+            {"ok": True, "balance": 100.0, "currency": "RUB"},
+        )
+        self.assertEqual(same_code, "manual_check_balance_unchanged")
+        self.assertIn("Разница: 0", same_note)
+

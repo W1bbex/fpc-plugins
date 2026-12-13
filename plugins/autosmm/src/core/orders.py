@@ -332,6 +332,10 @@ def _apply_status_result(
         _send_completion_notification_if_needed(c, order_record)
     elif mapped_status == "partial":
         _send_manual_check_alert_once(order_record, "заказ выполнен частично (partial)")
+    elif mapped_status == "fail":
+        _send_manual_check_alert_once(order_record, "панель вернула ошибку выполнения заказа (fail)")
+    elif mapped_status == "canceled":
+        _send_manual_check_alert_once(order_record, "заказ отменён на панели (canceled)")
     elif mapped_status == "unknown":
         _send_manual_check_alert_once(order_record, "не удалось подтвердить состояние заказа")
 

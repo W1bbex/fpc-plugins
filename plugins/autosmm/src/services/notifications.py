@@ -419,13 +419,13 @@ def _send_lot_match_manual_alert(
     resolve_result: Dict[str, Any],
     *,
     state: Optional[rt.AppState] = None,
-) -> None:
+) -> bool:
     """Alert admin chat when incoming order description matches zero or multiple lots."""
     target_state = state if state is not None else rt.STATE
     cfg = load_config()
     notification_chat_id = cfg.get("notification_chat_id")
     if not notification_chat_id or target_state.bot is None:
-        return
+        return False
 
     error_code = str(resolve_result.get("error") or "unknown")
     if error_code == "ambiguous_match":
@@ -462,7 +462,7 @@ def _send_lot_match_manual_alert(
             "проверьте привязки лотов вручную.",
         ]
 
-    send_tg_notification(notification_chat_id, "\n".join(lines))
+    return bool(send_tg_notification(notification_chat_id, "\n".join(lines)))
 
 
 def _send_transport_error_after_add_alert(
@@ -475,12 +475,12 @@ def _send_transport_error_after_add_alert(
     primary_detail: Any,
     balance_before: Optional[Dict[str, Any]] = None,
     balance_after: Optional[Dict[str, Any]] = None,
-) -> None:
+) -> bool:
     """Alert admin chat after a transport error during panel order submission."""
     cfg = load_config()
     notification_chat_id = cfg.get("notification_chat_id")
     if not notification_chat_id:
-        return
+        return False
 
     balance_note, _risk_code = _build_transport_error_balance_note(balance_before, balance_after)
     text_ = (
@@ -498,4 +498,4 @@ def _send_transport_error_after_add_alert(
         "Refund и резервная панель заблокированы.\n"
         "Проверьте панель вручную."
     )
-    send_tg_notification(notification_chat_id, text_)
+    return bool(send_tg_notification(notification_chat_id, text_))

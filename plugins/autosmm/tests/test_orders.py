@@ -1462,3 +1462,60 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                     self.assertEqual(stored["panel_status"], "manual_check")
                     self.assertEqual(stored["status_stop_reason"], "panel_mismatch")
 
+    def test_terminal_panel_errors_fail_and_canceled_alert_seller_without_refund(self):
+        from src.storage import db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            db_path = tmp_dir / "autosmm.db"
+            cfg_path = tmp_dir / "auto_lots.json"
+            bak_path = tmp_dir / "auto_lots.json.bak"
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+            ):
+                storage.save_config({"services": {"1": {"api_url": "https://p.example/api/v2", "api_key": "K1"}}})
+                rec_fail = db_orders.upsert_order(
+                    801,
+                    "FP-TERM-FAIL",
+                    9101,
+                    "pending",
+                    10.0,
+                    "https://t.me/f1",
+                    100,
+                    1,
+                    funpay_status="open",
+                )
+                rec_canceled = db_orders.upsert_order(
+                    802,
+                    "FP-TERM-CANCELED",
+                    9102,
+                    "pending",
+                    10.0,
+                    "https://t.me/f2",
+                    100,
+                    1,
+                    funpay_status="open",
+                )
+                fake_c = SimpleNamespace(account=SimpleNamespace(refund=mock.Mock()))
+                with mock.patch.object(orders, "_send_manual_check_alert_once") as alert_mock:
+                    orders._apply_status_result(
+                        fake_c,
+                        dict(rec_fail),
+                        {"ok": True, "status": "fail", "charge": None, "currency": None},
+                        request_seq=10,
+                    )
+                    orders._apply_status_result(
+                        fake_c,
+                        dict(rec_canceled),
+                        {"ok": True, "status": "canceled", "charge": None, "currency": None},
+                        request_seq=11,
+                    )
+                fake_c.account.refund.assert_not_called()
+                self.assertEqual(alert_mock.call_count, 2)
+                self.assertIn("fail", alert_mock.call_args_list[0].args[1])
+                self.assertIn("canceled", alert_mock.call_args_list[1].args[1])
+                self.assertEqual(db_orders.get_order("FP-TERM-FAIL")["status"], "fail")
+                self.assertEqual(db_orders.get_order("FP-TERM-CANCELED")["status"], "canceled")
+

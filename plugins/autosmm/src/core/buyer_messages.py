@@ -61,10 +61,27 @@ BUYER_ADD_TRANSPORT_MANUAL_TEXT = """Автоматическая обработ
 Продавец уведомлён и проверит его вручную.
 
 Пожалуйста, не отправляйте ссылку повторно, чтобы не создать дубль."""
+BUYER_ADD_TRANSPORT_MANUAL_UNNOTIFIED_TEXT = """Автоматическая обработка временно остановлена.
+
+Ваш заказ не потерян, но автоматическое уведомление продавца не настроено.
+Пожалуйста, напишите продавцу в чат и не отправляйте ссылку повторно, чтобы не создать дубль."""
 BUYER_LOT_MATCH_MANUAL_TEXT = """Автоматическая обработка временно остановлена.
 
 Ваш заказ не потерян.
 Продавец уведомлён и проверит его вручную."""
+BUYER_LOT_MATCH_MANUAL_UNNOTIFIED_TEXT = """Автоматическая обработка временно остановлена.
+
+Ваш заказ не потерян, но автоматическое уведомление продавца не настроено.
+Пожалуйста, напишите продавцу в чат."""
+
+
+def get_buyer_manual_check_text(*, kind: str, seller_notified: bool) -> str:
+    """Return buyer manual-check notice matching whether seller TG alert actually succeeded."""
+    if kind == "add_transport":
+        return BUYER_ADD_TRANSPORT_MANUAL_TEXT if seller_notified else BUYER_ADD_TRANSPORT_MANUAL_UNNOTIFIED_TEXT
+    if kind == "lot_match":
+        return BUYER_LOT_MATCH_MANUAL_TEXT if seller_notified else BUYER_LOT_MATCH_MANUAL_UNNOTIFIED_TEXT
+    raise ValueError(f"Unsupported manual check text kind: {kind}")
 
 def split_message_by_lines(text, max_lines: int = 18) -> List[str]:
     max_lines = max(1, int(max_lines or 18))

@@ -43,6 +43,7 @@ from .buyer_delivery import _deliver_welcome_prompt, _resolve_buyer_chat_target
 from .buyer_flow import _handle_buyer_flow_message
 from .buyer_messages import (
     BUYER_LOT_MATCH_MANUAL_TEXT,
+    BUYER_LOT_MATCH_MANUAL_UNNOTIFIED_TEXT,
     ORDER_NOT_FOUND_TEXT,
     _format_buyer_lot_title,
     _format_buyer_progress,
@@ -320,9 +321,13 @@ def _handle_unmatched_order(
         status_stop_reason=stop_reason,
         updated_at=_now_str(),
     )
-    _send_lot_match_manual_alert(order_id, order_desc, lot_result)
+    seller_notified = bool(_send_lot_match_manual_alert(order_id, order_desc, lot_result))
     if _normalize_chat_id(buyer_chat_id) is not None:
-        _send_buyer_message(c, buyer_chat_id, BUYER_LOT_MATCH_MANUAL_TEXT)
+        _send_buyer_message(
+            c,
+            buyer_chat_id,
+            BUYER_LOT_MATCH_MANUAL_TEXT if seller_notified else BUYER_LOT_MATCH_MANUAL_UNNOTIFIED_TEXT,
+        )
     else:
         logger.warning("UNMATCHED ORDER BUYER MESSAGE SKIPPED: missing buyer_chat_id for order=#%s", order_id)
 

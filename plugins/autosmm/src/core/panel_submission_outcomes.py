@@ -26,6 +26,7 @@ from ..storage.storage import (
 )
 from .buyer_messages import (
     BUYER_ADD_TRANSPORT_MANUAL_TEXT,
+    BUYER_ADD_TRANSPORT_MANUAL_UNNOTIFIED_TEXT,
     _render_template,
     _send_buyer_message,
 )
@@ -103,23 +104,31 @@ def mark_persist_failure_after_add(
         panel_uid=panel_uid,
     )
 
+    seller_notified = False
     try:
-        resolved_chat_id = _normalize_chat_id(buyer_chat_id)
-        if resolved_chat_id is not None:
-            _send_buyer_message(c, resolved_chat_id, BUYER_ADD_TRANSPORT_MANUAL_TEXT)
-    except Exception as buyer_ex:
-        rt.logger.warning(f"Не удалось отправить buyer manual text по persist-failure #{order_id_str}: {buyer_ex}")
-
-    try:
-        _send_admin_order_alert(
-            order_id_funpay=order_id_str,
-            reason=f"ошибка сохранения заказа после успешного создания на панели #{resolved_service_number} (panel_order_id={panel_order_id}): {exc}",
-            bot_action="повторное создание заказа заблокировано, заказ переведён на ручную проверку",
-            action=f"проверьте заказ #{panel_order_id} на панели #{resolved_service_number} и занесите данные вручную",
-            title="⚠️ Сбой сохранения после создания заказа на панели",
+        seller_notified = bool(
+            _send_admin_order_alert(
+                order_id_funpay=order_id_str,
+                reason=f"ошибка сохранения заказа после успешного создания на панели #{resolved_service_number} (panel_order_id={panel_order_id}): {exc}",
+                bot_action="повторное создание заказа заблокировано, заказ переведён на ручную проверку",
+                action=f"проверьте заказ #{panel_order_id} на панели #{resolved_service_number} и занесите данные вручную",
+                title="⚠️ Сбой сохранения после создания заказа на панели",
+            )
         )
     except Exception as alert_ex:
         rt.logger.warning(f"Не удалось отправить admin alert по persist-failure #{order_id_str}: {alert_ex}")
+
+    try:
+        resolved_chat_id = _normalize_chat_id(buyer_chat_id)
+        if resolved_chat_id is not None:
+            buyer_text = (
+                BUYER_ADD_TRANSPORT_MANUAL_TEXT
+                if seller_notified
+                else BUYER_ADD_TRANSPORT_MANUAL_UNNOTIFIED_TEXT
+            )
+            _send_buyer_message(c, resolved_chat_id, buyer_text)
+    except Exception as buyer_ex:
+        rt.logger.warning(f"Не удалось отправить buyer manual text по persist-failure #{order_id_str}: {buyer_ex}")
 
 
 def send_buyer_order_confirmation(
@@ -368,27 +377,38 @@ def handle_transport_error_after_add(
                 fallback_service_number=service_number,
             )
 
-    try:
-        resolved_chat_id = _normalize_chat_id(buyer_chat_id)
-        if resolved_chat_id is not None:
-            _send_buyer_message(c, resolved_chat_id, BUYER_ADD_TRANSPORT_MANUAL_TEXT)
-    except Exception as ex:
-        rt.logger.warning(f"Не удалось отправить buyer manual text по transport-error #{order_id_str}: {ex}")
-
-    def _emit_alert(resolved_after: Optional[Dict[str, Any]], alert_service_number: Any) -> None:
-        _send_transport_error_after_add_alert(
-            order_id_funpay=order_id_str,
-            service_number=alert_service_number,
-            service_id=service_id,
-            real_amount=real_amount,
-            link_=link_,
-            primary_error=primary_error,
-            primary_detail=primary_detail,
-            balance_before=balance_before,
-            balance_after=resolved_after,
+    def _emit_alert(resolved_after: Optional[Dict[str, Any]], alert_service_number: Any) -> bool:
+        return bool(
+            _send_transport_error_after_add_alert(
+                order_id_funpay=order_id_str,
+                service_number=alert_service_number,
+                service_id=service_id,
+                real_amount=real_amount,
+                link_=link_,
+                primary_error=primary_error,
+                primary_detail=primary_detail,
+                balance_before=balance_before,
+                balance_after=resolved_after,
+            )
         )
 
+    def _notify_buyer_manual(seller_notified: bool) -> None:
+        try:
+            resolved_chat_id = _normalize_chat_id(buyer_chat_id)
+            if resolved_chat_id is not None:
+                buyer_text = (
+                    BUYER_ADD_TRANSPORT_MANUAL_TEXT
+                    if seller_notified
+                    else BUYER_ADD_TRANSPORT_MANUAL_UNNOTIFIED_TEXT
+                )
+                _send_buyer_message(c, resolved_chat_id, buyer_text)
+        except Exception as ex:
+            rt.logger.warning(f"Не удалось отправить buyer manual text по transport-error #{order_id_str}: {ex}")
+
     if wait_before_balance_check and balance_after is None:
+        has_notification_chat = bool(load_config().get("notification_chat_id"))
+        _notify_buyer_manual(has_notification_chat)
+
         def _delayed_risk_alert() -> None:
             resolved_after = None
             alert_num = resolved_service_number
@@ -423,5 +443,6 @@ def handle_transport_error_after_add(
         worker.start()
         return worker
 
-    _emit_alert(balance_after, resolved_service_number)
+    seller_notified = _emit_alert(balance_after, resolved_service_number)
+    _notify_buyer_manual(seller_notified)
     return None

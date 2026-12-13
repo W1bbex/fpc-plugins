@@ -60,13 +60,38 @@ def _build_status_result_from_entry(entry: Any) -> Dict:
         }
 
     mapped_error = _map_panel_status_from_text(text_)
-    if mapped_error in ("unsupported_action", "service_inactive", "insufficient_funds", "user_inactive"):
+    if mapped_error in (
+        "rate_limited",
+        "unsupported_action",
+        "service_inactive",
+        "insufficient_funds",
+        "user_inactive",
+    ):
         return {
             "ok": False,
             "error": mapped_error,
             "detail": text_ or mapped_error,
             "raw": entry,
         }
+
+    if isinstance(entry, dict) and entry.get("status") is None and entry.get("error") is not None:
+        err_haystack = _stringify_for_matching(entry.get("error")).strip().lower()
+        transient_error: Optional[str] = None
+        if any(tok in err_haystack for tok in ("timeout", "timed out")):
+            transient_error = "timeout"
+        elif any(tok in err_haystack for tok in ("network_error", "connection", "temporarily unavailable")):
+            transient_error = "network_error"
+        elif any(tok in err_haystack for tok in ("http_error", "bad gateway", "service unavailable", "gateway timeout")):
+            transient_error = "http_error"
+        elif "invalid_json" in err_haystack:
+            transient_error = "invalid_json"
+        if transient_error is not None:
+            return {
+                "ok": False,
+                "error": transient_error,
+                "detail": text_ or transient_error,
+                "raw": entry,
+            }
 
     if isinstance(entry, dict):
         status_value = entry.get("status")

@@ -125,6 +125,7 @@ class BuyerFlowTests(unittest.TestCase):
             selection = {}
             cfg = {
                 "fallback_enabled": True,
+                "notification_chat_id": 999,
                 "services": {
                     "1": {"api_url": "https://p1.example/api/v2", "api_key": "k1", "name": "P1"},
                     "2": {"api_url": "https://p2.example/api/v2", "api_key": "k2", "name": "P2"},
@@ -153,6 +154,7 @@ class BuyerFlowTests(unittest.TestCase):
                 mock.patch.object(rt.STATE, "waiting_for_link", waiting),
                 mock.patch.object(rt.STATE, "buyer_order_selection", selection),
                 mock.patch.object(panel_submission, "load_config", return_value=cfg),
+                mock.patch.object(panel_submission_outcomes, "load_config", return_value=cfg),
                 mock.patch.object(panel_submission, "send_order_to_service", side_effect=fake_send),
                 mock.patch.object(
                     panel_submission,
@@ -232,6 +234,7 @@ class BuyerFlowTests(unittest.TestCase):
                 mock.patch.object(rt.STATE, "waiting_for_link", waiting),
                 mock.patch.object(rt.STATE, "buyer_order_selection", selection),
                 mock.patch.object(panel_submission, "load_config", return_value=cfg),
+                mock.patch.object(panel_submission_outcomes, "load_config", return_value=cfg),
                 mock.patch.object(panel_submission, "send_order_to_service", side_effect=fake_add),
                 mock.patch.object(
                     panel_submission,
@@ -294,6 +297,7 @@ class BuyerFlowTests(unittest.TestCase):
                 mock.patch.object(rt.STATE, "waiting_for_link", {}),
                 mock.patch.object(rt.STATE, "buyer_order_selection", {}),
                 mock.patch.object(panel_submission, "load_config", return_value=cfg),
+                mock.patch.object(panel_submission_outcomes, "load_config", return_value=cfg),
                 mock.patch.object(panel_submission, "send_order_to_service", side_effect=fake_add),
                 mock.patch.object(
                     panel_submission,
@@ -349,6 +353,7 @@ class BuyerFlowTests(unittest.TestCase):
             db_path = Path(tmp) / "autosmm.db"
             cfg = {
                 "fallback_enabled": True,
+                "notification_chat_id": 999,
                 "services": {
                     "1": {"api_url": "https://p1.example/api/v2", "api_key": "k1", "name": "P1"},
                     "2": {"api_url": "https://p2.example/api/v2", "api_key": "k2", "name": "P2"},
@@ -385,6 +390,7 @@ class BuyerFlowTests(unittest.TestCase):
                 mock.patch.object(rt.STATE, "waiting_for_link", {}),
                 mock.patch.object(rt.STATE, "buyer_order_selection", {}),
                 mock.patch.object(panel_submission, "load_config", return_value=cfg),
+                mock.patch.object(panel_submission_outcomes, "load_config", return_value=cfg),
                 mock.patch.object(panel_submission, "send_order_to_service", side_effect=fake_add),
                 mock.patch.object(
                     panel_submission,
@@ -1506,3 +1512,84 @@ class BuyerFlowEdgeTests(unittest.TestCase):
                 self.assertEqual(stored["id_zakaz"], 998877)
                 self.assertEqual(notify_mock.call_args.kwargs["service_number"], 3)
                 self.assertEqual(bal_mock.call_args.args[0], 3)
+
+    def test_manual_check_buyer_text_reflects_actual_seller_notification_delivery(self):
+        from src.core import funpay_events
+        from src.services import notifications
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            db_path = tmp_dir / "autosmm.db"
+            cfg_path = tmp_dir / "auto_lots.json"
+            bak_path = tmp_dir / "auto_lots.json.bak"
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                mock.patch.object(rt.STATE, "bot", SimpleNamespace(send_message=mock.Mock())),
+            ):
+                # 1. Missing notification_chat_id -> alerts return False & buyer receives honest unnotified prompt
+                storage.save_config({"notification_chat_id": None, "services": {"1": {"api_url": "https://p.example/api/v2", "api_key": "K1"}}})
+                self.assertFalse(
+                    notifications._send_lot_match_manual_alert("FP-NOCHAT-1", "Desc", {"error": "not_found"})
+                )
+                self.assertFalse(
+                    notifications._send_transport_error_after_add_alert(
+                        "FP-NOCHAT-2", 1, 10, 100, "https://t.me/x", "timeout", "detail"
+                    )
+                )
+
+                buyer_sent = []
+                fake_c = SimpleNamespace()
+                ambiguous_res = {
+                    "error": "ambiguous_match",
+                    "matches": [{"lot_key": "lot_1", "name": "L1"}, {"lot_key": "lot_2", "name": "L2"}],
+                }
+                with mock.patch.object(funpay_events, "_send_buyer_message", side_effect=lambda *a: buyer_sent.append(a[2])):
+                    funpay_events._handle_unmatched_order(
+                        fake_c,
+                        "FP-UNMATCH-1",
+                        "Ambiguous lot",
+                        10.0,
+                        1,
+                        501,
+                        601,
+                        "buyer",
+                        ambiguous_res,
+                    )
+                self.assertEqual(buyer_sent[-1], buyer_messages.BUYER_LOT_MATCH_MANUAL_UNNOTIFIED_TEXT)
+
+                with mock.patch.object(panel_submission_outcomes, "_send_buyer_message", side_effect=lambda *a: buyer_sent.append(a[2])):
+                    panel_submission_outcomes.handle_transport_error_after_add(
+                        fake_c,
+                        "FP-TR-NOCHAT",
+                        502,
+                        1,
+                        10,
+                        100,
+                        "https://t.me/x",
+                        "timeout",
+                        "timed out",
+                        wait_before_balance_check=False,
+                    )
+                self.assertEqual(buyer_sent[-1], buyer_messages.BUYER_ADD_TRANSPORT_MANUAL_UNNOTIFIED_TEXT)
+
+                # 2. Configured chat & successful send -> buyer receives Seller Notified message
+                storage.save_config({"notification_chat_id": 12345, "services": {"1": {"api_url": "https://p.example/api/v2", "api_key": "K1"}}})
+                with (
+                    mock.patch.object(notifications, "send_tg_notification", return_value=True),
+                    mock.patch.object(panel_submission_outcomes, "_send_buyer_message", side_effect=lambda *a: buyer_sent.append(a[2])),
+                ):
+                    panel_submission_outcomes.handle_transport_error_after_add(
+                        fake_c,
+                        "FP-TR-OKCHAT",
+                        503,
+                        1,
+                        10,
+                        100,
+                        "https://t.me/x",
+                        "timeout",
+                        "timed out",
+                        wait_before_balance_check=False,
+                    )
+                self.assertEqual(buyer_sent[-1], buyer_messages.BUYER_ADD_TRANSPORT_MANUAL_TEXT)

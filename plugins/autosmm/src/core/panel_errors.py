@@ -439,9 +439,10 @@ def _build_transport_error_balance_note(
             before_val = None
             after_val = None
         if before_val is not None and after_val is not None and math.isfinite(before_val) and math.isfinite(after_val):
+            currency_code = str(balance_after.get("currency") or "").upper()
             delta = after_val - before_val
-            delta_text = f"{delta:.2f} {str(balance_after.get('currency') or '').upper()}".strip()
             if after_val < before_val:
+                delta_text = f"{delta:.2f} {currency_code}".strip()
                 note = (
                     f"Баланс до запроса: {before_text}\n"
                     f"Баланс после ошибки: {after_text}\n"
@@ -450,6 +451,16 @@ def _build_transport_error_balance_note(
                     "Баланс — не доказательство создания заказа, а только признак риска."
                 )
                 return note, "high_risk_balance_decreased"
+            if after_val > before_val:
+                delta_text = f"+{delta:.2f} {currency_code}".strip()
+                note = (
+                    f"Баланс до запроса: {before_text}\n"
+                    f"Баланс после ошибки: {after_text}\n"
+                    f"Разница: {delta_text}\n\n"
+                    "Баланс увеличился, но transport-error не позволяет безопасно продолжить автоматически.\n"
+                    "Баланс — не доказательство отсутствия заказа, а только признак риска."
+                )
+                return note, "manual_check_balance_increased"
             note = (
                 f"Баланс до запроса: {before_text}\n"
                 f"Баланс после ошибки: {after_text}\n"
