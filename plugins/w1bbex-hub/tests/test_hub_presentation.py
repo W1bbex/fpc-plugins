@@ -13,6 +13,17 @@ from src.ui.kit import Btn, KeyboardBuilder, has_custom_button_icons, has_styled
 from test_hub_navigation import callback
 
 
+def test_post_restart_report_hides_open_button_for_disabled_plugin() -> None:
+    text, keyboard = ui.render_post_restart_report(
+        {"action": "install", "plugin_id": "demo"},
+        {"loaded_version": "1.0", "needs_restart": False, "status_code": "disabled", "commands": [("demo", "Demo")]},
+        runtime.VERSION,
+        False,
+    )
+    assert "отключён" in text
+    assert all(button.callback_data != "hub:open:demo" for row in keyboard.keyboard for button in row)
+
+
 @pytest.mark.parametrize("first_failure", ["emoji", "style"])
 def test_telegram_icon_and_color_fallbacks_are_independent(first_failure: str) -> None:
     markup = KeyboardBuilder().row(

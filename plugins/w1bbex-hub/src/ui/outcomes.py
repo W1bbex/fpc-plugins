@@ -245,13 +245,17 @@ def render_post_restart_report(
         loaded_ver = state.get("loaded_version")
         if loaded_ver and not state.get("needs_restart"):
             card = CardBuilder(tg_icon("check"), f"Cardinal перезапущен · {pname} v{loaded_ver}")
-            cmd_lines = format_command_lines(state.get("commands") or [])
+            enabled = state.get("status_code") != "disabled"
+            commands = (state.get("commands") or []) if enabled else []
+            cmd_lines = format_command_lines(commands)
             if cmd_lines:
                 card.tree("<b>Доступные команды</b>", cmd_lines)
-            else:
+            elif enabled:
                 card.paragraph(f"Плагин {bold(pname)} успешно загружен и готов к работе.")
+            else:
+                card.paragraph(f"Плагин {bold(pname)} отключён в Cardinal.")
 
-            primary_cmd = format_primary_command(state.get("commands") or [])
+            primary_cmd = format_primary_command(commands)
             if primary_cmd:
                 kb.row(Btn(f"Открыть {pname} ({primary_cmd})", f"hub:open:{pid}", style="success"))
 
