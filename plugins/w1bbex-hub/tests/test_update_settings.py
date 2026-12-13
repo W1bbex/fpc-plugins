@@ -85,7 +85,7 @@ def test_scheduler_uses_saved_interval(isolated_hub, monkeypatch):
 
 def test_manual_check_works_with_both_settings_off_and_displays_results(isolated_hub, monkeypatch):
     storage.save_data({"auto_check_updates": False, "notify_updates": False})
-    monkeypatch.setattr(navigation, "fetch_release_notes", lambda: ("99.0", "notes"))
+    monkeypatch.setattr(navigation, "fetch_release_notes", lambda *, force_refresh: ("99.0", "notes"))
     monkeypatch.setattr(navigation, "catalog_status", lambda: {"available": True})
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
@@ -103,6 +103,28 @@ def test_manual_check_works_with_both_settings_off_and_displays_results(isolated
     text = cardinal.telegram.bot.edit_message_text.call_args.args[0]
     assert "99.0" in text and "AutoSMM" in text
     cardinal.telegram.bot.send_message.assert_not_called()
+
+
+def test_manual_check_preserves_newer_known_release_when_fetch_returns_older(isolated_hub, monkeypatch):
+    controller = handlers.HubController(make_fake_cardinal(authorized_users={42}))
+    controller._menu_background.version = ("99.0", True)
+    monkeypatch.setattr(navigation, "fetch_release_notes", lambda *, force_refresh: (runtime.VERSION, None))
+    monkeypatch.setattr(navigation, "catalog_status", lambda: {"available": True})
+    monkeypatch.setattr(controller, "_states", lambda **kwargs: ([], {}))
+    done = threading.Event()
+    rendered = []
+
+    def edit(text, *args, **kwargs):
+        rendered.append(text)
+        if "99.0" in text:
+            done.set()
+
+    monkeypatch.setattr(controller, "_edit_html", edit)
+    controller.check_updates_menu(callback())
+
+    assert done.wait(2)
+    assert "99.0" in rendered[-1]
+    assert controller._menu_background.version == ("99.0", True)
 
 
 def test_cold_catalog_loads_when_auto_check_off_and_failed_fetch_does_not_freeze_ttl(

@@ -443,20 +443,23 @@ class HubNavigation:
 
             def check() -> None:
                 try:
-                    latest, _ = fetch_release_notes()
+                    latest, _ = fetch_release_notes(force_refresh=True)
                     states, _ = self._hub._states(force_refresh=True)
                     available = bool(catalog_status()["available"])
-                    newer = bool(latest and is_newer_version(latest, VERSION))
+                    with background.lock:
+                        previous, _ = background.version or (None, False)
+                        if previous and (not latest or is_newer_version(previous, latest)):
+                            latest = previous
+                        newer = bool(latest and is_newer_version(latest, VERSION))
+                        if latest:
+                            background.version = (latest, newer)
+                            background.checked = time.monotonic()
                     updates = (
                         [state for state in states if state.get("has_update") and not state.get("needs_restart")]
                         if available
                         else []
                     )
                     body, markup = render_check_updates_result(latest, newer, available, updates)
-                    if latest:
-                        with background.lock:
-                            background.version = (latest, newer)
-                            background.checked = time.monotonic()
                 except Exception:
                     logger.exception("Manual update check failed")
                     body, markup = render_check_updates_error()

@@ -275,7 +275,7 @@ def test_background_menu_edits_release_lock_before_telegram_io(isolated_hub: Pat
 
     from src import navigation
 
-    monkeypatch.setattr(navigation, "fetch_release_notes", lambda: ("99.0", "notes"))
+    monkeypatch.setattr(navigation, "fetch_release_notes", lambda *, force_refresh=False: ("99.0", "notes"))
     monkeypatch.setattr(navigation, "catalog_status", lambda: {"available": True})
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
