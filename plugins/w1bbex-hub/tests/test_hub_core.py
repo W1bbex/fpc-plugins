@@ -692,3 +692,103 @@ def test_generated_loader_fallback_uuid_is_valid_rfc4122_v4(isolated_hub: Path) 
     assert parsed.version == 4
     assert parsed.variant == uuid.RFC_4122
     assert mods[0].UUID == mods[1].UUID
+
+
+def test_loader_uses_natural_module_name_for_native_extensions_with_fallback(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import sys
+
+    plugin_dir = isolated_hub / "plugins" / "w1bbex" / "AutoSMM"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    pyd_path = plugin_dir / "AutoSMM.cp312-win_amd64.pyd"
+    pyd_path.write_bytes(b"MZ")
+
+    loader_path = installer.generate_loader(
+        "autosmm",
+        "AutoSMM",
+        "AutoSMM",
+        "AutoSMM",
+        "1.0",
+        "Desc",
+        target_filename="AutoSMM.cp312-win_amd64.pyd",
+        expected_uuid="11111111-2222-4333-8444-555555555555",
+    )
+
+    attempted_names: list[str] = []
+
+    class _FakeLoader:
+        def __init__(self, sym: str):
+            self.sym = sym
+
+        def create_module(self, _spec):
+            return None
+
+        def exec_module(self, mod):
+            attempted_names.append(self.sym)
+            if self.sym == "AutoSMM":
+                raise ImportError("dynamic module does not define module export function (PyInit_AutoSMM)")
+            mod.PING = "fallback_ok"
+
+    orig_spec_from_file = importlib.util.spec_from_file_location
+
+    def _fake_spec_from_file_location(name: str, location: str, *args, **kwargs):
+        if str(location).endswith(".pyd"):
+            import importlib.machinery
+
+            return importlib.machinery.ModuleSpec(name, _FakeLoader(name), origin=str(location))
+        return orig_spec_from_file(name, location, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", _fake_spec_from_file_location)
+    try:
+        spec = orig_spec_from_file("test_native_loader_stub", loader_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert attempted_names == ["AutoSMM", "w1bbex_plugin_autosmm"]
+        assert mod.PING == "fallback_ok"
+        assert mod.UUID == "11111111-2222-4333-8444-555555555555"
+    finally:
+        sys.modules.pop("test_native_loader_stub", None)
+        sys.modules.pop("AutoSMM", None)
+        sys.modules.pop("w1bbex_plugin_autosmm", None)
+
+
+def test_archive_and_generate_loader_propagates_catalog_uuid(
+    isolated_hub: Path,
+) -> None:
+    import importlib.util
+    import sys
+
+    plugin_dir = isolated_hub / "plugins" / "w1bbex" / "CatalogUuid"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    py_path = plugin_dir / "CatalogUuid.py"
+    py_path.write_text("NAME = 'CatalogUuid'\nVERSION = '1.0'\n", encoding="utf-8")
+
+    catalog_uuid = "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+    ctx = installer._InstallRollbackContext(
+        save_path=str(py_path),
+        expected_loader_path=str(isolated_hub / "plugins" / "w1bbex_catalog_uuid.py"),
+    )
+    loader_path = installer._archive_and_generate_loader(
+        str(py_path),
+        "CatalogUuid.py",
+        {"id": "catalog_uuid", "uuid": catalog_uuid, "credits": "@w1bbex"},
+        "catalog_uuid",
+        "CatalogUuid",
+        "CatalogUuid",
+        "CatalogUuid",
+        "1.0",
+        "Desc",
+        ctx,
+    )
+    try:
+        spec = importlib.util.spec_from_file_location("test_cat_uuid_stub", loader_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.UUID == catalog_uuid
+    finally:
+        sys.modules.pop("test_cat_uuid_stub", None)
+        sys.modules.pop("w1bbex_plugin_catalog_uuid", None)

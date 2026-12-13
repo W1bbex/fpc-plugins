@@ -211,6 +211,7 @@ def generate_loader(
     api_desc: str,
     target_filename: Optional[str] = None,
     loader_stem: Optional[str] = None,
+    expected_uuid: Optional[str] = None,
 ) -> str:
     """Generate and atomically write the Cardinal loader stub for a plugin binary."""
     storage_key = plugin_storage_key(plugin_name)
@@ -220,6 +221,7 @@ def generate_loader(
     loader_path = os.path.join(PATHS.plugins_dir, f"{effective_stem}.py")
     _ensure_loader_file_owned(plugin_name, loader_path)
     mod_symbol = f"w1bbex_plugin_{storage_key}"
+    clean_expected_uuid = str(expected_uuid or "").strip() or None
     fallback_uuid = str(
         uuid.UUID(
             bytes=hashlib.sha256(f"w1bbex:{plugin_name}".encode("utf-8")).digest()[:16],
@@ -248,16 +250,35 @@ def generate_loader(
         "                break\n\n"
         "if not pyd_path:\n"
         "    raise ImportError('Бинарный файл плагина не найден!')\n\n"
-        f"spec = importlib.util.spec_from_file_location({repr(mod_symbol)}, pyd_path)\n"
-        "if spec is None or spec.loader is None:\n"
-        "    raise ImportError(f'Не удалось создать загрузчик для {pyd_path}')\n"
-        "module = importlib.util.module_from_spec(spec)\n"
-        "sys.modules[spec.name] = module\n"
-        "try:\n"
-        "    spec.loader.exec_module(module)\n"
-        "except Exception:\n"
-        "    sys.modules.pop(spec.name, None)\n"
-        "    raise\n\n"
+        f"_fallback_mod_symbol = {repr(mod_symbol)}\n"
+        "_ext_mod_name = os.path.basename(pyd_path).split('.', 1)[0]\n"
+        "_is_native = pyd_path.lower().endswith(('.pyd', '.so'))\n"
+        "_primary_symbol = (\n"
+        "    _ext_mod_name\n"
+        "    if (_is_native and _ext_mod_name and _ext_mod_name.isidentifier())\n"
+        "    else _fallback_mod_symbol\n"
+        ")\n"
+        "_candidate_symbols = [_primary_symbol]\n"
+        "if _fallback_mod_symbol != _primary_symbol:\n"
+        "    _candidate_symbols.append(_fallback_mod_symbol)\n"
+        "module = None\n"
+        "for _idx, _sym in enumerate(_candidate_symbols):\n"
+        "    spec = importlib.util.spec_from_file_location(_sym, pyd_path)\n"
+        "    if spec is None or spec.loader is None:\n"
+        "        raise ImportError(f'Не удалось создать загрузчик для {pyd_path}')\n"
+        "    _mod = importlib.util.module_from_spec(spec)\n"
+        "    sys.modules[spec.name] = _mod\n"
+        "    try:\n"
+        "        spec.loader.exec_module(_mod)\n"
+        "        module = _mod\n"
+        "        break\n"
+        "    except ImportError:\n"
+        "        sys.modules.pop(spec.name, None)\n"
+        "        if _idx + 1 >= len(_candidate_symbols):\n"
+        "            raise\n"
+        "    except Exception:\n"
+        "        sys.modules.pop(spec.name, None)\n"
+        "        raise\n\n"
         "for name in dir(module):\n"
         "    if not name.startswith('__'):\n"
         "        globals()[name] = getattr(module, name)\n\n"
@@ -265,8 +286,9 @@ def generate_loader(
         f"VERSION = {repr(api_version)}\n"
         f"DESCRIPTION = {repr(api_desc)}\n"
         f"CREDITS = getattr(module, 'CREDITS', {repr(CREDITS)})\n"
+        f"_EXPECTED_UUID = {repr(clean_expected_uuid)}\n"
         f"_FALLBACK_UUID = {repr(fallback_uuid)}\n"
-        "UUID = getattr(module, 'UUID', _FALLBACK_UUID)\n"
+        "UUID = getattr(module, 'UUID', None) or _EXPECTED_UUID or _FALLBACK_UUID\n"
         "SETTINGS_PAGE = getattr(module, 'SETTINGS_PAGE', False)\n"
         "BIND_TO_DELETE = getattr(module, 'BIND_TO_DELETE', None)\n"
     )
@@ -581,6 +603,7 @@ def _archive_and_generate_loader(
         version,
         api_desc,
         target_filename=filename,
+        expected_uuid=str(plugin_info.get("uuid") or "").strip() or None if plugin_info else None,
     )
     ctx.wrote_loader = True
     return loader_path
