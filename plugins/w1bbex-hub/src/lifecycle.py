@@ -26,6 +26,7 @@ from .storage import (
     load_data,
     peek_pending_restart,
     process_pending_deletions,
+    restart_marker_identity,
     save_pending_restart,
     update_data,
 )
@@ -173,7 +174,7 @@ def _update_checker_loop(
             break
 
 
-def process_post_restart_notice(cardinal: Any, retry_delay: Optional[float] = None) -> bool:
+def process_post_restart_notice(cardinal: Any, retry_delay: Optional[float] = None, *, expected: Optional[dict[str, Any]] = None) -> bool:
     """Inspect pending_restart, verify Cardinal/disk state, notify the owner, then clear marker."""
     global _POST_RESTART_ACTIVE
     effective_retry_delay = (
@@ -189,7 +190,7 @@ def process_post_restart_notice(cardinal: Any, retry_delay: Optional[float] = No
         except OSError:
             logger.exception("Failed reading pending_restart during post_init")
             return False
-        if not pending:
+        if not pending or (expected is not None and restart_marker_identity(pending) != restart_marker_identity(expected)):
             return False
         _POST_RESTART_ACTIVE = True
 
@@ -198,7 +199,7 @@ def process_post_restart_notice(cardinal: Any, retry_delay: Optional[float] = No
             data = load_data()
             chat_id = pending.get("chat_id") or data.get("owner_tg_id")
             if not chat_id:
-                clear_pending_restart()
+                clear_pending_restart(pending)
                 return False
 
             bot = getattr(getattr(cardinal, "telegram", None), "bot", None)
@@ -284,7 +285,7 @@ def process_post_restart_notice(cardinal: Any, retry_delay: Optional[float] = No
                     reply_markup=kb,
                 )
                 try:
-                    clear_pending_restart()
+                    clear_pending_restart(pending)
                 except OSError:
                     logger.exception("Failed clearing pending_restart after successful delivery")
                 logger.info("Sent post-restart Hub notice action=%s pid=%s chat_id=%s", action, pid or "-", chat_id)
@@ -307,33 +308,33 @@ def _post_restart_fallback_watcher(
     post_init_event: Optional[threading.Event] = None,
     wake_event: Optional[threading.Event] = None,
     stop_event: Optional[threading.Event] = None,
+    *,
+    expected: Optional[dict[str, Any]] = None,
 ) -> bool:
     """Wait briefly for Cardinal BIND_TO_POST_INIT; send notice early if another plugin stalls startup."""
     post_ev = post_init_event or _POST_INIT_EVENT
     wake_ev = wake_event or _POST_RESTART_WAKE_EVENT
     stop_ev = stop_event or STOP_EVENT
 
-    if delay_seconds > 0 and not post_ev.is_set() and not stop_ev.is_set():
-        wake_ev.wait(timeout=delay_seconds)
-
-    if stop_ev.is_set() or post_ev.is_set():
-        return False
-
     try:
-        pending = peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
+        pending = expected if expected is not None else peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
     except OSError:
         logger.exception("Failed checking pending_restart in fallback watcher")
         return False
     if not pending:
+        return False
+    if delay_seconds > 0 and not post_ev.is_set() and not stop_ev.is_set():
+        wake_ev.wait(timeout=delay_seconds)
+    if stop_ev.is_set() or post_ev.is_set():
         return False
 
     logger.info(
         "BIND_TO_POST_INIT did not reach W1bbex Hub within %.1fs; dispatching post-restart notice from pre_init fallback",
         delay_seconds,
     )
-    delivered = process_post_restart_notice(cardinal)
+    delivered = process_post_restart_notice(cardinal, expected=pending)
     if not delivered and not stop_ev.is_set() and not post_ev.is_set() and POST_RESTART_RETRY_DELAYS_SECONDS:
-        _schedule_post_restart_attempt(cardinal, POST_RESTART_RETRY_DELAYS_SECONDS[0], retry_index=1)
+        _schedule_post_restart_attempt(cardinal, POST_RESTART_RETRY_DELAYS_SECONDS[0], retry_index=1, expected=pending)
     return delivered
 
 
@@ -359,6 +360,7 @@ def _arm_post_restart_fallback(cardinal: Any, stop_event: Optional[threading.Eve
         thread = threading.Thread(
             target=_post_restart_fallback_watcher,
             args=(cardinal, POST_RESTART_FALLBACK_DELAY_SECONDS, _POST_INIT_EVENT, _POST_RESTART_WAKE_EVENT, run_stop),
+            kwargs={"expected": pending},
             name="W1bbexHubPostRestartFallback",
             daemon=True,
         )
@@ -434,9 +436,18 @@ def stop_hub(*_args: Any, **_kwargs: Any) -> None:
     _POST_RESTART_WAKE_EVENT.set()
 
 
-def _schedule_post_restart_attempt(cardinal: Any, delay_seconds: float, retry_index: int = 0) -> bool:
+def _schedule_post_restart_attempt(
+    cardinal: Any, delay_seconds: float, retry_index: int = 0, *, expected: Optional[dict[str, Any]] = None
+) -> bool:
     """Schedule one bounded post-restart delivery attempt and chain retries on transient failure."""
     global _POST_RESTART_TIMER
+    try:
+        marker = expected if expected is not None else peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
+    except OSError:
+        logger.exception("Failed checking pending_restart before scheduling")
+        return False
+    if marker is None:
+        return False
 
     def _run_notice() -> None:
         global _POST_RESTART_TIMER
@@ -444,7 +455,7 @@ def _schedule_post_restart_attempt(cardinal: Any, delay_seconds: float, retry_in
         try:
             if STOP_EVENT.is_set():
                 return
-            delivered = process_post_restart_notice(cardinal)
+            delivered = process_post_restart_notice(cardinal, expected=marker)
         finally:
             with _POST_RESTART_LOCK:
                 if _POST_RESTART_TIMER is timer:
@@ -459,8 +470,8 @@ def _schedule_post_restart_attempt(cardinal: Any, delay_seconds: float, retry_in
             pending = peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
         except OSError:
             logger.exception("Failed checking pending_restart before retry")
-            pending = {"retry": True}
-        if not pending:
+            pending = marker
+        if not pending or restart_marker_identity(pending) != restart_marker_identity(marker):
             return
         next_delay = POST_RESTART_RETRY_DELAYS_SECONDS[retry_index]
         logger.info(
@@ -468,7 +479,7 @@ def _schedule_post_restart_attempt(cardinal: Any, delay_seconds: float, retry_in
             retry_index + 1,
             next_delay,
         )
-        _schedule_post_restart_attempt(cardinal, next_delay, retry_index=retry_index + 1)
+        _schedule_post_restart_attempt(cardinal, next_delay, retry_index=retry_index + 1, expected=marker)
 
     with _POST_RESTART_LOCK:
         if STOP_EVENT.is_set():
@@ -499,4 +510,4 @@ def post_init_cardinal(cardinal: Any) -> None:
         pending.get("action"),
         pending.get("plugin_id") or "-",
     )
-    _schedule_post_restart_attempt(cardinal, POST_RESTART_INITIAL_DELAY_SECONDS, retry_index=0)
+    _schedule_post_restart_attempt(cardinal, POST_RESTART_INITIAL_DELAY_SECONDS, retry_index=0, expected=pending)

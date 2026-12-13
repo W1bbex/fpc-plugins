@@ -37,6 +37,20 @@ def test_trial_response_preserves_manually_saved_key(isolated_hub: Path, monkeyp
     assert storage.load_data()["keys"]["demo"] == "MANUAL"
 
 
+def test_delayed_report_ignores_marker_created_after_it_was_scheduled(isolated_hub: Path) -> None:
+    cardinal = make_fake_cardinal()
+    storage.save_pending_restart({"action": "hub", "chat_id": 777, "target_version": runtime.VERSION})
+    expected = storage.peek_pending_restart(300)
+    assert expected is not None
+    storage.save_pending_restart({"action": "hub", "chat_id": 888, "target_version": runtime.VERSION})
+
+    assert not lifecycle.process_post_restart_notice(cardinal, expected=expected)
+
+    current = storage.peek_pending_restart(300)
+    assert current is not None and current["chat_id"] == 888
+    cardinal.telegram.bot.send_message.assert_not_called()
+
+
 @pytest.fixture(autouse=True)
 def _cleanup_bundle_artifacts():
     orig_meta = list(sys.meta_path)
@@ -836,8 +850,8 @@ def test_post_init_cardinal_automatically_retries_notice_after_telegram_recovery
     cleared = threading.Event()
     real_clear = lifecycle.clear_pending_restart
 
-    def tracked_clear() -> None:
-        real_clear()
+    def tracked_clear(expected: dict) -> None:
+        real_clear(expected)
         cleared.set()
 
     def flaky_send(chat_id, text, **kw):

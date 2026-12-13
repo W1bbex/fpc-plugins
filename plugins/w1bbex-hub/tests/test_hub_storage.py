@@ -80,14 +80,27 @@ def test_pending_restart_persistence_and_ttl_expiry(isolated_hub: Path, monkeypa
     monkeypatch.setattr(storage.time, "time", lambda: now[0])
 
     storage.save_pending_restart({"action": "install", "plugin_id": "autosmm", "chat_id": 555})
-    assert storage.peek_pending_restart(300.0)["plugin_id"] == "autosmm"
-    storage.clear_pending_restart()
+    pending = storage.peek_pending_restart(300.0)
+    assert pending is not None and pending["plugin_id"] == "autosmm"
+    storage.clear_pending_restart(pending)
     assert storage.peek_pending_restart(300.0) is None
 
     storage.save_pending_restart({"action": "hub", "chat_id": 555})
     now[0] = 1500.0
     assert storage.peek_pending_restart(300.0) is None
     assert "pending_restart" not in storage.load_data()
+
+
+def test_old_restart_report_cannot_clear_a_newer_operation(isolated_hub: Path) -> None:
+    storage.save_pending_restart({"action": "install", "plugin_id": "first", "chat_id": 555})
+    first = storage.peek_pending_restart(300)
+    assert first is not None
+    storage.save_pending_restart({"action": "install", "plugin_id": "second", "chat_id": 555})
+
+    storage.clear_pending_restart(first)
+
+    current = storage.peek_pending_restart(300)
+    assert current is not None and current["plugin_id"] == "second"
 
 
 def test_corrupt_json_creates_single_backup_and_rejects_outside_deletions(isolated_hub: Path) -> None:

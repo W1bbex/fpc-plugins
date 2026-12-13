@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import time
+import uuid
 from typing import Any, Callable, Optional
 
 from .runtime import DATA_LOCK, DELETE_LOCK, PATHS, PLUGIN_FS_LOCK, logger
@@ -235,6 +236,7 @@ def save_pending_restart(payload: dict[str, Any]) -> None:
     """Persist pending post-restart notification metadata under DATA_LOCK."""
     record = dict(payload)
     record.setdefault("created_at", time.time())
+    record["operation_id"] = uuid.uuid4().hex
     update_data(lambda d: d.__setitem__("pending_restart", record))
 
 
@@ -251,9 +253,18 @@ def _validate_pending_restart(raw: Any, max_age_seconds: float) -> Optional[dict
     return dict(raw)
 
 
-def clear_pending_restart() -> None:
+def restart_marker_identity(record: dict[str, Any]) -> Any:
+    return record.get("operation_id") or (record.get("created_at"), record.get("action"), record.get("plugin_id"))
+
+
+def clear_pending_restart(expected: dict[str, Any]) -> None:
     """Remove pending_restart metadata from disk under DATA_LOCK."""
-    update_data(lambda d: d.pop("pending_restart", None))
+    with DATA_LOCK:
+        data = load_data()
+        current = data.get("pending_restart")
+        if isinstance(current, dict) and restart_marker_identity(current) == restart_marker_identity(expected):
+            data.pop("pending_restart")
+            save_data(data)
 
 
 def peek_pending_restart(max_age_seconds: float) -> Optional[dict[str, Any]]:
