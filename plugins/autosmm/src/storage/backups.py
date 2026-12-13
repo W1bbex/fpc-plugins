@@ -362,6 +362,22 @@ def _restore_backup_wrapper(
             runtime_map=runtime_map if isinstance(runtime_map, dict) else {},
             log_entries=orders_log if isinstance(orders_log, list) else [],
         )
+        expected_v1_ids = {
+            str(entry.get("order_id") or entry.get("order_id_funpay") or "").strip()
+            for entry in (raw_orders if isinstance(raw_orders, list) else [])
+            if isinstance(entry, Mapping)
+        } - {""}
+        actual_v1_ids = {
+            str(entry.get("order_id") or "").strip()
+            for entry in orders_snapshot
+            if isinstance(entry, Mapping)
+        } - {""}
+        missing_v1_ids = expected_v1_ids - actual_v1_ids
+        if missing_v1_ids:
+            return (
+                False,
+                f"❌ Восстановление отменено: при нормализации бэкапа потеряны заказы ({len(missing_v1_ids)} шт.).",
+            )
         state_snapshot = state_val if isinstance(state_val, dict) else {}
     else:
         orders_snapshot = payload.get("orders", [])
@@ -410,6 +426,12 @@ def _restore_backup_wrapper(
 
             rt.clear_memory_contexts(state=target_state, ui=target_ui)
             rt.invalidate_panel_balance_cache(ui=target_ui)
+            try:
+                from ..core.orders import notify_orders_restored
+
+                notify_orders_restored(paths=target_paths, state=target_state)
+            except Exception as seq_exc:
+                logger.warning(f"Предупреждение при синхронизации status_applied_seq после restore: {seq_exc}")
             try:
                 load_config(paths=target_paths, state=target_state)
             except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:

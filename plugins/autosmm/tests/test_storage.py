@@ -1279,3 +1279,74 @@ def test_saving_panel_order_id_preserves_a_partial_refund():
     stored = db_orders.upsert_order(101, "FP-REFUND", 8, "pending", 0.0, "", 10, 1)
     assert stored["id_zakaz"] == 8
     assert stored["funpay_status"] == "partially_refunded"
+
+
+def test_v1_backup_and_prepare_params_preserve_order_id_funpay_without_data_loss():
+    backup_payload = {
+        "autosmm_backup_version": 1,
+        "created_at": "2026-12-13 12:00:00",
+        "files": {
+            "auto_lots.json": {"lot_mapping": {}, "services": {"1": {"api_url": "https://panel.example/api"}}},
+            "valid_link.json": ["t.me"],
+            "orders_data.json": [
+                {
+                    "order_id_funpay": "FP-LEGACY-ID-1",
+                    "chat_id": 111,
+                    "panel_order_id": 444,
+                    "status": "completed",
+                    "summa": 20.0,
+                    "quantity": 100,
+                    "service_number": 1,
+                }
+            ],
+            "orders_runtime.json": {},
+            "auto_smm_orders.json": [{"order_id_funpay": "FP-LEGACY-LOG-2", "summa": 30.0}],
+            "auto_smm_state.json": {},
+        },
+    }
+    ok, msg = backups._restore_backup_wrapper(backup_payload)
+    assert ok, msg
+    row1 = db_orders.get_order("FP-LEGACY-ID-1")
+    row2 = db_orders.get_order("FP-LEGACY-LOG-2")
+    assert row1 is not None and row1["id_zakaz"] == 444
+    assert row2 is not None and row2["summa"] == 30.0
+
+
+def test_wipe_all_autosmm_data_blocks_legacy_config_resurrection_on_restart(tmp_path, monkeypatch):
+    base = tmp_path / "storage_base"
+    nested_cfg = base / "config" / "auto_lots.json"
+    nested_links = base / "config" / "valid_link.json"
+    nested_cfg.parent.mkdir(parents=True, exist_ok=True)
+    nested_cfg.write_text('{"lot_mapping": {"lot_1": {"name": "Old Lot"}}, "services": {}}', encoding="utf-8")
+    nested_links.write_text('["old-site.example"]', encoding="utf-8")
+
+    legacy_dir = tmp_path / "legacy_cache"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    legacy_cfg = legacy_dir / "auto_lots.json"
+    legacy_links = legacy_dir / "valid_link.json"
+    legacy_cfg.write_text('{"lot_mapping": {"lot_1": {"name": "Legacy Cache Lot"}}, "services": {}}', encoding="utf-8")
+    legacy_links.write_text('["legacy-cache.example"]', encoding="utf-8")
+
+    monkeypatch.setattr(rt.PATHS, "base_storage_dir", base)
+    monkeypatch.setattr(rt.PATHS, "config_path", str(base / "auto_lots.json"))
+    monkeypatch.setattr(rt.PATHS, "config_bak_path", str(base / "auto_lots.json.bak"))
+    monkeypatch.setattr(rt.PATHS, "valid_links_path", str(base / "valid_link.json"))
+    monkeypatch.setattr(rt.PATHS, "db_path", str(base / "autosmm.db"))
+    monkeypatch.setattr(rt.PATHS, "legacy_config_path", str(legacy_cfg))
+    monkeypatch.setattr(rt.PATHS, "legacy_valid_links_path", str(legacy_links))
+
+    # 1. Migrate before wipe: imports old config and archives source configs.
+    storage.migrate_autosmm_files_from_legacy_if_needed()
+    assert "lot_1" in storage.load_config()["lot_mapping"]
+
+    # 2. Simulate an unarchived legacy cache file left around too, then wipe everything.
+    legacy_cfg.write_text('{"lot_mapping": {"lot_1": {"name": "Leftover"}}, "services": {}}', encoding="utf-8")
+    _removed, failed = storage.wipe_all_autosmm_data()
+    assert failed == []
+
+    # 3. Restart migration MUST NOT bring back old lots or valid links.
+    storage.migrate_autosmm_files_from_legacy_if_needed()
+    assert not Path(rt.PATHS.config_path).exists()
+    assert storage.load_config()["lot_mapping"] == {}
+    assert "old-site.example" not in storage.load_valid_links()
+    assert "legacy-cache.example" not in storage.load_valid_links()

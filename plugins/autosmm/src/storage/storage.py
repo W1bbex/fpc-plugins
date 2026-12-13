@@ -524,7 +524,8 @@ def wipe_all_autosmm_data(
     removed = 0
     failed: List[str] = []
     with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
-        for path_value in (
+        base_dir = target_paths.base_storage_dir
+        wipe_targets = [
             target_paths.db_path,
             f"{target_paths.db_path}-wal",
             f"{target_paths.db_path}-shm",
@@ -535,7 +536,27 @@ def wipe_all_autosmm_data(
             target_paths.orders_data_path,
             target_paths.orders_runtime_path,
             target_paths.autosmm_state_path,
-        ):
+            str(base_dir / "config" / "auto_lots.json"),
+            str(base_dir / "config" / "auto_lots.json.bak"),
+            str(base_dir / "config" / "valid_link.json"),
+            str(base_dir / "orders" / "auto_smm_orders.json"),
+            str(base_dir / "orders" / "orders_data.json"),
+            str(base_dir / "runtime" / "orders_runtime.json"),
+            str(base_dir / "runtime" / "auto_smm_state.json"),
+            target_paths.legacy_config_path,
+            f"{target_paths.legacy_config_path}.bak",
+            target_paths.legacy_valid_links_path,
+            target_paths.legacy_orders_path,
+            target_paths.legacy_orders_data_path,
+            target_paths.legacy_orders_runtime_path,
+            target_paths.legacy_autosmm_state_path,
+        ]
+        seen_paths = set()
+        for path_value in wipe_targets:
+            norm = os.path.normcase(os.path.abspath(str(path_value))) if path_value else ""
+            if not path_value or norm in seen_paths:
+                continue
+            seen_paths.add(norm)
             try:
                 if os.path.exists(path_value):
                     os.remove(path_value)

@@ -256,6 +256,7 @@ def _set_lot_input_state(
     next_handler: Any,
     *,
     initiator_user_id: Optional[int] = None,
+    lot_revision: Optional[str] = None,
     ui: Optional[rt.UiCache] = None,
 ) -> None:
     target_ui = ui if ui is not None else rt.UI
@@ -266,6 +267,7 @@ def _set_lot_input_state(
         target_ui.lot_input_states[int(chat_id)] = {
             "mode": mode,
             "lot_key": lot_key,
+            "lot_revision": lot_revision,
             "from": "lot_card",
             "back_target": card_ctx.get("back_callback") or "asmm:lot_settings",
             "back_label": card_ctx.get("back_label") or "◀️ Назад",

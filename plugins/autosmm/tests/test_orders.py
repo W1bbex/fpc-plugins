@@ -1519,3 +1519,111 @@ class OrdersConcurrencyAndAlertsTests(unittest.TestCase):
                 self.assertEqual(db_orders.get_order("FP-TERM-FAIL")["status"], "fail")
                 self.assertEqual(db_orders.get_order("FP-TERM-CANCELED")["status"], "canceled")
 
+    def test_backup_restore_syncs_status_seq_and_invalidates_in_flight_poll(self):
+        from src.storage import backups, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            db_path = tmp_dir / "autosmm.db"
+            cfg_path = tmp_dir / "auto_lots.json"
+            bak_path = tmp_dir / "auto_lots.json.bak"
+            links_path = tmp_dir / "valid_link.json"
+            bdir = tmp_dir / "backups"
+            bdir.mkdir(parents=True, exist_ok=True)
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+                mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+                mock.patch.object(rt.PATHS, "backups_dir", str(bdir)),
+            ):
+                storage.save_config(
+                    {"services": {"1": {"api_url": "https://p.example/api/v2", "api_key": "KEY123456"}}, "lot_mapping": {}}
+                )
+                storage.save_valid_links(["t.me"])
+                rec = db_orders.upsert_order(
+                    901,
+                    "FP-RESTORE-SEQ",
+                    100,
+                    "pending",
+                    10.0,
+                    "https://t.me/test",
+                    100,
+                    1,
+                    funpay_status="open",
+                )
+
+                entered_fetch = threading.Event()
+                release_fetch = threading.Event()
+
+                def _slow_fetch(_srv_num, _panel_oid):
+                    entered_fetch.set()
+                    release_fetch.wait(timeout=3.0)
+                    return {"ok": True, "status": "completed", "charge": 5.0, "currency": "RUB"}
+
+                fake_c = SimpleNamespace()
+                worker_err = []
+
+                def _run_poll():
+                    try:
+                        orders._sync_single_order_status(fake_c, dict(rec))
+                    except Exception as exc:
+                        worker_err.append(exc)
+
+                th = threading.Thread(target=_run_poll)
+                with mock.patch.object(orders, "_fetch_single_order_status", side_effect=_slow_fetch):
+                    th.start()
+                    self.assertTrue(entered_fetch.wait(timeout=2.0))
+
+                    restore_payload = {
+                        "autosmm_backup_version": 2,
+                        "created_at": "2026-12-13 10:00:00",
+                        "files": {
+                            "auto_lots.json": storage.load_config(),
+                            "valid_link.json": ["t.me"],
+                        },
+                        "orders": [
+                            {
+                                "order_id": "FP-RESTORE-SEQ",
+                                "chat_id": 901,
+                                "panel_order_id": 999,
+                                "status": "pending",
+                                "panel_status": "pending",
+                                "funpay_status": "open",
+                                "customer_url": "https://t.me/test",
+                                "quantity": 100,
+                                "service_number": 1,
+                                "summa": 10.0,
+                                "status_applied_seq": 500,
+                            }
+                        ],
+                        "state": {},
+                    }
+                    ok, msg = backups._restore_backup_wrapper(restore_payload)
+                    self.assertTrue(ok, msg)
+
+                    release_fetch.set()
+                    th.join(timeout=3.0)
+                self.assertEqual(worker_err, [])
+
+                # In-flight pre-restore response must NOT overwrite restored pending order
+                after_inflight = db_orders.get_order("FP-RESTORE-SEQ")
+                self.assertEqual(after_inflight["status"], "pending")
+                self.assertEqual(after_inflight["id_zakaz"], 999)
+                self.assertEqual(after_inflight["status_applied_seq"], 500)
+
+                # Subsequent post-restore poll must get seq > 500 and apply cleanly
+                with (
+                    mock.patch.object(
+                        orders,
+                        "_fetch_single_order_status",
+                        return_value={"ok": True, "status": "completed", "charge": 6.0, "currency": "RUB"},
+                    ),
+                    mock.patch.object(orders, "_send_completion_notification_if_needed"),
+                ):
+                    orders._sync_single_order_status(fake_c, db_orders.get_order("FP-RESTORE-SEQ"))
+
+                after_fresh = db_orders.get_order("FP-RESTORE-SEQ")
+                self.assertEqual(after_fresh["status"], "completed")
+                self.assertGreater(after_fresh["status_applied_seq"], 500)
+

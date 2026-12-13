@@ -110,6 +110,7 @@ class AppState:
     welcome_prompt_retries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     checked_non_autosmm_order_ids: Dict[str, float] = field(default_factory=dict)
     lot_mapping_generation: int = 0
+    status_restore_epoch: int = 0
     sales_reconcile_cursor: Optional[str] = None
 
 

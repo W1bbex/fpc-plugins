@@ -750,10 +750,11 @@ class TgUiHardeningTests(unittest.TestCase):
                 "back_callback": "asmm:search_results_back",
                 "back_label": "◀️ Назад",
             }
+            fmt_rev = tg_lot_editor.lot_mapping_revision(cfg["lot_mapping"])
             call_fmt = SimpleNamespace(
                 message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=20),
                 from_user=SimpleNamespace(id=42),
-                data="asmm:cycle_link_fmt_lot_1",
+                data=f"asmm:cycle_link_fmt_lot_1:{fmt_rev}",
             )
             rendered_back = []
             with (
@@ -1044,13 +1045,14 @@ class TgUiHardeningTests(unittest.TestCase):
                         }
                     )
                     fmt_lock_free = []
+                    fmt_rev = tg_lot_editor.lot_mapping_revision(storage.load_config()["lot_mapping"])
                     with mock.patch.object(
                         tg_lot_editor, "_show_lot_card", side_effect=lambda *a, **kw: fmt_lock_free.append(_is_lock_free(tg_lot_editor.CONFIG_LOCK))
                     ):
                         tg_lot_editor.cycle_link_fmt_callback(
                             SimpleNamespace(
                                 id="cbfmt",
-                                data="asmm:cycle_link_fmt_lot_1",
+                                data=f"asmm:cycle_link_fmt_lot_1:{fmt_rev}",
                                 message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50),
                                 from_user=SimpleNamespace(id=42),
                             )

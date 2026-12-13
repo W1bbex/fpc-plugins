@@ -68,6 +68,30 @@ COMPLETION_NOTIFY_RETRY_MAX_SECONDS = 3600.0
 _STATUS_SEQ_LOCK = threading.RLock()
 _STATUS_SEQ_COUNTER = 0
 _STATUS_SEQ_SEEDED_DB: Optional[str] = None
+_STATUS_RESTORE_EPOCH = 0
+
+
+def current_status_restore_epoch() -> int:
+    """Return the monotonic backup-restore generation counter for status polling."""
+    with _STATUS_SEQ_LOCK:
+        return _STATUS_RESTORE_EPOCH
+
+
+def notify_orders_restored(
+    *,
+    paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
+) -> int:
+    """Advance the restore epoch and resync status_applied_seq floor right after backup restore."""
+    global _STATUS_RESTORE_EPOCH
+    target_state = state if state is not None else rt.STATE
+    with _STATUS_SEQ_LOCK:
+        _STATUS_RESTORE_EPOCH += 1
+        sync_status_seq_floor(force=True, paths=paths)
+        epoch = _STATUS_RESTORE_EPOCH
+    with target_state.context_lock:
+        target_state.status_restore_epoch = epoch
+    return epoch
 
 
 def sync_status_seq_floor(
@@ -93,12 +117,17 @@ def sync_status_seq_floor(
         return _STATUS_SEQ_COUNTER
 
 
-def _next_order_status_seq() -> int:
+def _next_order_status_seq_with_epoch() -> Tuple[int, int]:
     global _STATUS_SEQ_COUNTER
     with _STATUS_SEQ_LOCK:
         sync_status_seq_floor()
         _STATUS_SEQ_COUNTER += 1
-        return _STATUS_SEQ_COUNTER
+        return _STATUS_SEQ_COUNTER, _STATUS_RESTORE_EPOCH
+
+
+def _next_order_status_seq() -> int:
+    seq, _epoch = _next_order_status_seq_with_epoch()
+    return seq
 
 
 def _is_stale_status_update(
@@ -106,8 +135,13 @@ def _is_stale_status_update(
     *,
     mapped_status: Optional[str] = None,
     request_seq: Optional[int] = None,
+    request_epoch: Optional[int] = None,
     allow_completed_regression: bool = False,
 ) -> Optional[str]:
+    if request_epoch is not None:
+        current_epoch = current_status_restore_epoch()
+        if request_epoch != current_epoch:
+            return f"restore_epoch_changed ({request_epoch} != {current_epoch})"
     last_applied_seq = _safe_int(latest.get("status_applied_seq")) or 0
     if request_seq is not None and request_seq < last_applied_seq:
         return f"stale_seq ({request_seq} < {last_applied_seq})"
@@ -166,6 +200,7 @@ def _mark_order_unknown(
     alert_reason: str = "не удалось подтвердить состояние заказа",
     *,
     request_seq: Optional[int] = None,
+    request_epoch: Optional[int] = None,
     panel_status: Optional[str] = None,
 ) -> None:
     order_id_funpay = str(order_record.get("order_id"))
@@ -182,7 +217,12 @@ def _mark_order_unknown(
         latest = get_order_data(order_id_funpay)
         if latest is None or _is_order_refundedish(latest):
             return
-        stale_reason = _is_stale_status_update(latest, mapped_status="unknown", request_seq=request_seq)
+        stale_reason = _is_stale_status_update(
+            latest,
+            mapped_status="unknown",
+            request_seq=request_seq,
+            request_epoch=request_epoch,
+        )
         if stale_reason:
             rt.logger.info(f"ORDER UNKNOWN SKIPPED ({stale_reason}): order=#{order_id_funpay}")
             return
@@ -202,6 +242,7 @@ def _apply_status_result(
     background_sync: bool = False,
     *,
     request_seq: Optional[int] = None,
+    request_epoch: Optional[int] = None,
     allow_completed_regression: bool = False,
 ) -> None:
     order_id_funpay = str(order_record.get("order_id"))
@@ -241,6 +282,7 @@ def _apply_status_result(
             latest,
             mapped_status=mapped_status,
             request_seq=request_seq,
+            request_epoch=request_epoch,
             allow_completed_regression=allow_completed_regression,
         )
         if stale_reason:
@@ -340,7 +382,12 @@ def _apply_status_result(
         _send_manual_check_alert_once(order_record, "не удалось подтвердить состояние заказа")
 
 
-def _handle_incorrect_order_id(order_record: Dict[str, Any], *, request_seq: Optional[int] = None) -> None:
+def _handle_incorrect_order_id(
+    order_record: Dict[str, Any],
+    *,
+    request_seq: Optional[int] = None,
+    request_epoch: Optional[int] = None,
+) -> None:
     """Retry bounded times on the order's assigned panel before stopping as unknown."""
     order_id_funpay = str(order_record.get("order_id"))
     reached_limit = False
@@ -349,7 +396,12 @@ def _handle_incorrect_order_id(order_record: Dict[str, Any], *, request_seq: Opt
         latest = get_order_data(order_id_funpay)
         if latest is None or _is_order_refundedish(latest):
             return
-        stale_reason = _is_stale_status_update(latest, mapped_status="unknown", request_seq=request_seq)
+        stale_reason = _is_stale_status_update(
+            latest,
+            mapped_status="unknown",
+            request_seq=request_seq,
+            request_epoch=request_epoch,
+        )
         if stale_reason:
             rt.logger.info(f"INCORRECT ORDER ID SKIPPED ({stale_reason}): order=#{order_id_funpay}")
             return
@@ -392,9 +444,10 @@ def _handle_panel_status_error(
     background_sync: bool = False,
     *,
     request_seq: Optional[int] = None,
+    request_epoch: Optional[int] = None,
 ) -> None:
     if error_code == "incorrect_order_id":
-        _handle_incorrect_order_id(order_record, request_seq=request_seq)
+        _handle_incorrect_order_id(order_record, request_seq=request_seq, request_epoch=request_epoch)
         return
     if error_code in _SOFT_STATUS_ERRORS:
         order_id_funpay = str(order_record.get("order_id"))
@@ -402,7 +455,12 @@ def _handle_panel_status_error(
             latest = get_order_data(order_id_funpay)
             if latest is None or _is_order_refundedish(latest):
                 return
-            if _is_stale_status_update(latest, mapped_status=None, request_seq=request_seq):
+            if _is_stale_status_update(
+                latest,
+                mapped_status=None,
+                request_seq=request_seq,
+                request_epoch=request_epoch,
+            ):
                 return
             update_order_fields(
                 order_id_funpay,
@@ -410,7 +468,7 @@ def _handle_panel_status_error(
                 status_last_checked_at=rt.now_str(),
             )
         return
-    _mark_order_unknown(order_record, "status_unknown", detail, request_seq=request_seq)
+    _mark_order_unknown(order_record, "status_unknown", detail, request_seq=request_seq, request_epoch=request_epoch)
 
 
 def _sync_single_order_status(c: "Cardinal", order_record: Dict, background_sync: bool = False) -> None:
@@ -425,7 +483,7 @@ def _sync_single_order_status(c: "Cardinal", order_record: Dict, background_sync
     service_number = int(order_record.get("service_number") or 1)
     order_id_funpay = str(order_record.get("order_id"))
 
-    req_seq = _next_order_status_seq()
+    req_seq, req_epoch = _next_order_status_seq_with_epoch()
     mismatched, order_uid, current_uid = _is_order_panel_uid_mismatched(
         order_record,
         load_config(),
@@ -441,13 +499,21 @@ def _sync_single_order_status(c: "Cardinal", order_record: Dict, background_sync
                 f"статус заказа нужно проверить вручную"
             ),
             request_seq=req_seq,
+            request_epoch=req_epoch,
             panel_status="manual_check",
         )
         return
 
     result = _fetch_single_order_status(service_number, panel_order_id)
     if result.get("ok"):
-        _apply_status_result(c, order_record, result, background_sync=background_sync, request_seq=req_seq)
+        _apply_status_result(
+            c,
+            order_record,
+            result,
+            background_sync=background_sync,
+            request_seq=req_seq,
+            request_epoch=req_epoch,
+        )
         return
 
     error_code = result.get("error", "unknown")
@@ -461,6 +527,7 @@ def _sync_single_order_status(c: "Cardinal", order_record: Dict, background_sync
         detail,
         background_sync=background_sync,
         request_seq=req_seq,
+        request_epoch=req_epoch,
     )
 
 
@@ -576,7 +643,7 @@ def _check_pending_orders_batch(
             if not order_ids:
                 continue
 
-            batch_seq = _next_order_status_seq()
+            batch_seq, batch_epoch = _next_order_status_seq_with_epoch()
             result = _fetch_batch_order_status(service_number, order_ids)
             if target_state.stop_event.is_set():
                 return
@@ -585,7 +652,7 @@ def _check_pending_orders_batch(
                 detail = result.get("detail", "")
                 if _is_batch_transport_error(error_code):
                     rt.logger.warning(f"BATCH STATUS RETRY: service=#{service_number}, orders={order_ids}, error={error_code}, detail={detail}")
-                    batch_seq = _next_order_status_seq()
+                    batch_seq, batch_epoch = _next_order_status_seq_with_epoch()
                     retry_result = _fetch_batch_order_status(service_number, order_ids)
                     if target_state.stop_event.is_set():
                         return
@@ -621,7 +688,14 @@ def _check_pending_orders_batch(
 
                 entry_result = _build_status_result_from_entry(entry)
                 if entry_result.get("ok"):
-                    _apply_status_result(c, order_record, entry_result, background_sync=True, request_seq=batch_seq)
+                    _apply_status_result(
+                        c,
+                        order_record,
+                        entry_result,
+                        background_sync=True,
+                        request_seq=batch_seq,
+                        request_epoch=batch_epoch,
+                    )
                     continue
 
                 entry_error = entry_result.get("error", "unknown")
@@ -637,6 +711,7 @@ def _check_pending_orders_batch(
                     entry_result.get("detail", ""),
                     background_sync=True,
                     request_seq=batch_seq,
+                    request_epoch=batch_epoch,
                 )
 
 

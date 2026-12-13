@@ -208,7 +208,7 @@ def _row_to_order_dict(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _prepare_order_params(raw: Mapping[str, Any]) -> Optional[Tuple[Any, ...]]:
-    order_id = str(raw.get("order_id") or "").strip()
+    order_id = str(raw.get("order_id") or raw.get("order_id_funpay") or "").strip()
     if not order_id:
         return None
 
