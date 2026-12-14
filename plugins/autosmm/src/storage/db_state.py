@@ -131,6 +131,7 @@ def restore_snapshot(
     ts_now = rt.now_str()
     orders_list = list(orders or [])
     params_list = []
+    seen_order_ids: Dict[str, int] = {}
     for idx, item in enumerate(orders_list):
         if not isinstance(item, Mapping):
             raise ValueError(
@@ -139,6 +140,12 @@ def restore_snapshot(
         prepared = _prepare_order_params(item)
         if prepared is None:
             raise ValueError(f"Order entry at index {idx} missing required fields (order_id): {item!r}")
+        normalized_oid = str(prepared[0])
+        if normalized_oid in seen_order_ids:
+            raise ValueError(
+                f"Duplicate order_id {normalized_oid!r} in snapshot at indices {seen_order_ids[normalized_oid]} and {idx}"
+            )
+        seen_order_ids[normalized_oid] = idx
         params_list.append(prepared)
 
     rows_to_write = None
@@ -155,6 +162,7 @@ def restore_snapshot(
         if isinstance(event_inbox, (str, bytes, Mapping)):
             raise ValueError("Invalid event_inbox entry in snapshot: expected sequence of mappings")
         inbox_rows_to_write = []
+        seen_event_keys: Dict[str, int] = {}
         for idx, entry in enumerate(event_inbox):
             if not isinstance(entry, Mapping):
                 raise ValueError(
@@ -166,6 +174,11 @@ def restore_snapshot(
                 raise ValueError(
                     f"event_inbox entry at index {idx} missing required event_key or event_type"
                 )
+            if ekey in seen_event_keys:
+                raise ValueError(
+                    f"Duplicate event_key {ekey!r} in event_inbox at indices {seen_event_keys[ekey]} and {idx}"
+                )
+            seen_event_keys[ekey] = idx
             raw_payload = entry.get("payload")
             if isinstance(raw_payload, Mapping):
                 p_json = json.dumps(dict(raw_payload), ensure_ascii=False)

@@ -266,17 +266,25 @@ def _validate_backup_wrapper(payload: Any) -> Tuple[bool, str]:
         if raw_orders is not None:
             if not isinstance(raw_orders, list):
                 return False, "В бэкапе некорректный формат файла orders_data.json."
+            seen_v1_ids: Dict[str, int] = {}
             for idx, ord_entry in enumerate(raw_orders):
                 if not isinstance(ord_entry, Mapping):
                     return False, f"В legacy orders_data.json некорректная запись заказа #{idx}."
                 oid = str(ord_entry.get("order_id") or ord_entry.get("order_id_funpay") or "").strip()
                 if not oid:
                     return False, f"В legacy orders_data.json запись заказа #{idx} не содержит order_id."
+                if oid in seen_v1_ids:
+                    return (
+                        False,
+                        f"В legacy orders_data.json дублирующийся order_id '{oid}' в записях #{seen_v1_ids[oid]} и #{idx}.",
+                    )
+                seen_v1_ids[oid] = idx
 
     if version == 2:
         orders = payload.get("orders")
         if not isinstance(orders, list):
             return False, "В бэкапе некорректный раздел orders."
+        seen_v2_ids: Dict[str, int] = {}
         for idx, ord_entry in enumerate(orders):
             if not isinstance(ord_entry, Mapping):
                 return (
@@ -286,6 +294,12 @@ def _validate_backup_wrapper(payload: Any) -> Tuple[bool, str]:
             oid = str(ord_entry.get("order_id") or ord_entry.get("order_id_funpay") or "").strip()
             if not oid:
                 return False, f"В бэкапе запись заказа #{idx} не содержит обязательного поля order_id."
+            if oid in seen_v2_ids:
+                return (
+                    False,
+                    f"В бэкапе дублирующийся order_id '{oid}' в записях #{seen_v2_ids[oid]} и #{idx}.",
+                )
+            seen_v2_ids[oid] = idx
         state = payload.get("state")
         if not isinstance(state, dict):
             return False, "В бэкапе некорректный раздел state."
@@ -296,6 +310,7 @@ def _validate_backup_wrapper(payload: Any) -> Tuple[bool, str]:
             raw_inbox = payload.get("event_inbox")
             if not isinstance(raw_inbox, list):
                 return False, "В бэкапе некорректный раздел event_inbox."
+            seen_event_keys: Dict[str, int] = {}
             for idx, ev_entry in enumerate(raw_inbox):
                 if not isinstance(ev_entry, Mapping):
                     return False, f"В бэкапе некорректная запись event_inbox #{idx}."
@@ -303,6 +318,12 @@ def _validate_backup_wrapper(payload: Any) -> Tuple[bool, str]:
                 etype = str(ev_entry.get("event_type") or "").strip()
                 if not ekey or not etype:
                     return False, f"В бэкапе запись event_inbox #{idx} не содержит event_key или event_type."
+                if ekey in seen_event_keys:
+                    return (
+                        False,
+                        f"В бэкапе дублирующийся event_key '{ekey}' в записях #{seen_event_keys[ekey]} и #{idx}.",
+                    )
+                seen_event_keys[ekey] = idx
 
     required_files = _REQUIRED_V1_FILES if version == 1 else _REQUIRED_V2_FILES
     missing_files = [name for name in required_files if name not in files]

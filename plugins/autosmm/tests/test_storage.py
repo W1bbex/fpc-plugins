@@ -1350,3 +1350,47 @@ def test_wipe_all_autosmm_data_blocks_legacy_config_resurrection_on_restart(tmp_
     assert storage.load_config()["lot_mapping"] == {}
     assert "old-site.example" not in storage.load_valid_links()
     assert "legacy-cache.example" not in storage.load_valid_links()
+
+
+def test_backup_rejects_duplicate_normalized_order_ids_without_overwriting(tmp_path):
+    import pytest
+
+    db_path = tmp_path / "autosmm.db"
+    cfg_path = tmp_path / "auto_lots.json"
+    bak_path = tmp_path / "auto_lots.json.bak"
+    links_path = tmp_path / "valid_link.json"
+    backups_dir = tmp_path / "backups"
+
+    with (
+        mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+        mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+        mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+        mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+        mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
+    ):
+        db_state.restore_snapshot(orders=[{"order_id": "KEEP-1", "status": "completed", "summa": 99.0}], state={})
+        dup_orders = [
+            {"order_id": "FP-DUP", "status": "pending", "summa": 10.0},
+            {"order_id_funpay": " FP-DUP ", "status": "completed", "summa": 20.0},
+        ]
+
+        # Direct storage layer refuses duplicate normalized IDs before DELETE FROM orders.
+        with pytest.raises(ValueError):
+            db_state.restore_snapshot(orders=dup_orders, state={})
+        assert db_orders.get_order("KEEP-1") is not None
+
+        # Backup wrapper validation rejects duplicates with row indices.
+        dup_payload = {
+            "autosmm_backup_version": backups.AUTOSMM_BACKUP_VERSION,
+            "files": {"auto_lots.json": {}, "valid_link.json": []},
+            "orders": dup_orders,
+            "state": {},
+            "event_inbox": [],
+        }
+        ok, msg = backups._validate_backup_wrapper(dup_payload)
+        assert not ok
+        assert "FP-DUP" in msg
+        restored, _ = backups._restore_backup_wrapper(dup_payload)
+        assert not restored
+        keep_row = db_orders.get_order("KEEP-1")
+        assert keep_row is not None and keep_row["summa"] == 99.0
