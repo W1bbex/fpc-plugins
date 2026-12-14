@@ -44,6 +44,7 @@ jobs:
           python -m pytest -q --cov=src --cov-report=term-missing:skip-covered --junitxml=junit.xml
 
       - name: Run W1bbex Hub tests
+        if: ${{ !cancelled() }}
         working-directory: plugins/w1bbex-hub
         run: |
           python -m pytest -q --cov=src --cov-report=term-missing:skip-covered --junitxml=junit.xml
@@ -72,7 +73,16 @@ jobs:
           files = {}
           for junit_path, gist_file in targets:
               if not os.path.exists(junit_path):
-                  print(f"{junit_path} not found; skipping")
+                  files[gist_file] = {
+                      "content": json.dumps(
+                          {
+                              "schemaVersion": 1,
+                              "label": "tests",
+                              "message": "not run",
+                              "color": "64748B",
+                          }
+                      )
+                  }
                   continue
               root = ET.parse(junit_path).getroot()
               suites = root.findall("testsuite") if root.tag == "testsuites" else [root]
