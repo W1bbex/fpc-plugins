@@ -204,9 +204,10 @@ def test_delete_requires_two_step_confirmation_before_disk_removal(
         if getattr(btn, "callback_data", None)
     }
     assert "Удалить плагин AutoSMM?" in confirm_text
-    assert "hub:delete:autosmm" in confirm_btn_map
+    delete_cbs = [cb_data for cb_data in confirm_btn_map if cb_data.startswith("hub:delete:autosmm:")]
+    assert len(delete_cbs) == 1
     assert "hub:info:autosmm" in confirm_btn_map
-    assert getattr(confirm_btn_map["hub:delete:autosmm"], "style", None) == "danger"
+    assert getattr(confirm_btn_map[delete_cbs[0]], "style", None) == "danger"
 
 
 def test_toggle_notify_msg_rebuilds_styled_markup_cleanly(isolated_hub: Path) -> None:

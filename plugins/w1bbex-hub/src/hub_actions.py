@@ -461,6 +461,7 @@ class HubActions:
         }
         keys = data.get("keys") if isinstance(data.get("keys"), dict) else None
         state = inspect_plugin_state(self._hub.cardinal, p_info, installed, keys)
+        state["install_token"] = installer.get_install_token(installed[plugin_name])
         text, kb = render_delete_confirm(state)
         self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         return None
@@ -469,10 +470,12 @@ class HubActions:
         msg_obj = c.message
         if msg_obj is None:
             return self._hub._alert(c, "Сообщение устарело. Откройте /hub заново.")
-        if not plugin_name:
+        raw_target = str(plugin_name or "")
+        target_plugin, _, confirm_token = raw_target.partition(":")
+        if not target_plugin:
             return self._hub._alert(c, "Плагин не установлен или уже удален")
 
-        delete_key = f"mutation:{plugin_name}"
+        delete_key = f"mutation:{target_plugin}"
         if not self._hub._try_begin_action(delete_key):
             return self._hub._alert(c, "Операция над плагином уже выполняется · подождите")
 
@@ -480,30 +483,49 @@ class HubActions:
             data = load_data()
             raw_installed = data.get("installed")
             installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
-            if plugin_name not in installed:
+            if target_plugin not in installed:
                 return self._hub._alert(c, "Плагин не установлен или уже удален")
 
-            p_info = next((x for x in hub_api.get_plugins() if x.get("id") == plugin_name), None) or {
-                "id": plugin_name,
-                "name": installed[plugin_name].get("name") or plugin_name,
+            p_info = next((x for x in hub_api.get_plugins() if x.get("id") == target_plugin), None) or {
+                "id": target_plugin,
+                "name": installed[target_plugin].get("name") or target_plugin,
             }
             keys = data.get("keys") if isinstance(data.get("keys"), dict) else None
             pre_state = inspect_plugin_state(self._hub.cardinal, p_info, installed, keys)
+            current_token = installer.get_install_token(installed[target_plugin])
+
+            if not confirm_token or confirm_token != current_token:
+                pre_state["install_token"] = current_token
+                text, kb = render_delete_confirm(pre_state)
+                self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                return self._hub._alert(c, "Установка плагина изменилась · подтвердите удаление заново")
 
             try:
-                result = installer.delete_plugin_files(plugin_name)
+                result = installer.delete_plugin_files(target_plugin, expected_token=confirm_token)
             except OSError as exc:
-                logger.exception("Failed deleting plugin %s: %s", plugin_name, exc)
+                logger.exception("Failed deleting plugin %s: %s", target_plugin, exc)
                 return self._hub._alert(c, "Ошибка удаления: не удалось удалить файлы плагина.")
 
             if not result.get("ok"):
+                if result.get("stale"):
+                    fresh_data = load_data()
+                    fresh_installed_raw = fresh_data.get("installed")
+                    fresh_installed: dict[str, Any] = fresh_installed_raw if isinstance(fresh_installed_raw, dict) else {}
+                    if target_plugin not in fresh_installed:
+                        return self._hub._alert(c, "Плагин не установлен или уже удален")
+                    fresh_keys = fresh_data.get("keys") if isinstance(fresh_data.get("keys"), dict) else None
+                    fresh_state = inspect_plugin_state(self._hub.cardinal, p_info, fresh_installed, fresh_keys)
+                    fresh_state["install_token"] = installer.get_install_token(fresh_installed[target_plugin])
+                    text, kb = render_delete_confirm(fresh_state)
+                    self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                    return self._hub._alert(c, "Установка плагина изменилась · подтвердите удаление заново")
                 return self._hub._alert(c, f"Отказ: {result.get('error')}")
 
             _save_restart_marker(
                 action="delete",
                 chat_id=msg_obj.chat.id,
-                plugin_id=plugin_name,
-                plugin_name=str(result.get("plugin_name") or plugin_name),
+                plugin_id=target_plugin,
+                plugin_name=str(result.get("plugin_name") or target_plugin),
                 expected_uuid=str(p_info.get("uuid") or pre_state.get("loaded_uuid") or ""),
                 stub_path=str(result.get("stub_path") or ""),
                 bin_dir=str(result.get("remaining_bin_dir") or result.get("bin_dir") or ""),

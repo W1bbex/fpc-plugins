@@ -419,8 +419,16 @@ def test_delete_restart_post_init_and_open_plugin_full_roundtrip(
     controller.open_plugin_handler(cb, "autosmm")
     assert dispatched == ["/autosmm"]
 
-    # Delete removes stub + bin_dir, keeps storage + key, and offers restart callback
-    controller.delete_plugin_handler(cb, "autosmm")
+    # Delete confirms with install token -> removes stub + bin_dir, keeps storage + key, and offers restart callback
+    controller.delete_confirm_handler(cb, "autosmm")
+    confirm_markup = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
+    delete_cb = next(
+        btn.callback_data
+        for row in confirm_markup.keyboard
+        for btn in row
+        if str(getattr(btn, "callback_data", "")).startswith("hub:delete:autosmm:")
+    )
+    controller.delete_plugin_handler(cb, delete_cb.removeprefix("hub:delete:"))
     assert not stub.exists()
     assert not bin_dir.exists()
     assert (storage_dir / "auto_lots.json").is_file()

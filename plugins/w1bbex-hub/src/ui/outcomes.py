@@ -39,8 +39,10 @@ def render_delete_confirm(state: dict[str, Any]) -> tuple[str, InlineKeyboardMar
     card.paragraph("<i>После удаления потребуется перезапуск Cardinal для выгрузки из памяти.</i>")
 
     kb = KeyboardBuilder()
+    install_token = str(state.get("install_token") or "")
+    confirm_cb = f"hub:delete:{pid}:{install_token}" if install_token else f"hub:delete:{pid}"
     kb.row(
-        Btn("Да, удалить", f"hub:delete:{pid}", style="danger"),
+        Btn("Да, удалить", confirm_cb, style="danger"),
         Btn("Отмена", f"hub:info:{pid}"),
     )
     return card.build(), kb.build()

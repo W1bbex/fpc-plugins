@@ -1294,4 +1294,81 @@ def test_trial_confirm_and_hub_update_release_action_lock_on_thread_start_error(
     controller._end_action("update_hub")
 
 
+def test_stale_delete_confirmation_is_rejected_after_reinstall(isolated_hub: Path) -> None:
+    from src import handlers
+
+    plugins_dir = isolated_hub / "plugins"
+    bin_v1 = plugins_dir / "w1bbex" / "demo_v1"
+    bin_v2 = plugins_dir / "w1bbex" / "demo_v2"
+    bin_v1.mkdir(parents=True)
+    bin_v2.mkdir(parents=True)
+    stub_file = plugins_dir / "w1bbex_demo.py"
+    stub_file.write_text(f"{runtime.LOADER_HEADER}\n# v1 stub\n", encoding="utf-8")
+
+    storage.save_data(
+        {
+            "installed": {
+                "demo": {
+                    "name": "Demo",
+                    "version": "1.0.0",
+                    "stub_path": str(stub_file),
+                    "bin_dir": str(bin_v1),
+                    "install_id": "inst-v1",
+                }
+            }
+        }
+    )
+
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    cb = SimpleNamespace(
+        id="cb-del",
+        from_user=SimpleNamespace(id=42, username="owner"),
+        message=SimpleNamespace(chat=SimpleNamespace(id=777), id=30),
+    )
+
+    controller.delete_confirm_handler(cb, "demo")
+    markup_v1 = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
+    old_confirm_arg = next(
+        btn.callback_data.removeprefix("hub:delete:")
+        for row in markup_v1.keyboard
+        for btn in row
+        if str(getattr(btn, "callback_data", "")).startswith("hub:delete:demo:")
+    )
+
+    # Simulate an upgrade replacing the installed entry before the old delete button is clicked.
+    stub_file.write_text(f"{runtime.LOADER_HEADER}\n# v2 stub\n", encoding="utf-8")
+    storage.update_data(
+        lambda d: d["installed"].__setitem__(
+            "demo",
+            {
+                "name": "Demo",
+                "version": "2.0.0",
+                "stub_path": str(stub_file),
+                "bin_dir": str(bin_v2),
+                "install_id": "inst-v2",
+            },
+        )
+    )
+
+    controller.delete_plugin_handler(cb, old_confirm_arg)
+    assert stub_file.exists()
+    assert bin_v2.exists()
+    assert storage.load_data()["installed"]["demo"]["version"] == "2.0.0"
+    assert "изменилась" in cardinal.telegram.bot.answer_callback_query.call_args.args[1].lower()
+
+    # Clicking the freshly rendered confirmation button deletes v2 cleanly.
+    refreshed_markup = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
+    fresh_confirm_arg = next(
+        btn.callback_data.removeprefix("hub:delete:")
+        for row in refreshed_markup.keyboard
+        for btn in row
+        if str(getattr(btn, "callback_data", "")).startswith("hub:delete:demo:")
+    )
+    assert fresh_confirm_arg != old_confirm_arg
+    controller.delete_plugin_handler(cb, fresh_confirm_arg)
+    assert not stub_file.exists()
+    assert not bin_v2.exists()
+
+
 

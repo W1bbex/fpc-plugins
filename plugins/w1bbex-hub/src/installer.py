@@ -636,10 +636,26 @@ def _persist_installed_record(
                 "version": version,
                 "stub_path": loader_path,
                 "bin_dir": plugin_dir,
+                "install_id": uuid.uuid4().hex[:12],
                 "catalog": catalog_meta,
             },
         )
     )
+
+
+def get_install_token(entry: Optional[dict[str, Any]]) -> str:
+    """Return a short deterministic token identifying a specific plugin installation."""
+    if not isinstance(entry, dict) or not entry:
+        return ""
+    payload = "|".join(
+        [
+            str(entry.get("install_id") or ""),
+            str(entry.get("version") or ""),
+            str(entry.get("bin_dir") or ""),
+            str(entry.get("stub_path") or ""),
+        ]
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
 
 def _commit_installed_plugin(
@@ -948,7 +964,7 @@ def _rollback_delete_files(
             logger.warning("Rollback failed restoring loader stub %s", stub_path, exc_info=True)
 
 
-def delete_plugin_files(plugin_name: str) -> dict[str, Any]:
+def delete_plugin_files(plugin_name: str, *, expected_token: Optional[str] = None) -> dict[str, Any]:
     """Remove Hub loader stub, delete or defer plugin binaries, and preserve license/user storage."""
     with PLUGIN_FS_LOCK:
         data = load_data()
@@ -959,6 +975,14 @@ def delete_plugin_files(plugin_name: str) -> dict[str, Any]:
         info = installed.get(plugin_name)
         if not isinstance(info, dict):
             return {"ok": False, "error": "Плагин не установлен или уже удален."}
+        if expected_token is not None:
+            actual_token = get_install_token(info)
+            if not actual_token or expected_token != actual_token:
+                return {
+                    "ok": False,
+                    "stale": True,
+                    "error": "Установка плагина изменилась. Подтвердите удаление заново.",
+                }
 
         stub_path = info.get("stub_path")
         bin_dir = info.get("bin_dir")
