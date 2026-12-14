@@ -4,7 +4,7 @@
 
 **Официальный менеджер, каталог и автообновление плагинов `@W1bbex` для FunPay Cardinal**
 
-[![Version](https://img.shields.io/badge/Version-0.5.8-22C55E?style=for-the-badge)](../../W1bbexHub.py)
+[![Version](https://img.shields.io/badge/Version-0.6.0-22C55E?style=for-the-badge)](../../W1bbexHub.py)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/fpc-plugins-w1bbex-hub.json&style=for-the-badge)](#%EF%B8%8F-%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%B0-%D0%B8-%D1%82%D0%B5%D1%81%D1%82%D1%8B)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](../../LICENSE)
@@ -34,7 +34,14 @@
 
 ---
 
-## Интерфейс и обновления 0.5.8
+## Что нового в 0.6.0
+
+- Обязательная проверка SHA-256, UUID и версии загружаемых плагинов по каталогу, привязка путей установки к стабильному `plugin_id` и защита чужих файлов от перезаписи.
+- Защита переустановленных плагинов от старых заданий отложенного удаления и единая блокировка операций установки/удаления с откатом при ошибке записи конфига.
+- Поддержка нативных расширений (`.pyd` / `.so`) с корректным именем модуля и разграничение причин отсутствующей сборки.
+- Пагинация длинных описаний плагинов, сохранение вручную добавленных ключей при активации триала, честная обработка сетевых ошибок при ручной проверке и ограниченные повторы post-restart отчётов.
+
+## Интерфейс и обновления 0.5.8+
 
 - Перед загрузкой обновления Hub открывает экран с версиями и описанием изменений; само скачивание требует отдельного подтверждения. Описание текущего релиза задаётся в `RELEASE_NOTES` файла `src/runtime.py` и включается в сборку.
 

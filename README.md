@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-FunPay%20Cardinal-2AABEE?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/w1bbexplugins)
-[![Hub](https://img.shields.io/badge/W1bbex%20Hub-v0.5.8-22C55E?style=for-the-badge)](./plugins/w1bbex-hub/README.md)
+[![Hub](https://img.shields.io/badge/W1bbex%20Hub-v0.6.0-22C55E?style=for-the-badge)](./plugins/w1bbex-hub/README.md)
 [![AutoSMM](https://img.shields.io/badge/AutoSMM-v1.1.0-F59E0B?style=for-the-badge)](./plugins/autosmm/README.md)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](./LICENSE)
 
@@ -20,7 +20,7 @@
 
 | Плагин | Версия | Команды | Доступ | Назначение |
 | :--- | :---: | :--- | :---: | :--- |
-| **[W1bbex Hub](./plugins/w1bbex-hub/README.md)** | `0.5.8` | `/hub` | Бесплатный | Менеджер каталога, лицензий, установки и автообновления плагинов |
+| **[W1bbex Hub](./plugins/w1bbex-hub/README.md)** | `0.6.0` | `/hub` | Бесплатный | Менеджер каталога, лицензий, установки и автообновления плагинов |
 | **[AutoSMM](./plugins/autosmm/README.md)** | `1.1.0` | `/autosmm`, `/chatid` | Бесплатный | Автоматическая обработка и трекинг SMM-заказов через PerfectPanel / Peakerr / SocPanel / Vingboost API |
 
 ---
@@ -42,7 +42,7 @@
 
 ## ✨ Возможности
 
-### 👨‍💻 W1bbex Hub (`v0.5.8`)
+### 👨‍💻 W1bbex Hub (`v0.6.0`)
 - **Каталог прямо в Telegram** — установка, переустановка, обновление и удаление плагинов без SSH и FTP.
 - **Уведомления об обновлениях Hub и плагинов** — фоновая проверка самого Hub и плагинов каждые 30 минут с переключателем **«Уведомления включены / выключены»**.
 - **Безопасная установка** — проверка SHA-256 и синтаксиса `.py`, автоматическая архивация legacy-дублей и генерация loader-файлов.
@@ -60,7 +60,7 @@
 
 ```text
 fpc-plugins/
-├── W1bbexHub.py                  # Готовый однофайловый бандл W1bbex Hub (v0.5.8)
+├── W1bbexHub.py                  # Готовый однофайловый бандл W1bbex Hub (v0.6.0)
 ├── LICENSE                       # Лицензия MIT
 ├── README.md                     # Общая документация репозитория
 └── plugins/

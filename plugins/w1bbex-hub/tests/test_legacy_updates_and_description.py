@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import make_fake_cardinal
-from src import core, hub_api, lifecycle, storage, ui
+from src import core, hub_api, lifecycle, runtime, storage, ui
 from src.ui.kit import sanitize_telegram_html
 
 UUID = "a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8"
@@ -62,7 +62,7 @@ def test_legacy_autosmm_009_is_detected_and_notified_before_hub_command(isolated
 
 
 def test_manual_updates_respect_opt_out_and_ambiguous_owner(isolated_hub: Path, monkeypatch) -> None:
-    monkeypatch.setattr(hub_api, "fetch_hub_latest_version", lambda *args: ("0.5.8", False))
+    monkeypatch.setattr(hub_api, "fetch_hub_latest_version", lambda *args: (runtime.VERSION, False))
     (isolated_hub / "plugins" / "AutoSMM.py").write_text(f'VERSION = "0.0.9"\nCREDITS = "@w1bbex"\nUUID = "{UUID}"\n', encoding="utf-8")
     monkeypatch.setattr(hub_api, "get_plugins", lambda: [{"id": "autosmm", "name": "AutoSMM", "uuid": UUID,
                                                           "credits": "@w1bbex", "latest_version": "1.0.1"}])
