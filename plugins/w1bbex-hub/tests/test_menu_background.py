@@ -127,3 +127,31 @@ def test_schedule_releases_lock_before_draw_and_skips_checked_on_unfresh(isolate
     assert calls[0] == 2
     with bg.lock:
         assert bg.checked > 0.0
+
+
+def test_menu_background_recovers_when_thread_start_fails(isolated_hub, monkeypatch) -> None:
+    import src.menu_background as mb_mod
+
+    bg = MenuBackground()
+    done = threading.Event()
+    calls = 0
+
+    def refresh():
+        nonlocal calls
+        calls += 1
+        return ("1.2.3", True)
+
+    monkeypatch.setattr(
+        mb_mod.threading.Thread,
+        "start",
+        lambda _self: (_ for _ in ()).throw(RuntimeError("can't start new thread")),
+    )
+    bg.schedule(1, 10, refresh, lambda: None)
+    assert bg.running is False
+    assert bg.watchers == {}
+
+    monkeypatch.undo()
+    bg.schedule(1, 10, refresh, done.set)
+    assert done.wait(2)
+    assert calls == 1
+    assert bg.version == ("1.2.3", True)

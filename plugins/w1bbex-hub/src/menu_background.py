@@ -67,4 +67,10 @@ class MenuBackground:
                     self.running = False
                     self.watchers.clear()
 
-        threading.Thread(target=worker, name="hub-menu-refresh", daemon=True).start()
+        try:
+            threading.Thread(target=worker, name="hub-menu-refresh", daemon=True).start()
+        except Exception:
+            logger.exception("Failed to start background menu refresh thread")
+            with self.lock:
+                self.running = False
+                self.watchers.clear()
