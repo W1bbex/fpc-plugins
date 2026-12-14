@@ -1394,3 +1394,39 @@ def test_backup_rejects_duplicate_normalized_order_ids_without_overwriting(tmp_p
         assert not restored
         keep_row = db_orders.get_order("KEEP-1")
         assert keep_row is not None and keep_row["summa"] == 99.0
+
+
+def test_strict_before_delete_backup_fails_on_corrupt_sqlite_json(tmp_path):
+    db_path = tmp_path / "autosmm.db"
+    cfg_path = tmp_path / "auto_lots.json"
+    bak_path = tmp_path / "auto_lots.json.bak"
+    links_path = tmp_path / "valid_link.json"
+    backups_dir = tmp_path / "backups"
+
+    with (
+        mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+        mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+        mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+        mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+        mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
+    ):
+        cfg_path.write_text('{"services": {}, "lot_mapping": {}}', encoding="utf-8")
+        links_path.write_text("[]", encoding="utf-8")
+        db_state.update_state_fields(good_key="ok")
+
+        # Inject corrupt JSON in kv_state -> strict backup before wipe must fail (return None).
+        with db._connect(str(db_path)) as conn:
+            conn.execute(
+                "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
+                ("broken_key", "{not_json", "2026-12-14 00:00:00"),
+            )
+        assert backups._create_full_backup(reason="before_delete") is None
+
+        # Repair kv_state and corrupt event_inbox -> strict backup must also fail.
+        with db._connect(str(db_path)) as conn:
+            conn.execute("DELETE FROM kv_state WHERE key = ?", ("broken_key",))
+            conn.execute(
+                "INSERT INTO event_inbox (event_key, event_type, payload_json, status, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                ("ev-corrupt", "new_order", "{bad_payload", "pending", 0, 1),
+            )
+        assert backups._create_full_backup(reason="before_delete") is None

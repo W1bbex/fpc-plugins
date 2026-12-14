@@ -126,7 +126,7 @@ def _build_full_backup_payload(
 ) -> Dict[str, Any]:
     target_paths = paths if paths is not None else rt.PATHS
     with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
-        snapshot = db_state.export_snapshot(paths=target_paths)
+        snapshot = db_state.export_snapshot(paths=target_paths, strict=(reason != "before_restore"))
         files: Dict[str, Any] = {}
         invalid_files: Dict[str, str] = {}
         for file_name, file_path in get_backup_file_map(paths=target_paths).items():

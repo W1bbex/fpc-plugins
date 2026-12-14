@@ -14,12 +14,14 @@ from .db_orders import _UPSERT_ORDER_SQL, _prepare_order_params, _row_to_order_d
 logger = logging.getLogger("FPC.autosmm")
 
 
-def _decode_state_rows(rows: Iterable[sqlite3.Row]) -> Dict[str, Any]:
+def _decode_state_rows(rows: Iterable[sqlite3.Row], *, strict: bool = False) -> Dict[str, Any]:
     state: Dict[str, Any] = {}
     for row in rows:
         try:
             state[str(row["key"])] = json.loads(row["value_json"])
-        except (ValueError, TypeError):
+        except (ValueError, TypeError) as exc:
+            if strict:
+                raise ValueError(f"Повреждённый JSON в kv_state для ключа '{row['key']}'") from exc
             logger.warning(f"Некорректный JSON в kv_state для ключа '{row['key']}', пропуск.")
     return state
 
@@ -82,6 +84,7 @@ def export_snapshot(
     db_path: Optional[str] = None,
     *,
     paths: Optional[rt.AutoSMMPaths] = None,
+    strict: bool = False,
 ) -> Dict[str, Any]:
     """Export orders, kv_state, and event_inbox in a single read transaction for backups."""
     with _connect(db_path, read_only=True, paths=paths) as conn:
@@ -94,11 +97,27 @@ def export_snapshot(
             ORDER BY created_at ASC, rowid ASC
             """
         ).fetchall()
+        if strict:
+            for row in order_rows:
+                for col in ("buyer_id_json", "order_amount_json", "order_price_json", "extra_json"):
+                    raw_json = row[col]
+                    if raw_json in (None, ""):
+                        continue
+                    try:
+                        json.loads(raw_json)
+                    except (ValueError, TypeError) as exc:
+                        raise ValueError(
+                            f"Повреждённый JSON в orders.{col} для заказа '{row['order_id']}'"
+                        ) from exc
         inbox_items = []
         for row in inbox_rows:
             try:
                 decoded_payload = json.loads(row["payload_json"])
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as exc:
+                if strict:
+                    raise ValueError(
+                        f"Повреждённый JSON в event_inbox для события '{row['event_key']}'"
+                    ) from exc
                 decoded_payload = {}
             inbox_items.append(
                 {
@@ -114,7 +133,7 @@ def export_snapshot(
             )
         return {
             "orders": [_row_to_order_dict(row) for row in order_rows],
-            "state": _decode_state_rows(state_rows),
+            "state": _decode_state_rows(state_rows, strict=strict),
             "event_inbox": inbox_items,
         }
 
