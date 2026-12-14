@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
 import threading
 import time
@@ -1369,6 +1370,43 @@ def test_stale_delete_confirmation_is_rejected_after_reinstall(isolated_hub: Pat
     controller.delete_plugin_handler(cb, fresh_confirm_arg)
     assert not stub_file.exists()
     assert not bin_v2.exists()
+
+
+def test_configure_file_logging_closes_old_handler_on_path_change(tmp_path: Path) -> None:
+    from logging.handlers import RotatingFileHandler
+
+    from src import lifecycle, runtime
+
+    root1 = tmp_path / "cardinal_1"
+    root2 = tmp_path / "cardinal_2"
+    (root1 / "plugins").mkdir(parents=True)
+    (root2 / "plugins").mkdir(parents=True)
+
+    runtime.configure_paths(anchor_file=root1 / "plugins" / "W1bbexHub.py", cardinal_root=root1)
+    runtime.configure_file_logging()
+    runtime.configure_paths(anchor_file=root2 / "plugins" / "W1bbexHub.py", cardinal_root=root2)
+    runtime.configure_file_logging()
+
+    hub_handlers = [
+        h
+        for h in runtime.logger.handlers
+        if isinstance(h, RotatingFileHandler) and getattr(h, "_w1bbex_hub_file_handler", False)
+    ]
+    assert len(hub_handlers) == 1
+    assert os.path.abspath(hub_handlers[0].baseFilename) == os.path.abspath(runtime.PATHS.log_file)
+
+    lifecycle.stop_hub()
+    hub_handlers_after = [
+        h
+        for h in runtime.logger.handlers
+        if isinstance(h, RotatingFileHandler) and getattr(h, "_w1bbex_hub_file_handler", False)
+    ]
+    assert hub_handlers_after == []
+    # Files are closed so directory deletion succeeds even on Windows.
+    import shutil
+
+    shutil.rmtree(root1)
+    shutil.rmtree(root2)
 
 
 

@@ -18,6 +18,7 @@ from .runtime import (
     UPDATE_CHECK_INITIAL_DELAY_SECONDS,
     UPDATE_WAKE_EVENT,
     VERSION,
+    close_file_logging,
     configure_file_logging,
     logger,
 )
@@ -434,6 +435,7 @@ def stop_hub(*_args: Any, **_kwargs: Any) -> None:
             _POST_RESTART_TIMER = None
     UPDATE_WAKE_EVENT.set()
     _POST_RESTART_WAKE_EVENT.set()
+    close_file_logging()
 
 
 def _schedule_post_restart_attempt(

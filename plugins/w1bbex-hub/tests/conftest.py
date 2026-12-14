@@ -56,6 +56,7 @@ def isolated_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         if loaded_mod is not None and hasattr(loaded_mod, "stop_hub"):
             loaded_mod.stop_hub()
     runtime.STOP_EVENT.set()
+    runtime.close_file_logging()
 
 
 def make_fake_cardinal(fp_id=12345, fp_username="seller_test", authorized_users=None):

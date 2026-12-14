@@ -102,12 +102,38 @@ def resolve_paths(
 PATHS = resolve_paths()
 
 
+_HUB_FILE_HANDLER_ATTR = "_w1bbex_hub_file_handler"
+
+
+def _close_file_logging_locked(only_if_path_differs: Optional[str] = None) -> None:
+    target_abs = os.path.abspath(only_if_path_differs) if only_if_path_differs else None
+    for handler in list(logger.handlers):
+        if not getattr(handler, _HUB_FILE_HANDLER_ATTR, False):
+            continue
+        handler_abs = os.path.abspath(str(getattr(handler, "baseFilename", "") or ""))
+        if target_abs is not None and handler_abs == target_abs:
+            continue
+        logger.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:
+            logger.debug("Failed closing old Hub file log handler", exc_info=True)
+
+
+def close_file_logging(only_if_path_differs: Optional[str] = None) -> None:
+    """Close and detach Hub-managed rotating file handlers on the shared logger."""
+    with LOG_LOCK:
+        _close_file_logging_locked(only_if_path_differs=only_if_path_differs)
+
+
 def configure_paths(
     anchor_file: Optional[str | Path] = None,
     cardinal_root: Optional[str | Path] = None,
 ) -> HubPaths:
     """Reconfigure shared runtime PATHS in place."""
     resolved = resolve_paths(anchor_file=anchor_file, cardinal_root=cardinal_root)
+    if os.path.abspath(PATHS.log_file) != os.path.abspath(resolved.log_file):
+        close_file_logging(only_if_path_differs=resolved.log_file)
     PATHS.hub_file = resolved.hub_file
     PATHS.cardinal_root = resolved.cardinal_root
     PATHS.plugins_dir = resolved.plugins_dir
@@ -124,8 +150,9 @@ def configure_file_logging() -> None:
     with LOG_LOCK:
         target_abs = os.path.abspath(PATHS.log_file)
         for handler in logger.handlers:
-            if isinstance(handler, RotatingFileHandler) and getattr(handler, "baseFilename", "") == target_abs:
+            if isinstance(handler, RotatingFileHandler) and os.path.abspath(getattr(handler, "baseFilename", "")) == target_abs:
                 return
+        _close_file_logging_locked(only_if_path_differs=target_abs)
         try:
             os.makedirs(PATHS.log_dir, exist_ok=True)
             handler = RotatingFileHandler(
@@ -134,6 +161,7 @@ def configure_file_logging() -> None:
                 backupCount=5,
                 encoding="utf-8",
             )
+            setattr(handler, _HUB_FILE_HANDLER_ATTR, True)
             handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
             logger.addHandler(handler)
             if logger.level == logging.NOTSET:
