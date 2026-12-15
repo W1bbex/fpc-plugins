@@ -822,8 +822,10 @@ def download_plugin(
             api_desc,
             ctx,
         )
-    except Exception as exc:
+    except BaseException as exc:
         ctx.rollback()
+        if not isinstance(exc, Exception):
+            raise
         if isinstance(exc, (_LoaderOwnershipError, _LegacyMigrationError)):
             logger.warning("Refused plugin install %s: %s", plugin_name, exc)
             return False, str(exc)
@@ -1014,7 +1016,7 @@ def delete_plugin_files(plugin_name: str, *, expected_token: Optional[str] = Non
 
         try:
             update_data(lambda cur: (cur.get("installed") or {}).pop(plugin_name, None))
-        except OSError:
+        except BaseException:
             _rollback_delete_files(stub_path, stub_bytes, bin_dir, staged_bin_dir)
             raise
 
