@@ -265,9 +265,13 @@ def _connect(
         try:
             conn.execute("PRAGMA busy_timeout=10000;")
             conn.execute("PRAGMA query_only=ON;")
+            conn.execute("BEGIN DEFERRED;")
             yield conn
         finally:
-            conn.close()
+            try:
+                conn.rollback()
+            finally:
+                conn.close()
         return
 
     parent = os.path.dirname(target)

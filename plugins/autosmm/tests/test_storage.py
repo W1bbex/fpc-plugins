@@ -1469,3 +1469,52 @@ def test_strict_before_delete_backup_rejects_non_dict_extra_and_payload_json(tmp
         with pytest.raises(ValueError):
             db_state.export_snapshot(str(db_path), strict=True)
         assert backups._create_full_backup(reason="before_delete") is None
+
+
+def test_export_snapshot_reads_consistent_wal_snapshot(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+
+    db_path = tmp_path / "autosmm.db"
+    with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+        db_state.restore_snapshot(
+            orders=[{"order_id": "SNAP-1", "status": "pending", "summa": 10.0}],
+            state={"sync_marker": "before"},
+        )
+
+        orig_connect = db_state._connect
+        writer_fired = False
+
+        @contextmanager
+        def hooked_connect(path=None, *, read_only=False, paths=None):
+            with orig_connect(path, read_only=read_only, paths=paths) as conn:
+                if read_only:
+                    def authorizer(action, arg1, _arg2, _db_name, _trigger):
+                        nonlocal writer_fired
+                        if not writer_fired and action == sqlite3.SQLITE_READ and arg1 == "kv_state":
+                            writer_fired = True
+                            wconn = sqlite3.connect(str(db_path), timeout=5.0)
+                            try:
+                                wconn.execute("BEGIN IMMEDIATE;")
+                                wconn.execute(
+                                    "UPDATE orders SET status = ? WHERE order_id = ?",
+                                    ("completed", "SNAP-1"),
+                                )
+                                wconn.execute(
+                                    "INSERT OR REPLACE INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
+                                    ("sync_marker", '"after"', "2026-12-15 00:00:00"),
+                                )
+                                wconn.commit()
+                            finally:
+                                wconn.close()
+                        return sqlite3.SQLITE_OK
+
+                    conn.set_authorizer(authorizer)
+                yield conn
+
+        monkeypatch.setattr(db_state, "_connect", hooked_connect)
+        snap = db_state.export_snapshot(str(db_path))
+
+        assert writer_fired is True
+        assert snap["orders"][0]["status"] == "pending"
+        assert snap["state"]["sync_marker"] == "before"
