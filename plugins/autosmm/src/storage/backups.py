@@ -441,7 +441,7 @@ def _restore_backup_wrapper(
                     event_inbox=payload.get("event_inbox") if version == 2 else None,
                     paths=target_paths,
                 )
-            except Exception:
+            except BaseException:
                 _rollback_files(snapshots)
                 raise
 

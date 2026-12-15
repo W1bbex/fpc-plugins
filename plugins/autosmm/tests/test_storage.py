@@ -1518,3 +1518,48 @@ def test_export_snapshot_reads_consistent_wal_snapshot(tmp_path, monkeypatch):
         assert writer_fired is True
         assert snap["orders"][0]["status"] == "pending"
         assert snap["state"]["sync_marker"] == "before"
+
+
+def test_restore_backup_wrapper_rolls_back_files_on_base_exception(tmp_path, monkeypatch):
+    import json
+
+    import pytest
+
+    db_path = tmp_path / "autosmm.db"
+    cfg_path = tmp_path / "auto_lots.json"
+    bak_path = tmp_path / "auto_lots.json.bak"
+    links_path = tmp_path / "valid_link.json"
+    backups_dir = tmp_path / "backups"
+
+    with (
+        mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+        mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+        mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+        mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+        mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
+    ):
+        cfg_path.write_text('{"services": {}, "lot_mapping": {"keep": {"id": 1}}}', encoding="utf-8")
+        links_path.write_text('["keep.example"]', encoding="utf-8")
+        db_state.restore_snapshot(orders=[{"order_id": "KEEP-INT", "status": "completed", "summa": 5.0}], state={})
+
+        def abort_restore(*_args, **_kwargs):
+            raise KeyboardInterrupt("simulated interrupt during DB restore")
+
+        monkeypatch.setattr(db_state, "restore_snapshot", abort_restore)
+
+        new_payload = {
+            "autosmm_backup_version": backups.AUTOSMM_BACKUP_VERSION,
+            "files": {
+                "auto_lots.json": {"services": {}, "lot_mapping": {"new": {"id": 2}}},
+                "valid_link.json": ["new.example"],
+            },
+            "orders": [],
+            "state": {},
+            "event_inbox": [],
+        }
+
+        with pytest.raises(KeyboardInterrupt):
+            backups._restore_backup_wrapper(new_payload)
+
+        assert json.loads(cfg_path.read_text(encoding="utf-8"))["lot_mapping"] == {"keep": {"id": 1}}
+        assert json.loads(links_path.read_text(encoding="utf-8")) == ["keep.example"]
