@@ -1430,3 +1430,42 @@ def test_strict_before_delete_backup_fails_on_corrupt_sqlite_json(tmp_path):
                 ("ev-corrupt", "new_order", "{bad_payload", "pending", 0, 1),
             )
         assert backups._create_full_backup(reason="before_delete") is None
+
+
+def test_strict_before_delete_backup_rejects_non_dict_extra_and_payload_json(tmp_path):
+    import pytest
+
+    db_path = tmp_path / "autosmm.db"
+    cfg_path = tmp_path / "auto_lots.json"
+    bak_path = tmp_path / "auto_lots.json.bak"
+    links_path = tmp_path / "valid_link.json"
+    backups_dir = tmp_path / "backups"
+
+    with (
+        mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+        mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+        mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+        mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+        mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
+    ):
+        cfg_path.write_text('{"services": {}, "lot_mapping": {}}', encoding="utf-8")
+        links_path.write_text("[]", encoding="utf-8")
+        db_state.restore_snapshot(orders=[{"order_id": "ORD-SHAPE", "status": "pending", "summa": 10.0}], state={})
+
+        with db._connect(str(db_path)) as conn:
+            conn.execute("UPDATE orders SET extra_json = ? WHERE order_id = ?", ("[]", "ORD-SHAPE"))
+
+        with pytest.raises(ValueError):
+            db_state.export_snapshot(str(db_path), strict=True)
+        assert backups._create_full_backup(reason="before_delete") is None
+
+        with db._connect(str(db_path)) as conn:
+            conn.execute("UPDATE orders SET extra_json = ? WHERE order_id = ?", ("{}", "ORD-SHAPE"))
+            conn.execute(
+                "INSERT INTO event_inbox (event_key, event_type, payload_json, status, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                ("ev-list", "new_order", "[]", "pending", 0, 1),
+            )
+
+        with pytest.raises(ValueError):
+            db_state.export_snapshot(str(db_path), strict=True)
+        assert backups._create_full_backup(reason="before_delete") is None

@@ -104,11 +104,15 @@ def export_snapshot(
                     if raw_json in (None, ""):
                         continue
                     try:
-                        json.loads(raw_json)
+                        parsed_val = json.loads(raw_json)
                     except (ValueError, TypeError) as exc:
                         raise ValueError(
                             f"Повреждённый JSON в orders.{col} для заказа '{row['order_id']}'"
                         ) from exc
+                    if col == "extra_json" and not isinstance(parsed_val, dict):
+                        raise ValueError(
+                            f"Некорректный тип JSON в orders.{col} для заказа '{row['order_id']}'"
+                        )
         inbox_items = []
         for row in inbox_rows:
             try:
@@ -119,6 +123,10 @@ def export_snapshot(
                         f"Повреждённый JSON в event_inbox для события '{row['event_key']}'"
                     ) from exc
                 decoded_payload = {}
+            if strict and not isinstance(decoded_payload, dict):
+                raise ValueError(
+                    f"Некорректный тип JSON в event_inbox для события '{row['event_key']}'"
+                )
             inbox_items.append(
                 {
                     "event_key": str(row["event_key"]),
