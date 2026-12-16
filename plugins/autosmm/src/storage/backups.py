@@ -29,6 +29,16 @@ logger = logging.getLogger("FPC.autosmm")
 
 AUTOSMM_BACKUP_VERSION = 2
 SUPPORTED_BACKUP_VERSIONS = (1, 2)
+LOCAL_ONLY_STATE_PREFIXES: Tuple[str, ...] = ("telemetry_",)
+
+
+def _strip_local_only_state(state_map: Mapping[str, Any]) -> Dict[str, Any]:
+    """Exclude installation-local keys (such as telemetry consent/ID) from portable backup state."""
+    return {
+        str(key): value
+        for key, value in state_map.items()
+        if not str(key).startswith(LOCAL_ONLY_STATE_PREFIXES)
+    }
 
 AUTOSMM_BACKUP_DEFAULTS: Dict[str, Any] = {
     "auto_lots.json": {},
@@ -157,7 +167,7 @@ def _build_full_backup_payload(
             "files": files,
             **({"invalid_files_base64": invalid_files} if invalid_files else {}),
             "orders": snapshot["orders"],
-            "state": snapshot["state"],
+            "state": _strip_local_only_state(snapshot["state"]),
             "event_inbox": snapshot["event_inbox"],
         }
 
@@ -437,8 +447,9 @@ def _restore_backup_wrapper(
 
                 db_state.restore_snapshot(
                     orders=orders_snapshot,
-                    state=state_snapshot,
+                    state=_strip_local_only_state(state_snapshot),
                     event_inbox=payload.get("event_inbox") if version == 2 else None,
+                    preserve_state_prefixes=LOCAL_ONLY_STATE_PREFIXES,
                     paths=target_paths,
                 )
             except BaseException:

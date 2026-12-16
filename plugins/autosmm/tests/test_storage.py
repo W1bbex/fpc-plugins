@@ -275,18 +275,22 @@ class RuntimeStorageTests(unittest.TestCase):
                     cfg_path.write_text(json.dumps({"lot_mapping": {"lot_1": {"name": "VIP"}}, "services": {}}), encoding="utf-8")
                     links_path.write_text(json.dumps(["t.me"]), encoding="utf-8")
                     storage.upsert_order_data(1, "FP-V2", 301, "pending", 40.0, "https://t.me/x", 50, 1)
-                    storage.update_state_fields(telemetry_consent=True)
+                    storage.update_state_fields(telemetry_consent=True, custom_flag="v2_val")
 
                     v2_payload = backups._build_full_backup_payload(reason="test")
                     self.assertEqual(v2_payload["autosmm_backup_version"], 2)
                     self.assertTrue(backups._validate_backup_wrapper(v2_payload)[0])
+                    self.assertEqual(v2_payload["state"].get("custom_flag"), "v2_val")
+                    self.assertNotIn("telemetry_consent", v2_payload["state"])
 
                     storage.delete_orders_data()
                     storage._save_autosmm_state({})
                     ok_v2, _msg_v2 = backups._restore_backup_wrapper(v2_payload)
                     self.assertTrue(ok_v2)
                     self.assertEqual(storage.get_order_data("FP-V2")["id_zakaz"], 301)
-                    self.assertTrue(storage._load_autosmm_state()["telemetry_consent"])
+                    state_after_v2 = storage._load_autosmm_state()
+                    self.assertEqual(state_after_v2.get("custom_flag"), "v2_val")
+                    self.assertNotIn("telemetry_consent", state_after_v2)
 
                     v1_payload = {
                         "autosmm_backup_version": 1,
@@ -296,7 +300,7 @@ class RuntimeStorageTests(unittest.TestCase):
                             "orders_data.json": [{"order_id": "FP-V1", "id_zakaz": 202, "status": "completed", "is_refunded": True}],
                             "orders_runtime.json": {"FP-V1": {"refund_source": "v1_backup"}},
                             "auto_smm_orders.json": [{"order_id": "FP-V1", "date": "2025-01-01 00:00:00", "service_name": "Old"}],
-                            "auto_smm_state.json": {"telemetry_consent": False},
+                            "auto_smm_state.json": {"custom_flag": "v1_val", "telemetry_consent": False},
                         },
                     }
                     ok_v1, _msg_v1 = backups._restore_backup_wrapper(v1_payload)
@@ -305,7 +309,9 @@ class RuntimeStorageTests(unittest.TestCase):
                     self.assertIsNotNone(restored_v1)
                     self.assertEqual(restored_v1["funpay_status"], "refunded")
                     self.assertEqual(restored_v1["refund_source"], "v1_backup")
-                    self.assertFalse(storage._load_autosmm_state()["telemetry_consent"])
+                    state_after_v1 = storage._load_autosmm_state()
+                    self.assertEqual(state_after_v1.get("custom_flag"), "v1_val")
+                    self.assertNotIn("telemetry_consent", state_after_v1)
             finally:
                 rt.STATE.config.clear()
                 rt.STATE.config.update(orig_config)
@@ -1563,3 +1569,122 @@ def test_restore_backup_wrapper_rolls_back_files_on_base_exception(tmp_path, mon
 
         assert json.loads(cfg_path.read_text(encoding="utf-8"))["lot_mapping"] == {"keep": {"id": 1}}
         assert json.loads(links_path.read_text(encoding="utf-8")) == ["keep.example"]
+
+
+def test_restore_backup_preserves_local_telemetry_refusal_and_identity_v2_and_v1(tmp_path):
+    db_path = tmp_path / "autosmm.db"
+    cfg_path = tmp_path / "auto_lots.json"
+    bak_path = tmp_path / "auto_lots.json.bak"
+    links_path = tmp_path / "valid_link.json"
+    backups_dir = tmp_path / "backups"
+
+    with (
+        mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+        mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+        mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+        mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+        mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
+    ):
+        storage.update_state_fields(
+            telemetry_consent=False,
+            telemetry_identity_hash="local0123456789a",
+            telemetry_identity_source="account",
+            telemetry_guest_used=True,
+            custom_flag="before",
+        )
+
+        v2_payload = {
+            "autosmm_backup_version": backups.AUTOSMM_BACKUP_VERSION,
+            "files": {
+                "auto_lots.json": {"services": {}, "lot_mapping": {}},
+                "valid_link.json": ["t.me"],
+            },
+            "orders": [],
+            "state": {
+                "telemetry_consent": True,
+                "telemetry_identity_hash": "archive000000001",
+                "telemetry_guest_used": False,
+                "custom_flag": "from_v2",
+            },
+            "event_inbox": [],
+        }
+        ok_v2, _msg_v2 = backups._restore_backup_wrapper(v2_payload)
+        assert ok_v2 is True
+
+        state_v2 = storage._load_autosmm_state()
+        assert state_v2["telemetry_consent"] is False
+        assert state_v2["telemetry_identity_hash"] == "local0123456789a"
+        assert state_v2["telemetry_identity_source"] == "account"
+        assert state_v2["telemetry_guest_used"] is True
+        assert state_v2["custom_flag"] == "from_v2"
+
+        v1_payload = {
+            "autosmm_backup_version": 1,
+            "files": {
+                "auto_lots.json": {"services": {}, "lot_mapping": {}},
+                "valid_link.json": ["t.me"],
+                "orders_data.json": [],
+                "orders_runtime.json": {},
+                "auto_smm_orders.json": [],
+                "auto_smm_state.json": {
+                    "telemetry_consent": True,
+                    "telemetry_identity_hash": "archivev10000001",
+                    "custom_flag": "from_v1",
+                },
+            },
+        }
+        ok_v1, _msg_v1 = backups._restore_backup_wrapper(v1_payload)
+        assert ok_v1 is True
+
+        state_v1 = storage._load_autosmm_state()
+        assert state_v1["telemetry_consent"] is False
+        assert state_v1["telemetry_identity_hash"] == "local0123456789a"
+        assert state_v1["telemetry_identity_source"] == "account"
+        assert state_v1["telemetry_guest_used"] is True
+        assert state_v1["custom_flag"] == "from_v1"
+
+
+def test_restore_backup_on_clean_install_does_not_import_telemetry_and_export_omits_it(tmp_path):
+    db_path = tmp_path / "autosmm.db"
+    cfg_path = tmp_path / "auto_lots.json"
+    bak_path = tmp_path / "auto_lots.json.bak"
+    links_path = tmp_path / "valid_link.json"
+    backups_dir = tmp_path / "backups"
+
+    with (
+        mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+        mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+        mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+        mock.patch.object(rt.PATHS, "valid_links_path", str(links_path)),
+        mock.patch.object(rt.PATHS, "backups_dir", str(backups_dir)),
+    ):
+        storage.update_state_fields(
+            telemetry_consent=True,
+            telemetry_identity_hash="abcd0123456789ef",
+            custom_flag="keep",
+        )
+        exported = backups._build_full_backup_payload(reason="manual_export")
+        assert exported["state"].get("custom_flag") == "keep"
+        assert not any(key.startswith("telemetry_") for key in exported["state"])
+
+        storage._save_autosmm_state({})
+        clean_payload = {
+            "autosmm_backup_version": backups.AUTOSMM_BACKUP_VERSION,
+            "files": {
+                "auto_lots.json": {"services": {}, "lot_mapping": {}},
+                "valid_link.json": ["t.me"],
+            },
+            "orders": [],
+            "state": {
+                "telemetry_consent": True,
+                "telemetry_identity_hash": "other0123456789a",
+                "custom_flag": "imported",
+            },
+            "event_inbox": [],
+        }
+        ok, _msg = backups._restore_backup_wrapper(clean_payload)
+        assert ok is True
+
+        restored_state = storage._load_autosmm_state()
+        assert restored_state["custom_flag"] == "imported"
+        assert not any(key.startswith("telemetry_") for key in restored_state)

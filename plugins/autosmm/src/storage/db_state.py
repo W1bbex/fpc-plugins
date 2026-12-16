@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
 from .. import runtime as rt
 from .db import _connect
@@ -151,11 +151,13 @@ def restore_snapshot(
     state: Optional[Mapping[str, Any]] = None,
     *,
     event_inbox: Optional[Iterable[Mapping[str, Any]]] = None,
+    preserve_state_prefixes: Tuple[str, ...] = (),
     db_path: Optional[str] = None,
     paths: Optional[rt.AutoSMMPaths] = None,
 ) -> bool:
     """Replace orders, optional kv_state, and event_inbox atomically from a snapshot."""
     ts_now = rt.now_str()
+    prefixes = tuple(str(p) for p in preserve_state_prefixes if p)
     orders_list = list(orders or [])
     params_list = []
     seen_order_ids: Dict[str, int] = {}
@@ -182,6 +184,7 @@ def restore_snapshot(
         rows_to_write = [
             (str(key), json.dumps(value, ensure_ascii=False), ts_now)
             for key, value in state.items()
+            if not (prefixes and str(key).startswith(prefixes))
         ]
 
     inbox_rows_to_write = None
@@ -237,11 +240,19 @@ def restore_snapshot(
             conn.executemany(_UPSERT_ORDER_SQL, params_list)
 
         if rows_to_write is not None:
+            preserved_rows = []
+            if prefixes:
+                preserved_rows = [
+                    (str(row[0]), str(row[1]), row[2])
+                    for row in conn.execute("SELECT key, value_json, updated_at FROM kv_state").fetchall()
+                    if str(row[0]).startswith(prefixes)
+                ]
             conn.execute("DELETE FROM kv_state")
-            if rows_to_write:
+            combined_rows = rows_to_write + preserved_rows
+            if combined_rows:
                 conn.executemany(
                     "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
-                    rows_to_write,
+                    combined_rows,
                 )
 
         conn.execute("DELETE FROM event_inbox")
