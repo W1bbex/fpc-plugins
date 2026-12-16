@@ -25,6 +25,10 @@ dev = [
     "mypy>=1.0.0",
 ]
 
+[tool.setuptools]
+packages = []
+py-modules = []
+
 [tool.pytest.ini_options]
 minversion = "7.0"
 python_files = ["test_*.py"]
