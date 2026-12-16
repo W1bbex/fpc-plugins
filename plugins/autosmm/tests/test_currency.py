@@ -286,6 +286,117 @@ class CurrencyTests(unittest.TestCase):
         self.assertIsNone(res3)
         self.assertGreater(call_count[0], first_calls)
 
+    def test_stale_cache_returns_immediately_marked_stale_and_triggers_single_background_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "autosmm.db")
+            with mock.patch.object(rt.PATHS, "db_path", db_path):
+                db_state.update_state_fields(
+                    **{
+                        currency.FX_STATE_KEY: {
+                            "fetched_at": 1000.0,
+                            "source": "cbr_json",
+                            "rates": {"USD": 88.5, "RUB": 1.0},
+                        }
+                    }
+                )
+                currency.reset_memory_cache()
+
+                fetch_started = threading.Event()
+                allow_finish = threading.Event()
+                fetch_calls = []
+                fetch_lock = threading.Lock()
+
+                def fake_get(url, *args, **kwargs):
+                    with fetch_lock:
+                        fetch_calls.append(url)
+                    fetch_started.set()
+                    allow_finish.wait(timeout=5.0)
+                    return _make_response(
+                        200,
+                        json_data={"Valute": {"USD": {"Nominal": 1, "Value": 93.0}}},
+                    )
+
+                try:
+                    t_start = time.monotonic()
+                    for _ in range(3):
+                        rate, is_stale = currency.get_rate_to_rub_with_status(
+                            "USD",
+                            now_ts=2000.0,
+                            ttl_seconds=600,
+                            http_get=fake_get,
+                            config_loader=lambda: {},
+                        )
+                        self.assertAlmostEqual(rate, 88.5)
+                        self.assertTrue(is_stale)
+                    elapsed = time.monotonic() - t_start
+                    self.assertLess(elapsed, 0.5)
+
+                    self.assertTrue(fetch_started.wait(timeout=2.0))
+                    acquired = currency._REFRESH_LOCK.acquire(blocking=False)
+                    self.assertTrue(acquired)
+                    if acquired:
+                        currency._REFRESH_LOCK.release()
+                finally:
+                    allow_finish.set()
+                    rt.join_background_threads(timeout=3.0)
+
+                self.assertEqual(len(fetch_calls), 1)
+                rate, is_stale = currency.get_rate_to_rub_with_status(
+                    "USD",
+                    now_ts=2005.0,
+                    ttl_seconds=600,
+                    http_get=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should use fresh cache")),
+                    config_loader=lambda: {},
+                )
+                self.assertAlmostEqual(rate, 93.0)
+                self.assertFalse(is_stale)
+
+    def test_cold_cache_respects_wait_timeout_without_holding_refresh_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "autosmm.db")
+            with mock.patch.object(rt.PATHS, "db_path", db_path):
+                currency.reset_memory_cache()
+                fetch_started = threading.Event()
+                allow_finish = threading.Event()
+
+                def fake_get(url, *args, **kwargs):
+                    fetch_started.set()
+                    allow_finish.wait(timeout=5.0)
+                    return _make_response(
+                        200,
+                        json_data={"Valute": {"USD": {"Nominal": 1, "Value": 95.0}}},
+                    )
+
+                try:
+                    t_start = time.monotonic()
+                    rate = currency.get_rate_to_rub(
+                        "USD",
+                        now_ts=3000.0,
+                        http_get=fake_get,
+                        config_loader=lambda: {},
+                        wait_timeout=0.05,
+                    )
+                    elapsed = time.monotonic() - t_start
+                    self.assertIsNone(rate)
+                    self.assertLess(elapsed, 0.5)
+
+                    self.assertTrue(fetch_started.wait(timeout=2.0))
+                    acquired = currency._REFRESH_LOCK.acquire(blocking=False)
+                    self.assertTrue(acquired)
+                    if acquired:
+                        currency._REFRESH_LOCK.release()
+                finally:
+                    allow_finish.set()
+                    rt.join_background_threads(timeout=3.0)
+
+                cached_rate = currency.get_rate_to_rub(
+                    "USD",
+                    now_ts=3005.0,
+                    allow_network=False,
+                    config_loader=lambda: {},
+                )
+                self.assertAlmostEqual(cached_rate, 95.0)
+
 
 if __name__ == "__main__":
     unittest.main()
