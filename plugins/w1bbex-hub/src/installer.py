@@ -953,7 +953,7 @@ def _rollback_delete_files(
     bin_dir: Optional[str],
     staged_bin_dir: Optional[str],
 ) -> None:
-    """Restore removed stub and staged plugin directory when config update fails."""
+    """Restore removed stub and staged plugin directory on deletion failure or interruption."""
     if staged_bin_dir and bin_dir and os.path.exists(staged_bin_dir) and not os.path.exists(bin_dir):
         try:
             os.rename(staged_bin_dir, bin_dir)
@@ -988,36 +988,47 @@ def delete_plugin_files(plugin_name: str, *, expected_token: Optional[str] = Non
 
         stub_path = info.get("stub_path")
         bin_dir = info.get("bin_dir")
+        stub_path_str: Optional[str] = stub_path if isinstance(stub_path, str) and stub_path else None
+        bin_dir_str: Optional[str] = bin_dir if isinstance(bin_dir, str) and bin_dir else None
 
         stub_bytes: Optional[bytes] = None
-        if isinstance(stub_path, str) and stub_path and os.path.isfile(stub_path):
+        if stub_path_str and os.path.isfile(stub_path_str):
             try:
-                with open(stub_path, "rb") as sf:
+                with open(stub_path_str, "rb") as sf:
                     stub_bytes = sf.read()
             except OSError:
                 stub_bytes = None
 
-        stub_ok, denial_reason = remove_hub_stub(stub_path)
-        if not stub_ok and denial_reason:
-            return {"ok": False, "error": denial_reason}
-
-        staged_bin_dir: Optional[str] = None
-        if isinstance(bin_dir, str) and bin_dir and os.path.exists(bin_dir) and _is_within_managed_plugins_dir(bin_dir):
-            abs_bin = os.path.abspath(bin_dir)
+        abs_bin: Optional[str] = None
+        candidate_stage: Optional[str] = None
+        if bin_dir_str and os.path.exists(bin_dir_str) and _is_within_managed_plugins_dir(bin_dir_str):
+            abs_bin = os.path.abspath(bin_dir_str)
             candidate_stage = os.path.join(
                 os.path.dirname(abs_bin),
                 f".del_{os.path.basename(abs_bin)}_{uuid.uuid4().hex[:8]}",
             )
-            try:
-                os.rename(abs_bin, candidate_stage)
-                staged_bin_dir = candidate_stage
-            except OSError:
-                staged_bin_dir = None
 
+        staged_bin_dir: Optional[str] = None
         try:
+            stub_ok, denial_reason = remove_hub_stub(stub_path_str)
+            if not stub_ok and denial_reason:
+                return {"ok": False, "error": denial_reason}
+
+            if abs_bin and candidate_stage:
+                try:
+                    os.rename(abs_bin, candidate_stage)
+                    staged_bin_dir = candidate_stage
+                except OSError:
+                    staged_bin_dir = None
+
             update_data(lambda cur: (cur.get("installed") or {}).pop(plugin_name, None))
         except BaseException:
-            _rollback_delete_files(stub_path, stub_bytes, bin_dir, staged_bin_dir)
+            _rollback_delete_files(
+                stub_path_str,
+                stub_bytes,
+                abs_bin or bin_dir_str,
+                staged_bin_dir or candidate_stage,
+            )
             raise
 
         locked = False
