@@ -391,6 +391,27 @@ class FxRateService:
                 self._memory_cache["source"] = ""
                 self._memory_cache["rates"] = {"RUB": Decimal("1")}
 
+    @staticmethod
+    def _fill_quotes(
+        quotes: Dict[str, Optional[FxRateQuote]],
+        codes: Iterable[str],
+        rates: Mapping[str, Decimal],
+        *,
+        is_stale: bool,
+        fetched_at: Optional[float],
+        source: str,
+    ) -> None:
+        for code in codes:
+            if code in rates:
+                quotes[code] = FxRateQuote(
+                    rate=rates[code],
+                    is_stale=is_stale,
+                    fetched_at=fetched_at,
+                    source=source,
+                )
+            else:
+                quotes[code] = None
+
     def resolve_quotes(
         self,
         currencies: Iterable[Any],
@@ -433,76 +454,33 @@ class FxRateService:
             max_stale_seconds=max_stale_seconds,
         )
 
-        all_in_cache = all(code in cached_rates for code in unresolved)
-        if is_fresh and all_in_cache:
-            for code in unresolved:
-                quotes[code] = FxRateQuote(
-                    rate=cached_rates[code],
-                    is_stale=False,
-                    fetched_at=fetched_at,
-                    source=source,
-                )
-            return quotes
-
-        if all_in_cache:
-            if allow_network:
+        if all(code in cached_rates for code in unresolved):
+            if not is_fresh and allow_network:
                 self._trigger_background_refresh(wall_ts, mono_ts, http_get or requests.get, rt.PATHS.db_path)
-            for code in unresolved:
-                quotes[code] = FxRateQuote(
-                    rate=cached_rates[code],
-                    is_stale=True,
-                    fetched_at=fetched_at,
-                    source=source,
-                )
+            self._fill_quotes(quotes, unresolved, cached_rates, is_stale=not is_fresh, fetched_at=fetched_at, source=source)
             return quotes
 
-        if allow_network:
-            flight = self._trigger_background_refresh(wall_ts, mono_ts, http_get or requests.get, rt.PATHS.db_path)
-            if flight is not None:
-                timeout = self._wait_timeout if wait_timeout is None else max(0.0, float(wait_timeout))
-                if flight.done.wait(timeout=timeout):
-                    if flight.rates:
-                        for code in unresolved:
-                            if code in flight.rates:
-                                quotes[code] = FxRateQuote(
-                                    rate=flight.rates[code],
-                                    is_stale=False,
-                                    fetched_at=flight.fetched_at,
-                                    source=flight.source,
-                                )
-                            else:
-                                quotes[code] = None
-                        return quotes
+        flight = (
+            self._trigger_background_refresh(wall_ts, mono_ts, http_get or requests.get, rt.PATHS.db_path)
+            if allow_network
+            else None
+        )
+        timeout = self._wait_timeout if wait_timeout is None else max(0.0, float(wait_timeout))
+        if flight is not None and flight.done.wait(timeout=timeout):
+            if flight.rates:
+                self._fill_quotes(quotes, unresolved, flight.rates, is_stale=False, fetched_at=flight.fetched_at, source=flight.source)
+                return quotes
+            latest_rates, latest_fresh, latest_ts, latest_src = self._get_cached_snapshot(
+                wall_ts=wall_ts,
+                mono_ts=mono_ts,
+                use_explicit_wall=use_explicit_wall,
+                ttl_seconds=ttl_seconds,
+                max_stale_seconds=max_stale_seconds,
+            )
+            self._fill_quotes(quotes, unresolved, latest_rates, is_stale=not latest_fresh, fetched_at=latest_ts, source=latest_src)
+            return quotes
 
-                    latest_rates, latest_fresh, latest_ts, latest_src = self._get_cached_snapshot(
-                        wall_ts=wall_ts,
-                        mono_ts=mono_ts,
-                        use_explicit_wall=use_explicit_wall,
-                        ttl_seconds=ttl_seconds,
-                        max_stale_seconds=max_stale_seconds,
-                    )
-                    for code in unresolved:
-                        if code in latest_rates:
-                            quotes[code] = FxRateQuote(
-                                rate=latest_rates[code],
-                                is_stale=not latest_fresh,
-                                fetched_at=latest_ts,
-                                source=latest_src,
-                            )
-                        else:
-                            quotes[code] = None
-                    return quotes
-
-        for code in unresolved:
-            if code in cached_rates:
-                quotes[code] = FxRateQuote(
-                    rate=cached_rates[code],
-                    is_stale=not is_fresh,
-                    fetched_at=fetched_at,
-                    source=source,
-                )
-            else:
-                quotes[code] = None
+        self._fill_quotes(quotes, unresolved, cached_rates, is_stale=not is_fresh, fetched_at=fetched_at, source=source)
         return quotes
 
     def get_quote(

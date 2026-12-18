@@ -226,6 +226,18 @@ def _classify_panel_payload_result(
     invalid_json: bool,
     secret_value: Optional[str] = None,
 ) -> Dict:
+    def _result(error: str, error_class: Optional[str], detail: str, response: Any) -> Dict:
+        return {
+            "error": error,
+            "error_class": error_class,
+            "detail": detail,
+            "response": response,
+            "http_status": http_status,
+        }
+
+    raw_or_payload = payload if payload is not None else raw_text
+    has_payload_error = isinstance(payload, dict) and bool(payload.get("error"))
+
     if (
         action == "add"
         and isinstance(payload, dict)
@@ -233,85 +245,53 @@ def _classify_panel_payload_result(
         and not payload.get("error")
         and (http_status is None or http_status < 400)
     ):
-        return {
-            "error": "success",
-            "error_class": None,
-            "detail": "OK",
-            "response": payload,
-            "http_status": http_status,
-        }
-
-    if invalid_json:
-        if http_status == 429:
-            return {
-                "error": "rate_limited",
-                "error_class": "TRANSPORT_ERROR",
-                "detail": _sanitize_secret_text(raw_text or "HTTP 429", secret_value),
-                "response": raw_text,
-                "http_status": http_status,
-            }
-        return {
-            "error": "invalid_json",
-            "error_class": "TRANSPORT_ERROR",
-            "detail": _sanitize_secret_text(raw_text or "Не удалось разобрать JSON-ответ панели.", secret_value),
-            "response": raw_text,
-            "http_status": http_status,
-        }
+        return _result("success", None, "OK", payload)
 
     if http_status == 429:
-        return {
-            "error": "rate_limited",
-            "error_class": "TRANSPORT_ERROR",
-            "detail": _sanitize_secret_text(text_for_match or "HTTP 429", secret_value),
-            "response": payload if payload is not None else raw_text,
-            "http_status": http_status,
-        }
+        detail_src = raw_text if invalid_json else text_for_match
+        return _result(
+            "rate_limited",
+            "TRANSPORT_ERROR",
+            _sanitize_secret_text(detail_src or "HTTP 429", secret_value),
+            raw_text if invalid_json else raw_or_payload,
+        )
 
-    if http_status is not None and http_status >= 400:
-        if http_status < 500 and isinstance(payload, dict) and payload.get("error"):
-            mapped_4xx = _map_panel_status_from_text(_stringify_for_matching(payload))
-            if mapped_4xx:
-                return {
-                    "error": mapped_4xx,
-                    "error_class": "TRANSPORT_ERROR" if mapped_4xx == "rate_limited" else "PANEL_ERROR",
-                    "detail": _sanitize_secret_text(text_for_match or mapped_4xx, secret_value),
-                    "response": payload,
-                    "http_status": http_status,
-                }
-        return {
-            "error": "http_error",
-            "error_class": "TRANSPORT_ERROR",
-            "detail": f"HTTP {http_status}",
-            "response": payload if payload is not None else raw_text,
-            "http_status": http_status,
-        }
+    if invalid_json:
+        return _result(
+            "invalid_json",
+            "TRANSPORT_ERROR",
+            _sanitize_secret_text(raw_text or "Не удалось разобрать JSON-ответ панели.", secret_value),
+            raw_text,
+        )
 
-    mapped_status = _map_panel_status_from_text(text_for_match)
+    is_http_error = http_status is not None and http_status >= 400
+    is_4xx_error = http_status is not None and 400 <= http_status < 500
+    if is_http_error and not (is_4xx_error and has_payload_error):
+        return _result("http_error", "TRANSPORT_ERROR", f"HTTP {http_status}", raw_or_payload)
+
+    match_source = _stringify_for_matching(payload) if is_http_error else text_for_match
+    mapped_status = _map_panel_status_from_text(match_source)
     if mapped_status:
-        return {
-            "error": mapped_status,
-            "error_class": "TRANSPORT_ERROR" if mapped_status == "rate_limited" else "PANEL_ERROR",
-            "detail": _sanitize_secret_text(text_for_match or mapped_status, secret_value),
-            "response": payload if payload is not None else raw_text,
-            "http_status": http_status,
-        }
+        error_class = "TRANSPORT_ERROR" if mapped_status == "rate_limited" else "PANEL_ERROR"
+        return _result(
+            mapped_status,
+            error_class,
+            _sanitize_secret_text(text_for_match or mapped_status, secret_value),
+            payload if is_http_error else raw_or_payload,
+        )
 
-    if action in ("status", "refill") and payload is not None and not (isinstance(payload, dict) and payload.get("error")):
-        return {
-            "error": "success",
-            "error_class": None,
-            "detail": "OK",
-            "response": payload,
-            "http_status": http_status,
-        }
+    if is_http_error:
+        return _result("http_error", "TRANSPORT_ERROR", f"HTTP {http_status}", raw_or_payload)
 
-    return {
-        "error": "unknown",
-        "error_class": "UNKNOWN_ERROR",
-        "detail": _sanitize_secret_text(text_for_match or "Неизвестный ответ панели.", secret_value),
-        "response": payload if payload is not None else raw_text,
-        "http_status": http_status,
-    }
+    if action in ("status", "refill") and payload is not None and not has_payload_error:
+        return _result("success", None, "OK", payload)
+
+    return _result(
+        "unknown",
+        "UNKNOWN_ERROR",
+        _sanitize_secret_text(text_for_match or "Неизвестный ответ панели.", secret_value),
+        raw_or_payload,
+    )
 
 
 def _classify_panel_api_result(
