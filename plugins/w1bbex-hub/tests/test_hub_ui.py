@@ -179,7 +179,7 @@ def test_delete_requires_two_step_confirmation_before_disk_removal(
         message=SimpleNamespace(chat=SimpleNamespace(id=777), id=15),
     )
 
-    controller.plugin_info_menu(cb, "autosmm")
+    controller.navigation.plugin_info_menu(cb, "autosmm")
     info_text = cardinal.telegram.bot.edit_message_text.call_args.args[0]
     info_kb = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
     info_btn_map = {
@@ -193,7 +193,7 @@ def test_delete_requires_two_step_confirmation_before_disk_removal(
     assert "hub:delete:autosmm" not in info_btn_map
     assert getattr(info_btn_map["hub:delete_confirm:autosmm"], "style", None) == "danger"
 
-    controller.delete_confirm_handler(cb, "autosmm")
+    controller.actions.delete_confirm_handler(cb, "autosmm")
     assert stub.exists()
     confirm_text = cardinal.telegram.bot.edit_message_text.call_args.args[0]
     confirm_kb = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]

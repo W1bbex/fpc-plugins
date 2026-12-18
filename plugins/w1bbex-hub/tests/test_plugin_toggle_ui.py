@@ -34,7 +34,7 @@ def test_toggle_routes_use_cardinal_and_repaint_without_double_toggle(isolated_h
     cardinal.plugins = {"abc": plugin}
     cardinal.toggle_plugin = MagicMock(side_effect=lambda uid: setattr(plugin, "enabled", not plugin.enabled))
     controller = handlers.init_cardinal(cardinal)
-    monkeypatch.setattr(controller, "_states", lambda **kw: ([state(loaded_uuid="abc", loaded_enabled=plugin.enabled)], {}))
+    monkeypatch.setattr(controller.navigation, "_states", lambda **kw: ([state(loaded_uuid="abc", loaded_enabled=plugin.enabled)], {}))
     cb = callback()
     for data, enabled in [("hub:plugin_disable:autosmm", False),
                           ("hub:plugin_disable:autosmm", False),

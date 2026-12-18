@@ -78,14 +78,14 @@ def test_controller_opens_main_without_waiting_for_network(isolated_hub, monkeyp
     controller = handlers.HubController(cardinal)
     cb = SimpleNamespace(id="query", from_user=SimpleNamespace(id=42, username="user"),
                          message=SimpleNamespace(id=1, chat=SimpleNamespace(id=777)))
-    controller.main_menu(cb)
+    controller.navigation.main_menu(cb)
     assert cardinal.telegram.bot.edit_message_text.call_count == 1
     assert started.wait(1) and not finished.is_set()
-    controller._menu_background.invalidate(777, 1)
+    controller.menu_background.invalidate(777, 1)
     release.set()
     assert finished.wait(3)
-    with controller._menu_background.lock:
-        assert controller._menu_background.version == ("9.9.9", True)
+    with controller.menu_background.lock:
+        assert controller.menu_background.version == ("9.9.9", True)
     assert cardinal.telegram.bot.edit_message_text.call_count == 1
 
 

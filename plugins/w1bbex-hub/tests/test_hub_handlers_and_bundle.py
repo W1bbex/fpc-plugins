@@ -39,12 +39,12 @@ def test_trial_response_preserves_manually_saved_key(isolated_hub: Path, monkeyp
     monkeypatch.setattr(hub_api, "get_plugins", lambda: [{"id": "demo", "name": "Demo"}])
 
     def request_trial(*args):
-        controller.set_key_command(SimpleNamespace(chat=chat, from_user=user, text="!hub_key demo MANUAL"))
+        controller.actions.set_key_command(SimpleNamespace(chat=chat, from_user=user, text="!hub_key demo MANUAL"))
         assert storage.load_data()["keys"]["demo"] == "MANUAL"
         return True, "TRIAL"
 
     monkeypatch.setattr(hub_api, "request_trial_key", request_trial)
-    controller.trial_confirm(callback, "demo")
+    controller.actions.trial_confirm(callback, "demo")
 
     assert storage.load_data()["keys"]["demo"] == "MANUAL"
 
@@ -123,20 +123,20 @@ def test_process_key_input_escapes_html_and_retries_invalid_keys(
     )
 
     bad_msg = SimpleNamespace(chat=SimpleNamespace(id=99), from_user=SimpleNamespace(id=42), text="WRONG-<key>")
-    controller._process_key_input(bad_msg, orig_cb)
-    assert cardinal.telegram.check_state(99, 42, controller.STATE_AWAIT_KEY)
+    controller.actions._process_key_input(bad_msg, orig_cb)
+    assert cardinal.telegram.check_state(99, 42, controller.navigation.STATE_AWAIT_KEY)
     assert not cardinal.telegram.bot.register_next_step_handler.called
 
     slash_msg = SimpleNamespace(chat=SimpleNamespace(id=99), from_user=SimpleNamespace(id=42, username="owner"), text="/hub")
     monkeypatch.setattr(hub_api, "fetch_hub_latest_version", lambda *a: (runtime.VERSION, False))
-    controller._process_key_input(slash_msg, orig_cb)
+    controller.actions._process_key_input(slash_msg, orig_cb)
     assert cardinal.telegram.get_state(99, 42) is None
     assert not cardinal.telegram.bot.clear_step_handler_by_chat_id.called
 
-    controller.activate_key_handler(orig_cb)
-    assert cardinal.telegram.check_state(99, 42, controller.STATE_AWAIT_KEY)
+    controller.actions.activate_key_handler(orig_cb)
+    assert cardinal.telegram.check_state(99, 42, controller.navigation.STATE_AWAIT_KEY)
     valid_msg = SimpleNamespace(chat=SimpleNamespace(id=99), from_user=SimpleNamespace(id=42), text="AO-123<&>test")
-    controller._process_key_input(valid_msg, orig_cb)
+    controller.actions._process_key_input(valid_msg, orig_cb)
     assert cardinal.telegram.get_state(99, 42) is None
     assert storage.load_data()["keys"]["autooffline"] == "AO-123<&>test"
     _, sent_text = cardinal.telegram.bot.reply_to.call_args.args
@@ -150,8 +150,8 @@ def test_unauthorized_users_are_blocked_in_commands_and_callbacks(isolated_hub: 
     controller = handlers.init_cardinal(cardinal)
 
     unauth_msg = SimpleNamespace(chat=SimpleNamespace(id=999), from_user=SimpleNamespace(id=999, username="intruder"), text="!hub_key a k")
-    controller.hub_command(unauth_msg)
-    controller.set_key_command(unauth_msg)
+    controller.navigation.hub_command(unauth_msg)
+    controller.actions.set_key_command(unauth_msg)
     assert storage.load_data() == {"keys": {}}
 
     called = []
@@ -351,7 +351,7 @@ def test_free_plugin_hides_trial_and_installs_without_license_key(
     final_cbs = [btn.callback_data for row in final_markup.keyboard for btn in row]
     assert "hub:restart:install:autosmm" in final_cbs
 
-    controller.trial_request(cb, "autosmm")
+    controller.actions.trial_request(cb, "autosmm")
     assert cardinal.telegram.bot.answer_callback_query.called
 
 
@@ -416,11 +416,11 @@ def test_delete_restart_post_init_and_open_plugin_full_roundtrip(
     )
 
     # Clicking open executes /autosmm handler directly
-    controller.open_plugin_handler(cb, "autosmm")
+    controller.actions.open_plugin_handler(cb, "autosmm")
     assert dispatched == ["/autosmm"]
 
     # Delete confirms with install token -> removes stub + bin_dir, keeps storage + key, and offers restart callback
-    controller.delete_confirm_handler(cb, "autosmm")
+    controller.actions.delete_confirm_handler(cb, "autosmm")
     confirm_markup = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
     delete_cb = next(
         btn.callback_data
@@ -428,7 +428,7 @@ def test_delete_restart_post_init_and_open_plugin_full_roundtrip(
         for btn in row
         if str(getattr(btn, "callback_data", "")).startswith("hub:delete:autosmm:")
     )
-    controller.delete_plugin_handler(cb, delete_cb.removeprefix("hub:delete:"))
+    controller.actions.delete_plugin_handler(cb, delete_cb.removeprefix("hub:delete:"))
     assert not stub.exists()
     assert not bin_dir.exists()
     assert (storage_dir / "auto_lots.json").is_file()
@@ -443,7 +443,7 @@ def test_delete_restart_post_init_and_open_plugin_full_roundtrip(
     # Clicking restart triggers restart hook cleanly
     restarted: list[bool] = []
     monkeypatch.setattr(installer, "trigger_cardinal_restart", lambda: restarted.append(True))
-    controller.restart_cardinal_handler(cb, "delete:autosmm")
+    controller.actions.restart_cardinal_handler(cb, "delete:autosmm")
     assert restarted == [True]
 
     # Simulated post-restart: Cardinal no longer has AutoSMM loaded
@@ -512,7 +512,7 @@ def test_resources_menu_and_hub_update_restart_flow(
     hub_file = isolated_hub / "plugins" / "W1bbexHub.py"
     hub_file.write_text('VERSION = "9.9.9"\n', encoding="utf-8")
     monkeypatch.setattr(installer, "download_and_update_hub", lambda: (True, "OK"))
-    controller.hub_update_handler(cb)
+    controller.actions.hub_update_handler(cb)
     upd_markup = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
     upd_cbs = [btn.callback_data for row in upd_markup.keyboard for btn in row]
     assert "hub:restart:hub" in upd_cbs
@@ -569,7 +569,7 @@ def test_post_restart_preserves_marker_on_send_failure_and_delivers_hub_main_men
         from_user=SimpleNamespace(id=42, username="owner"),
         message=SimpleNamespace(chat=SimpleNamespace(id=777), id=321),
     )
-    controller.restart_cardinal_handler(cb, "hub")
+    controller.actions.restart_cardinal_handler(cb, "hub")
 
     saved_pending = storage.peek_pending_restart(300)
     assert saved_pending is not None
@@ -676,7 +676,7 @@ def test_step_states_use_cardinal_user_states_and_preserve_foreign_states(
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.init_cardinal(cardinal)
     monkeypatch.setattr(navigation, "get_main_menu_content", lambda *a, **kw: ("Hub", None))
-    monkeypatch.setattr(controller, "_schedule_menu", lambda *args: None)
+    monkeypatch.setattr(controller.navigation, "schedule_menu", lambda *args: None)
 
     cb = SimpleNamespace(
         id="cb-step",
@@ -684,29 +684,29 @@ def test_step_states_use_cardinal_user_states_and_preserve_foreign_states(
         from_user=SimpleNamespace(id=42, username="owner"),
         message=SimpleNamespace(chat=SimpleNamespace(id=-500), id=10, message_id=10),
     )
-    controller.activate_key_handler(cb)
-    assert cardinal.telegram.check_state(-500, 42, controller.STATE_AWAIT_KEY)
+    controller.actions.activate_key_handler(cb)
+    assert cardinal.telegram.check_state(-500, 42, controller.navigation.STATE_AWAIT_KEY)
 
     stranger_msg = SimpleNamespace(
         chat=SimpleNamespace(id=-500),
         from_user=SimpleNamespace(id=999, username="intruder"),
         text="отмена",
     )
-    assert controller._is_hub_step_message(stranger_msg) is False
-    controller._handle_step_message(stranger_msg)
-    assert cardinal.telegram.check_state(-500, 42, controller.STATE_AWAIT_KEY)
+    assert controller.actions._is_hub_step_message(stranger_msg) is False
+    controller.actions._handle_step_message(stranger_msg)
+    assert cardinal.telegram.check_state(-500, 42, controller.navigation.STATE_AWAIT_KEY)
 
     cardinal.telegram.set_state(-500, 11, 42, "cardinal:ban_reason", {"target": "user"})
-    controller.wrap_cb(controller.main_menu)(cb)
+    controller.wrap_cb(controller.navigation.main_menu)(cb)
     assert cardinal.telegram.check_state(-500, 42, "cardinal:ban_reason")
-    assert controller._is_hub_step_message(
+    assert controller.actions._is_hub_step_message(
         SimpleNamespace(chat=SimpleNamespace(id=-500), from_user=SimpleNamespace(id=42), text="anything")
     ) is False
 
     owner_msg = SimpleNamespace(chat=SimpleNamespace(id=-500), from_user=SimpleNamespace(id=42), text="/hub")
-    controller.hub_command(owner_msg)
+    controller.navigation.hub_command(owner_msg)
     assert cardinal.telegram.check_state(-500, 42, "cardinal:ban_reason")
-    controller.set_key_command(SimpleNamespace(chat=SimpleNamespace(id=-500), from_user=SimpleNamespace(id=42), text="!hub_key"))
+    controller.actions.set_key_command(SimpleNamespace(chat=SimpleNamespace(id=-500), from_user=SimpleNamespace(id=42), text="!hub_key"))
     assert cardinal.telegram.check_state(-500, 42, "cardinal:ban_reason")
 
 
@@ -717,7 +717,7 @@ def test_wrap_cb_preserves_alerts_toasts_and_early_long_op_ack(
     monkeypatch.setattr(hub_api, "get_plugins", lambda: [plugin_entry])
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
-    monkeypatch.setattr(controller, "_schedule_menu", lambda *args: None)
+    monkeypatch.setattr(controller.navigation, "schedule_menu", lambda *args: None)
 
     toast_cb = SimpleNamespace(
         id="cb-toast",
@@ -725,7 +725,7 @@ def test_wrap_cb_preserves_alerts_toasts_and_early_long_op_ack(
         from_user=SimpleNamespace(id=42, username="owner"),
         message=SimpleNamespace(chat=SimpleNamespace(id=777), id=10, message_id=10),
     )
-    controller.wrap_cb(lambda c: controller._alert(c, "Готово", show_alert=False))(toast_cb)
+    controller.wrap_cb(lambda c: controller.transport._alert(c, "Готово", show_alert=False))(toast_cb)
     cardinal.telegram.bot.answer_callback_query.assert_called_once_with(
         "cb-toast", "Готово", show_alert=False
     )
@@ -771,7 +771,7 @@ def test_wrap_cb_preserves_alerts_toasts_and_early_long_op_ack(
         "cb-early", "Устанавливаю Demo", show_alert=False
     )
     assert cardinal.telegram.bot.send_message.call_count == 1
-    assert not controller._acked_callbacks
+    assert not controller.transport._acked_callbacks
 
 
 def test_run_update_check_cycle_guards_missing_telegram_or_bot(isolated_hub: Path) -> None:

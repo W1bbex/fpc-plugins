@@ -44,9 +44,9 @@ def test_long_callback_data_is_compacted_under_64_bytes_and_dispatched(isolated_
     controller = handlers.init_cardinal(cardinal)
     assert controller is not None
     called: list[str] = []
-    monkeypatch.setattr(controller, "plugin_info_menu", lambda cb, pid: called.append(pid) or handlers.CB_ANSWERED)
+    monkeypatch.setattr(controller.navigation, "plugin_info_menu", lambda cb, pid: called.append(pid) or handlers.CB_ANSWERED)
     controller._prefix_routes = tuple(
-        (prefix, controller.plugin_info_menu if prefix == "hub:info:" else fn)
+        (prefix, controller.navigation.plugin_info_menu if prefix == "hub:info:" else fn)
         for prefix, fn in controller._prefix_routes
     )
 
@@ -126,9 +126,9 @@ def test_install_route_runs_in_background_and_deduplicates_concurrent_clicks(
     controller.install_plugin(cb, "autosmm", background=False)
     release.set()
     deadline = time.monotonic() + 2.0
-    while controller._try_begin_action("install:autosmm") is False and time.monotonic() < deadline:
+    while controller.session.try_begin_action("install:autosmm") is False and time.monotonic() < deadline:
         time.sleep(0.02)
-    controller._end_action("install:autosmm")
+    controller.session.end_action("install:autosmm")
 
     assert calls == ["autosmm"]
 
@@ -147,7 +147,7 @@ def test_hub_command_ignores_group_chat_for_owner_id_and_set_key_accepts_mixed_c
         from_user=SimpleNamespace(id=42, username="user42"),
         chat=SimpleNamespace(id=-100999, type="supergroup"),
     )
-    controller.hub_command(group_msg)
+    controller.navigation.hub_command(group_msg)
     assert storage.load_data()["owner_tg_id"] == 100
 
     key_msg = SimpleNamespace(
@@ -155,7 +155,7 @@ def test_hub_command_ignores_group_chat_for_owner_id_and_set_key_accepts_mixed_c
         from_user=SimpleNamespace(id=42, username="user42"),
         chat=SimpleNamespace(id=42, type="private"),
     )
-    controller.set_key_command(key_msg)
+    controller.actions.set_key_command(key_msg)
     assert storage.load_data()["keys"]["AutoSMM"] == "AS-VALIDKEY123"
 
 
@@ -271,7 +271,7 @@ def test_interval_prompt_has_cancel_button_and_fallback_send_when_edit_fails(
     controller = handlers.HubController(cardinal)
     cb = _make_callback(data="hub:custom_interval")
 
-    controller.custom_interval_prompt(cb)
+    controller.navigation.custom_interval_prompt(cb)
     prompt_call = cardinal.telegram.bot.send_message.call_args
     kb = prompt_call.kwargs["reply_markup"]
     btn_callbacks = [btn.callback_data for row in kb.keyboard for btn in row]
@@ -284,7 +284,7 @@ def test_interval_prompt_has_cancel_button_and_fallback_send_when_edit_fails(
         chat=SimpleNamespace(id=777),
         message_id=901,
     )
-    controller._process_interval_input(interval_msg, cb, prompt_msg_id=101)
+    controller.navigation._process_interval_input(interval_msg, cb, prompt_msg_id=101)
     assert cardinal.telegram.bot.delete_message.called
     assert cardinal.telegram.bot.send_message.call_count >= 2
 
@@ -311,7 +311,7 @@ def test_step_message_cancel_key_refreshes_menu_with_correct_kwargs_and_no_typee
         id=902,
         message_id=902,
     )
-    controller._process_key_input(cancel_msg, cb, prompt_msg_id=102)
+    controller.actions._process_key_input(cancel_msg, cb, prompt_msg_id=102)
     assert cardinal.telegram.bot.send_message.call_count >= 2
 
 
@@ -326,16 +326,16 @@ def test_trial_confirm_error_in_thread_survives_acked_query_and_sends_html_alert
     monkeypatch.setattr(hub_api, "request_trial_key", lambda *a, **kw: (False, "Лимит пробных периодов исчерпан"))
 
     done = threading.Event()
-    orig_alert = controller._alert
+    orig_alert = controller.transport._alert
 
     def tracked_alert(*args, **kwargs):
         res = orig_alert(*args, **kwargs)
         done.set()
         return res
 
-    monkeypatch.setattr(controller, "_alert", tracked_alert)
+    monkeypatch.setattr(controller.transport, "alert", tracked_alert)
 
-    wrapped = controller.wrap_cb(lambda c: controller.trial_confirm(c, "demo", background=True))
+    wrapped = controller.wrap_cb(lambda c: controller.actions.trial_confirm(c, "demo", background=True))
     wrapped(cb)
 
     assert done.wait(timeout=3)
@@ -488,7 +488,7 @@ def test_interval_input_slash_command_cancels_and_deletes_prompt(
         chat=SimpleNamespace(id=777),
         message_id=902,
     )
-    controller._process_interval_input(slash_msg, cb, prompt_msg_id=102)
+    controller.navigation._process_interval_input(slash_msg, cb, prompt_msg_id=102)
     assert cardinal.telegram.bot.delete_message.called
     deleted_id = cardinal.telegram.bot.delete_message.call_args[0][1]
     assert deleted_id == 102
@@ -534,13 +534,13 @@ def test_check_updates_menu_releases_action_lock_on_pre_thread_error() -> None:
     cardinal.telegram.bot.edit_message_text.side_effect = Exception("Telegram 429 rate limit")
 
     with pytest.raises(Exception, match="429"):
-        controller.check_updates_menu(cb)
+        controller.navigation.check_updates_menu(cb)
 
     action_key = "check_updates:123:456"
-    with controller._actions_lock:
-        assert action_key not in controller._in_flight_actions
+    with controller.session._actions_lock:
+        assert action_key not in controller.session._in_flight_actions
 
-    assert controller._try_begin_action(action_key) is True
+    assert controller.session.try_begin_action(action_key) is True
 
 
 def test_download_plugin_preserves_old_artifacts_when_config_update_fails(
@@ -626,9 +626,9 @@ def test_delete_plugin_handler_blocks_when_install_action_in_flight(
 
     monkeypatch.setattr(installer, "delete_plugin_files", fake_delete)
 
-    assert controller._try_begin_action("mutation:demo") is True
+    assert controller.session.try_begin_action("mutation:demo") is True
 
-    controller.delete_plugin_handler(cb, "demo")
+    controller.actions.delete_plugin_handler(cb, "demo")
 
     assert delete_called is False
     cardinal.telegram.bot.answer_callback_query.assert_called_once()
@@ -651,7 +651,7 @@ def test_install_plugin_blocks_when_delete_action_in_flight(
 
     monkeypatch.setattr(installer, "download_plugin", fake_download)
 
-    assert controller._try_begin_action("mutation:demo") is True
+    assert controller.session.try_begin_action("mutation:demo") is True
 
     controller.install_plugin(cb, "demo")
 
@@ -699,7 +699,7 @@ def test_trial_confirm_error_renders_keyboard_with_retry_and_back(
     )
 
     cb = _make_callback(data="hub:trial_confirm:demo", chat_id=123, msg_id=456)
-    controller.trial_confirm(cb, "demo", background=False)
+    controller.actions.trial_confirm(cb, "demo", background=False)
 
     cardinal.telegram.bot.edit_message_text.assert_called_once()
     call_args = cardinal.telegram.bot.edit_message_text.call_args
@@ -1286,13 +1286,13 @@ def test_trial_confirm_and_hub_update_release_action_lock_on_thread_start_error(
 
     with pytest.raises(RuntimeError, match="can't start new thread"):
         controller.actions.trial_confirm(cb, "demo", background=True)
-    assert controller._try_begin_action("trial:demo") is True
-    controller._end_action("trial:demo")
+    assert controller.session.try_begin_action("trial:demo") is True
+    controller.session.end_action("trial:demo")
 
     with pytest.raises(RuntimeError, match="can't start new thread"):
         controller.actions.hub_update_handler(cb, background=True, confirmed_version="1.0.0")
-    assert controller._try_begin_action("update_hub") is True
-    controller._end_action("update_hub")
+    assert controller.session.try_begin_action("update_hub") is True
+    controller.session.end_action("update_hub")
 
 
 def test_stale_delete_confirmation_is_rejected_after_reinstall(isolated_hub: Path) -> None:
@@ -1328,7 +1328,7 @@ def test_stale_delete_confirmation_is_rejected_after_reinstall(isolated_hub: Pat
         message=SimpleNamespace(chat=SimpleNamespace(id=777), id=30),
     )
 
-    controller.delete_confirm_handler(cb, "demo")
+    controller.actions.delete_confirm_handler(cb, "demo")
     markup_v1 = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
     old_confirm_arg = next(
         btn.callback_data.removeprefix("hub:delete:")
@@ -1352,7 +1352,7 @@ def test_stale_delete_confirmation_is_rejected_after_reinstall(isolated_hub: Pat
         )
     )
 
-    controller.delete_plugin_handler(cb, old_confirm_arg)
+    controller.actions.delete_plugin_handler(cb, old_confirm_arg)
     assert stub_file.exists()
     assert bin_v2.exists()
     assert storage.load_data()["installed"]["demo"]["version"] == "2.0.0"
@@ -1367,7 +1367,7 @@ def test_stale_delete_confirmation_is_rejected_after_reinstall(isolated_hub: Pat
         if str(getattr(btn, "callback_data", "")).startswith("hub:delete:demo:")
     )
     assert fresh_confirm_arg != old_confirm_arg
-    controller.delete_plugin_handler(cb, fresh_confirm_arg)
+    controller.actions.delete_plugin_handler(cb, fresh_confirm_arg)
     assert not stub_file.exists()
     assert not bin_v2.exists()
 

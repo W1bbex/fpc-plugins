@@ -37,7 +37,7 @@ def test_matching_prefix_saves_key_without_claiming_activation(isolated_hub: Pat
     cardinal = make_fake_cardinal(authorized_users={42})
     message = SimpleNamespace(text="AO-THIS-IS-NOT-A-VALID-KEY", from_user=SimpleNamespace(id=42),
                               chat=SimpleNamespace(id=777))
-    handlers.HubController(cardinal)._process_key_input(message, callback())
+    handlers.HubController(cardinal).actions._process_key_input(message, callback())
     text = cardinal.telegram.bot.reply_to.call_args.args[1]
     assert "Ключ сохранён" in text
     assert "не проверен" in text
@@ -58,16 +58,16 @@ def test_offline_refresh_preserves_local_plugin_and_reports_failure(isolated_hub
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
     cb = callback()
-    controller.plugins_menu(cb, force_refresh=True, view="mine")
+    controller.navigation.plugins_menu(cb, force_refresh=True, view="mine")
     text = cardinal.telegram.bot.edit_message_text.call_args.args[0]
     markup = cardinal.telegram.bot.edit_message_text.call_args.kwargs["reply_markup"]
     assert any("AutoSMM" in b.text for row in markup.keyboard for b in row)
     assert "Нет связи" in text
     assert "не удалось обновить" in cardinal.telegram.bot.answer_callback_query.call_args.args[1].lower()
     assert catalog_status()["available"] is False
-    controller.plugin_info_menu(cb, "autosmm")
+    controller.navigation.plugin_info_menu(cb, "autosmm")
     assert "AutoSMM" in cardinal.telegram.bot.edit_message_text.call_args.args[0]
-    controller.plugin_info_menu(cb, "autosmm", view="diagnostics")
+    controller.navigation.plugin_info_menu(cb, "autosmm", view="diagnostics")
     assert "неизвестно" in cardinal.telegram.bot.edit_message_text.call_args.args[0]
 
 
@@ -98,18 +98,18 @@ def test_callback_is_acknowledged_before_network_work_and_only_once(isolated_hub
     cardinal.telegram.bot.answer_callback_query.side_effect = lambda *a, **kw: events.append("ack")
     monkeypatch.setattr(navigation, "get_main_menu_content", lambda *a, **kw: (events.append("fetch") or ("Hub", None)))
     controller = handlers.HubController(cardinal)
-    monkeypatch.setattr(controller, "_schedule_menu", lambda *args: None)
-    controller.wrap_cb(controller.main_menu)(callback())
+    monkeypatch.setattr(controller.navigation, "schedule_menu", lambda *args: None)
+    controller.wrap_cb(controller.navigation.main_menu)(callback())
     assert events == ["fetch", "ack"]
     assert cardinal.telegram.bot.answer_callback_query.call_count == 1
-    assert not controller._acked_callbacks
+    assert not controller.transport._acked_callbacks
 
     cardinal.telegram.bot.answer_callback_query.reset_mock()
     cb2 = callback()
-    controller.wrap_cb(lambda c: controller._alert(c, "Всплывашка", show_alert=False))(cb2)
+    controller.wrap_cb(lambda c: controller.transport._alert(c, "Всплывашка", show_alert=False))(cb2)
     cardinal.telegram.bot.answer_callback_query.assert_called_once_with(cb2.id, "Всплывашка", show_alert=False)
     cardinal.telegram.bot.send_message.assert_not_called()
-    assert not controller._acked_callbacks
+    assert not controller.transport._acked_callbacks
 
 
 def test_main_menu_prioritizes_plugins_and_retains_environment() -> None:
@@ -194,8 +194,8 @@ def test_notification_toggle_color_and_scope_are_explicit() -> None:
 def test_new_navigation_buttons_reach_registered_screens(isolated_hub: Path, monkeypatch) -> None:
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.init_cardinal(cardinal)
-    monkeypatch.setattr(controller, "_states", lambda **kw: ([state(description="Подробное описание " * 80)], {"keys": {}}))
-    monkeypatch.setattr(controller, "_schedule_menu", lambda *args: None)
+    monkeypatch.setattr(controller.navigation, "_states", lambda **kw: ([state(description="Подробное описание " * 80)], {"keys": {}}))
+    monkeypatch.setattr(controller.navigation, "schedule_menu", lambda *args: None)
     cb = callback()
     routes = cardinal.telegram.cbq_routes
     cardinal.telegram.set_state(777, 1, 99, "cardinal:ban", {})
@@ -208,7 +208,7 @@ def test_new_navigation_buttons_reach_registered_screens(isolated_hub: Path, mon
         ("hub:diagnostics:autosmm", "Диагностика"),
         ("hub:info:autosmm", "5458489123490804864"),
     ]:
-        cardinal.telegram.set_state(777, 1, 42, controller.STATE_AWAIT_KEY, {"callback": cb})
+        cardinal.telegram.set_state(777, 1, 42, controller.navigation.STATE_AWAIT_KEY, {"callback": cb})
         cb.data = data
         matches = [fn for fn, predicate in routes if predicate(cb)]
         assert len(matches) == 1
@@ -223,13 +223,13 @@ def test_hub_command_escapes_key_input_immediately(isolated_hub: Path, monkeypat
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
     monkeypatch.setattr(navigation, "get_main_menu_content", lambda *a, **kw: ("Hub", None))
-    monkeypatch.setattr(controller, "_schedule_menu", lambda *args: None)
+    monkeypatch.setattr(controller.navigation, "schedule_menu", lambda *args: None)
     cb = callback()
-    cardinal.telegram.set_state(777, 1, 42, controller.STATE_AWAIT_KEY, {"callback": cb})
+    cardinal.telegram.set_state(777, 1, 42, controller.navigation.STATE_AWAIT_KEY, {"callback": cb})
     message = SimpleNamespace(text="/hub", from_user=SimpleNamespace(id=42, username="owner"),
                               chat=SimpleNamespace(id=777))
-    assert controller._is_hub_step_message(message) is True
-    controller._handle_step_message(message)
+    assert controller.actions._is_hub_step_message(message) is True
+    controller.actions._handle_step_message(message)
     assert cardinal.telegram.get_state(777, 42) is None
     assert not cardinal.telegram.bot.clear_step_handler_by_chat_id.called
     assert cardinal.telegram.bot.send_message.call_args.args[1] == "Hub"
@@ -279,9 +279,9 @@ def test_background_menu_edits_release_lock_before_telegram_io(isolated_hub: Pat
     monkeypatch.setattr(navigation, "catalog_status", lambda: {"available": True})
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
-    monkeypatch.setattr(controller, "_states", lambda **kw: ([state(name="AutoSMM", has_update=True)], {}))
+    monkeypatch.setattr(controller.navigation, "_states", lambda **kw: ([state(name="AutoSMM", has_update=True)], {}))
 
-    orig_edit = controller._edit_html
+    orig_edit = controller.transport._edit_html
     release_done = threading.Event()
     check_done = threading.Event()
     release_unlocked: list[bool] = []
@@ -289,19 +289,19 @@ def test_background_menu_edits_release_lock_before_telegram_io(isolated_hub: Pat
 
     def tracking_edit(text, chat_id, message_id, **kw):
         if "notes" in text:
-            release_unlocked.append(_can_acquire_lock_from_other_thread(controller._menu_background.lock))
+            release_unlocked.append(_can_acquire_lock_from_other_thread(controller.menu_background.lock))
             release_done.set()
         if "Доступны обновления плагинов" in text:
-            check_unlocked.append(_can_acquire_lock_from_other_thread(controller._menu_background.lock))
+            check_unlocked.append(_can_acquire_lock_from_other_thread(controller.menu_background.lock))
             check_done.set()
         return orig_edit(text, chat_id, message_id, **kw)
 
-    monkeypatch.setattr(controller, "_edit_html", tracking_edit)
-    controller.hub_release_menu(callback())
+    monkeypatch.setattr(controller.transport, "edit_html", tracking_edit)
+    controller.navigation.hub_release_menu(callback())
     assert release_done.wait(2)
     assert release_unlocked == [True]
 
-    controller.check_updates_menu(callback())
+    controller.navigation.check_updates_menu(callback())
     assert check_done.wait(2)
     assert check_unlocked == [True]
 
@@ -319,8 +319,8 @@ def test_long_description_paginates_and_expand_button_tracks_actual_truncation(
     long_desc = "\n\n".join(f"Абзац {i}: " + ("подробный текст плагина " * 12) for i in range(1, 25))
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.init_cardinal(cardinal)
-    monkeypatch.setattr(controller, "_states", lambda **kw: ([state(description=long_desc)], {"keys": {}}))
-    monkeypatch.setattr(controller, "_schedule_menu", lambda *args: None)
+    monkeypatch.setattr(controller.navigation, "_states", lambda **kw: ([state(description=long_desc)], {"keys": {}}))
+    monkeypatch.setattr(controller.navigation, "schedule_menu", lambda *args: None)
 
     collapsed_text, collapsed_kb = ui.render_plugin_info(state(description=long_desc), expanded=False)
     assert len(collapsed_text) <= 4096

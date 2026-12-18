@@ -85,8 +85,8 @@ def test_notification_toggle_on_main_menu_keeps_the_main_menu(isolated_hub: Path
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.init_cardinal(cardinal)
     visits = []
-    monkeypatch.setattr(controller, "main_menu", lambda c: visits.append("main"))
-    monkeypatch.setattr(controller, "settings_menu", lambda c: visits.append("settings"))
+    monkeypatch.setattr(controller.navigation, "main_menu", lambda c: visits.append("main"))
+    monkeypatch.setattr(controller.navigation, "settings_menu", lambda c: visits.append("settings"))
     cb = callback()
     cb.data = "hub:toggle_notify_main"
     matches = [fn for fn, predicate in cardinal.telegram.cbq_routes if predicate(cb)]

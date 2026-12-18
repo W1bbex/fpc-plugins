@@ -67,13 +67,13 @@ def test_release_screen_loads_in_background_and_does_not_download(isolated_hub, 
     controller = handlers.init_cardinal(cardinal)
     cb = callback()
     cb.data = "hub:update_hub"
-    original = controller._edit_html
+    original = controller.transport._edit_html
     def edit(text, *args, **kwargs):
         result = original(text, *args, **kwargs)
         if "Новое описание" in text:
             edited.set()
         return result
-    monkeypatch.setattr(controller, "_edit_html", edit)
+    monkeypatch.setattr(controller.transport, "edit_html", edit)
     route = next(fn for fn, predicate in cardinal.telegram.cbq_routes if predicate(cb))
     route(cb)
     assert started.wait(1)
@@ -95,9 +95,9 @@ def test_older_background_result_does_not_overwrite_navigation(isolated_hub, mon
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
     cb = callback()
-    controller.hub_release_menu(cb)
+    controller.navigation.hub_release_menu(cb)
     assert started.wait(1)
-    controller._menu_background.invalidate(cb.message.chat.id, cb.message.id)
+    controller.menu_background.invalidate(cb.message.chat.id, cb.message.id)
     finish.set()
     assert fetched.wait(2)
     assert "Устаревший экран" not in cardinal.telegram.bot.edit_message_text.call_args.args[0]
