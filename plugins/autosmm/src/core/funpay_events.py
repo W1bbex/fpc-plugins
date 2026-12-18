@@ -493,6 +493,9 @@ _EVENT_SHARD_QUEUE_MAXSIZE = 512
 _EVENT_CRITICAL_OVERFLOW_MAXSIZE = 512
 _EVENT_ENQUEUE_TIMEOUT_SECONDS = 0.25
 _EVENT_WORKERS_LOCK = threading.RLock()
+_MEMORY_INBOX_SPILL_MAX = 256
+_MEMORY_INBOX_SPILL_LOCK = threading.Lock()
+_MEMORY_INBOX_SPILL: "collections.OrderedDict[str, Tuple[str, Dict[str, Any]]]" = collections.OrderedDict()
 _NON_AUTOSMM_CACHE_MAX = 1000
 _NON_AUTOSMM_CACHE_TTL = 3600
 _MAX_SALES_PAGES = 10
@@ -581,17 +584,20 @@ class _ShardMailbox:
             self._draining = True
             self._cond.notify_all()
 
-    def abort(self) -> int:
+    def abort_and_drain_items(self) -> List[Tuple[Cardinal, Any, Optional[str]]]:
         with self._cond:
             self._closed = True
             self._draining = True
             self._aborted = True
-            dropped = len(self._items)
-            if dropped:
+            items = list(self._items)
+            if items:
                 self._items.clear()
-                self._unfinished = max(0, self._unfinished - dropped)
+                self._unfinished = max(0, self._unfinished - len(items))
             self._cond.notify_all()
-            return dropped
+            return items
+
+    def abort(self) -> int:
+        return len(self.abort_and_drain_items())
 
 
 _SHARD_QUEUES: List[_ShardMailbox] = []
@@ -657,6 +663,98 @@ def _dispatch_event_sync(c: Cardinal, e: Any) -> None:
         _sync_funpay_status_from_order_event(c, e, raise_on_transient=True)
 
 
+def clear_memory_inbox_spill() -> None:
+    """Clear emergency in-memory inbox spill buffer (used in isolated tests)."""
+    with _MEMORY_INBOX_SPILL_LOCK:
+        _MEMORY_INBOX_SPILL.clear()
+
+
+def _spool_inbox_event_in_memory(event_key: str, event_type: str, payload: Dict[str, Any]) -> bool:
+    with _MEMORY_INBOX_SPILL_LOCK:
+        if event_key in _MEMORY_INBOX_SPILL:
+            return True
+        if len(_MEMORY_INBOX_SPILL) >= _MEMORY_INBOX_SPILL_MAX:
+            return False
+        _MEMORY_INBOX_SPILL[event_key] = (event_type, dict(payload))
+        return True
+
+
+def _flush_memory_inbox_spill() -> int:
+    with _MEMORY_INBOX_SPILL_LOCK:
+        snapshot = list(_MEMORY_INBOX_SPILL.items())
+    if not snapshot:
+        return 0
+    flushed = 0
+    for key, (ev_type, ev_payload) in snapshot:
+        try:
+            db_inbox.enqueue_inbox_event(key, ev_type, ev_payload)
+        except (sqlite3.Error, OSError) as exc:
+            logger.debug("Deferred flushing memory spill %s to event_inbox: %s", key, exc)
+            break
+        except (ValueError, TypeError) as exc:
+            logger.warning("Dropping malformed memory spill entry %s: %s", key, exc)
+            with _MEMORY_INBOX_SPILL_LOCK:
+                _MEMORY_INBOX_SPILL.pop(key, None)
+            continue
+        with _MEMORY_INBOX_SPILL_LOCK:
+            _MEMORY_INBOX_SPILL.pop(key, None)
+        flushed += 1
+    return flushed
+
+
+def _persist_inbox_event(
+    event_key: str,
+    event_type: str,
+    payload: Dict[str, Any],
+    *,
+    allow_memory_spill: bool = False,
+) -> Tuple[Optional[str], bool]:
+    try:
+        db_inbox.enqueue_inbox_event(event_key, event_type, payload)
+        return event_key, False
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        logger.warning("Failed persisting %s to event_inbox (%s): %s", event_type, event_key, exc)
+        if allow_memory_spill:
+            return None, _spool_inbox_event_in_memory(event_key, event_type, payload)
+        return None, False
+
+
+def _notify_admin_dead_letter(event_key: str, error_text: str) -> None:
+    try:
+        cfg = load_config()
+        notification_chat_id = cfg.get("notification_chat_id")
+        if not notification_chat_id or rt.STATE.bot is None:
+            return
+        from ..tg.common import h, send_tg_notification
+
+        kb = None
+        try:
+            from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+            kb = InlineKeyboardMarkup()
+            kb.add(InlineKeyboardButton("📥 Очередь сбоев", callback_data="asmm:inbox_dead_letters"))
+        except ImportError:
+            kb = None
+
+        clipped = str(error_text or "неизвестная ошибка")[:250]
+        text = (
+            "⚠️ <b>Событие перемещено в dead_letter</b>\n\n"
+            f"Ключ: <code>{h(event_key)}</code>\n"
+            f"Причина: <code>{h(clipped)}</code>\n\n"
+            "Откройте «📁 Бэкап / файлы → 📥 Очередь сбоев», чтобы повторить или очистить событие."
+        )
+        send_tg_notification(notification_chat_id, text, reply_markup=kb, parse_mode="HTML")
+    except Exception as exc:
+        logger.warning("Failed sending dead_letter notification for %s: %s", event_key, exc)
+
+
+def _record_inbox_failure(event_key: str, error_text: str) -> str:
+    status = db_inbox.record_inbox_event_failure(event_key, error_text)
+    if status == "dead_letter":
+        _notify_admin_dead_letter(event_key, error_text)
+    return status
+
+
 def _shard_worker_loop(mailbox: _ShardMailbox) -> None:
     while True:
         item = mailbox.pop_next()
@@ -675,7 +773,7 @@ def _shard_worker_loop(mailbox: _ShardMailbox) -> None:
             logger.exception(f"Unhandled exception in AutoSMM event worker: {exc}")
             if inbox_key:
                 try:
-                    db_inbox.record_inbox_event_failure(inbox_key, str(exc))
+                    _record_inbox_failure(inbox_key, str(exc))
                 except (sqlite3.Error, OSError) as db_exc:
                     logger.warning("Failed recording inbox failure %s: %s", inbox_key, db_exc)
         finally:
@@ -760,9 +858,20 @@ def stop_event_workers(*, drain: bool = True, timeout: float = 5.0) -> bool:
         if callable(join_fn):
             join_fn(timeout=max(0.05, remaining))
 
-    total_dropped = 0
+    aborted_items: List[Tuple[Cardinal, Any, Optional[str]]] = []
     for mailbox in mailboxes:
-        total_dropped += mailbox.abort()
+        aborted_items.extend(mailbox.abort_and_drain_items())
+    total_dropped = len(aborted_items)
+    if drain and aborted_items:
+        for item_c, item_e, item_inbox_key in aborted_items:
+            if item_inbox_key is not None:
+                continue
+            item_my_id = getattr(getattr(item_c, "account", None), "id", None)
+            serialized_item = _serialize_critical_event(item_e) or _serialize_buyer_message_event(item_e, item_my_id)
+            if serialized_item is not None:
+                _persist_inbox_event(*serialized_item, allow_memory_spill=False)
+    if drain:
+        _flush_memory_inbox_spill()
     if total_dropped > 0:
         logger.warning(
             "Aborted %s queued FunPay event(s) during worker shutdown (drain=%s)",
@@ -863,6 +972,36 @@ def _serialize_critical_event(e: Any) -> Optional[Tuple[str, str, Dict[str, Any]
     return None
 
 
+def _serialize_buyer_message_event(e: Any, my_id: Any = None) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    if not isinstance(e, NewMessageEvent):
+        return None
+    msg = getattr(e, "message", None)
+    if msg is None:
+        return None
+    author_id = getattr(msg, "author_id", None)
+    if author_id == 0 or (my_id is not None and author_id == my_id):
+        return None
+    msg_text = str(getattr(msg, "text", "") or "")
+    msg_id = _json_scalar(getattr(msg, "id", None))
+    chat_id = _json_scalar(getattr(msg, "chat_id", None))
+    author = str(getattr(msg, "author", None) or "")
+    if msg_id not in (None, ""):
+        key_suffix = str(msg_id)
+    else:
+        key_suffix = hashlib.sha256(f"{chat_id}:{author_id}:{msg_text}".encode("utf-8")).hexdigest()[:16]
+    return (
+        f"buyer_msg:{key_suffix}",
+        "buyer_msg",
+        {
+            "id": msg_id,
+            "text": msg_text,
+            "author_id": _json_scalar(author_id),
+            "author": author,
+            "chat_id": chat_id,
+        },
+    )
+
+
 def replay_pending_inbox_events(
     c: Cardinal,
     *,
@@ -871,6 +1010,7 @@ def replay_pending_inbox_events(
 ) -> int:
     """Replay durable critical FunPay events left pending due to queue saturation or shutdown."""
     target_state = app_state if app_state is not None else rt.STATE
+    _flush_memory_inbox_spill()
     try:
         entries = db_inbox.list_pending_inbox_events(limit=limit)
     except (sqlite3.Error, OSError, ValueError) as exc:
@@ -936,12 +1076,23 @@ def replay_pending_inbox_events(
                 _handle_new_message_event(c, SimpleNamespace(message=msg_ns), my_id)
                 db_inbox.mark_inbox_event_done(event_key)
                 processed += 1
+            elif event_type == "buyer_msg":
+                msg_ns = SimpleNamespace(
+                    id=payload.get("id"),
+                    text=payload.get("text") or "",
+                    author_id=payload.get("author_id"),
+                    author=payload.get("author") or "",
+                    chat_id=payload.get("chat_id"),
+                )
+                _handle_new_message_event(c, SimpleNamespace(message=msg_ns), my_id)
+                db_inbox.mark_inbox_event_done(event_key)
+                processed += 1
             else:
-                db_inbox.record_inbox_event_failure(event_key, f"unsupported event_type={event_type}")
+                _record_inbox_failure(event_key, f"unsupported event_type={event_type}")
         except Exception as exc:
             logger.warning("Inbox replay failed for %s: %s", event_key, exc)
             try:
-                db_inbox.record_inbox_event_failure(event_key, str(exc))
+                _record_inbox_failure(event_key, str(exc))
             except (sqlite3.Error, OSError):
                 pass
     return processed
@@ -1058,7 +1209,7 @@ def reconcile_missed_funpay_orders(
             logger.warning("Reconcile order #%s failed: %s", order_id, exc)
             if inbox_key:
                 try:
-                    db_inbox.record_inbox_event_failure(inbox_key, str(exc))
+                    _record_inbox_failure(inbox_key, str(exc))
                 except (sqlite3.Error, OSError):
                     pass
     return recovered
@@ -1077,16 +1228,12 @@ def auto_smm_handler(
         return
 
     inbox_key: Optional[str] = None
+    serialized: Optional[Tuple[str, str, Dict[str, Any]]] = None
     is_critical = _is_critical_event(e)
     if is_critical:
         serialized = _serialize_critical_event(e)
         if serialized is not None:
-            cand_key, ev_type, ev_payload = serialized
-            try:
-                db_inbox.enqueue_inbox_event(cand_key, ev_type, ev_payload)
-                inbox_key = cand_key
-            except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
-                logger.warning("Failed persisting %s to event_inbox (%s): %s", type(e).__name__, cand_key, exc)
+            inbox_key, _ = _persist_inbox_event(*serialized, allow_memory_spill=False)
 
     shard_key = _resolve_event_shard_key(e)
     with _EVENT_WORKERS_LOCK:
@@ -1117,13 +1264,51 @@ def auto_smm_handler(
                 type(e).__name__,
                 inbox_key,
             )
+        elif is_critical and serialized is not None:
+            retry_key, spooled = _persist_inbox_event(*serialized, allow_memory_spill=True)
+            if retry_key or spooled:
+                logger.warning(
+                    "EVENT QUEUE FULL (shard=%s, size=%s): preserved critical %s (db=%s, spill=%s)",
+                    shard_idx,
+                    target_mailbox.qsize(),
+                    type(e).__name__,
+                    bool(retry_key),
+                    spooled,
+                )
+            else:
+                logger.error(
+                    "EVENT QUEUE FULL (shard=%s, size=%s): dropping %s",
+                    shard_idx,
+                    target_mailbox.qsize(),
+                    type(e).__name__,
+                )
         else:
-            logger.error(
-                "EVENT QUEUE FULL (shard=%s, size=%s): dropping %s",
-                shard_idx,
-                target_mailbox.qsize(),
-                type(e).__name__,
-            )
+            my_id = getattr(getattr(c, "account", None), "id", None)
+            buyer_serialized = _serialize_buyer_message_event(e, my_id)
+            if buyer_serialized is not None:
+                b_key, spooled = _persist_inbox_event(*buyer_serialized, allow_memory_spill=True)
+                if b_key or spooled:
+                    logger.warning(
+                        "EVENT QUEUE FULL (shard=%s, size=%s): deferred buyer message (db=%s, spill=%s)",
+                        shard_idx,
+                        target_mailbox.qsize(),
+                        bool(b_key),
+                        spooled,
+                    )
+                else:
+                    logger.error(
+                        "EVENT QUEUE FULL (shard=%s, size=%s): dropping %s",
+                        shard_idx,
+                        target_mailbox.qsize(),
+                        type(e).__name__,
+                    )
+            else:
+                logger.error(
+                    "EVENT QUEUE FULL (shard=%s, size=%s): dropping %s",
+                    shard_idx,
+                    target_mailbox.qsize(),
+                    type(e).__name__,
+                )
     elif outcome == "closed":
         logger.debug(
             "EVENT QUEUE CLOSED (shard=%s): skipped %s during shutdown",

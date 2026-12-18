@@ -46,6 +46,9 @@ from .tg.files import (
     full_backup_confirm,
     full_backup_prompt,
     handle_backup_restore_upload,
+    inbox_clear_dead_callback,
+    inbox_dead_letters_menu,
+    inbox_requeue_all_callback,
     restore_backup_prompt,
 )
 from .tg.lot_editor import (
@@ -216,6 +219,9 @@ _EXACT_CALLBACK_ROUTES: List[Tuple[str, Callable[[types.CallbackQuery], Any]]] =
     ("asmm:delete_service", delete_service),
     ("asmm:set_notification_chat_id", set_notification_chat_id),
     ("asmm:files_menu", files_menu_callback),
+    ("asmm:inbox_dead_letters", inbox_dead_letters_menu),
+    ("asmm:inbox_requeue_all", inbox_requeue_all_callback),
+    ("asmm:inbox_clear_dead", inbox_clear_dead_callback),
     ("asmm:misc_settings", misc_settings_callback),
     ("asmm:toggle_fallback", toggle_fallback),
     ("asmm:links_menu", links_menu_callback),

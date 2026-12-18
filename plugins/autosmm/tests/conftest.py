@@ -77,6 +77,8 @@ def isolated_autosmm_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     fe = sys.modules.get("src.core.funpay_events")
     if fe is not None and hasattr(fe, "stop_event_workers"):
         fe.stop_event_workers(drain=False, timeout=2.0)
+    if fe is not None and hasattr(fe, "clear_memory_inbox_spill"):
+        fe.clear_memory_inbox_spill()
     rt.join_background_threads(timeout=2.0)
     rt.STATE.stop_event.clear()
     rt.clear_memory_contexts()

@@ -1624,5 +1624,52 @@ def test_delete_confirmation_rejects_reindexed_lot(monkeypatch):
     assert [lot["name"] for lot in storage.load_config()["lot_mapping"].values()] == ["B", "C"]
 
 
+def test_dead_letter_menu_requeue_and_clear_callbacks(tmp_path, monkeypatch):
+    from src import plugin
+    from src.storage import db_inbox
+    from src.tg import files as tg_files
+
+    db_path = tmp_path / "autosmm.db"
+    db.init_db(str(db_path))
+    bot, calls = _make_fake_bot()
+    monkeypatch.setattr(rt.PATHS, "db_path", str(db_path))
+    monkeypatch.setattr(rt.STATE, "bot", bot)
+    monkeypatch.setattr(rt.STATE, "running", False)
+    monkeypatch.setattr(rt.STATE, "cardinal_instance", None)
+
+    db_inbox.enqueue_inbox_event("new_order:DL-1", "new_order", {"id": "DL-1"})
+    for _ in range(db_inbox.MAX_INBOX_ATTEMPTS):
+        db_inbox.record_inbox_event_failure("new_order:DL-1", "network timeout")
+
+    tg_files.inbox_dead_letters_menu(_make_call(data="asmm:inbox_dead_letters"))
+    edit_text = calls["edits"][-1][2]
+    edit_kb = calls["edits"][-1][3]["reply_markup"]
+    cb_datas = [btn.callback_data for row in edit_kb.keyboard for btn in row]
+    assert "new_order:DL-1" in edit_text
+    assert "network timeout" in edit_text
+    assert "asmm:inbox_requeue_all" in cb_datas
+    assert "asmm:inbox_clear_dead" in cb_datas
+
+    tg_files.inbox_requeue_all_callback(_make_call(data="asmm:inbox_requeue_all"))
+    assert "Возвращено в очередь: 1" in str(calls["answers"][-1][1])
+    assert db_inbox.list_dead_letter_inbox_events() == []
+    assert len(db_inbox.list_pending_inbox_events()) == 1
+
+    db_inbox.enqueue_inbox_event("buyer_msg:DL-2", "buyer_msg", {"id": "DL-2", "text": "hi"})
+    for _ in range(db_inbox.MAX_INBOX_ATTEMPTS):
+        db_inbox.record_inbox_event_failure("buyer_msg:DL-2", "bad payload")
+
+    tg_files.inbox_clear_dead_callback(_make_call(data="asmm:inbox_clear_dead"))
+    assert "Удалено из dead_letter: 1" in str(calls["answers"][-1][1])
+    assert db_inbox.list_dead_letter_inbox_events() == []
+
+    registered_routes = {route for route, _handler in plugin._EXACT_CALLBACK_ROUTES}
+    assert {
+        "asmm:inbox_dead_letters",
+        "asmm:inbox_requeue_all",
+        "asmm:inbox_clear_dead",
+    } <= registered_routes
+
+
 if __name__ == "__main__":
     unittest.main()

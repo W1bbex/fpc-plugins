@@ -1373,6 +1373,223 @@ class MissedSalesTests(unittest.TestCase):
         self.assertEqual(updated["refund_source"], "message")
         self.assertEqual(updated["funpay_status_checked_at"], "second")
 
+    def test_buyer_message_overflow_persists_to_inbox_and_replays(self):
+        from src.storage import db, db_inbox
+
+        self.events.stop_event_workers(drain=False, timeout=2.0)
+        first_started = threading.Event()
+        release_first = threading.Event()
+        seen_messages = []
+
+        def fake_dispatch(c, event):
+            if isinstance(event, _NewOrderEvent) and event.order.id == "EV-BLOCK-BUYER":
+                first_started.set()
+                release_first.wait(timeout=3.0)
+
+        ev_block = _NewOrderEvent(SimpleNamespace(id="EV-BLOCK-BUYER", buyer_username="u1", chat_id=1))
+        ev_filler = _NewOrderEvent(SimpleNamespace(id="EV-FILL-BUYER", buyer_username="u1", chat_id=1))
+        buyer_msg = _NewMessageEvent(
+            SimpleNamespace(id=77701, author="u1", author_id=55, chat_id=901, text="https://t.me/test_channel")
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            try:
+                with (
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(self.events, "_EVENT_SHARD_QUEUE_MAXSIZE", 1),
+                    mock.patch.object(self.events, "_EVENT_CRITICAL_OVERFLOW_MAXSIZE", 0),
+                    mock.patch.object(self.events, "_EVENT_ENQUEUE_TIMEOUT_SECONDS", 0.01),
+                    mock.patch.object(self.events, "_resolve_event_shard_key", return_value="user:buyer_full"),
+                    mock.patch.object(self.events, "_dispatch_event_sync", side_effect=fake_dispatch),
+                ):
+                    self.events.auto_smm_handler(self.cardinal, ev_block, app_state=self.state)
+                    self.assertTrue(first_started.wait(timeout=1.5))
+                    self.events.auto_smm_handler(self.cardinal, ev_filler, app_state=self.state)
+                    self.events.auto_smm_handler(self.cardinal, buyer_msg, app_state=self.state)
+                    release_first.set()
+                    self.assertTrue(self.events.flush_event_queue(timeout=3.0))
+
+                    pending = db_inbox.list_pending_inbox_events()
+                    self.assertTrue(any(item["event_key"] == "buyer_msg:77701" for item in pending))
+
+                    with mock.patch.object(
+                        self.events,
+                        "_handle_new_message_event",
+                        side_effect=lambda c, ev, mid: seen_messages.append((ev.message.text, ev.message.chat_id)),
+                    ):
+                        replayed = self.events.replay_pending_inbox_events(self.cardinal, app_state=self.state)
+
+                    self.assertEqual(replayed, 1)
+                    self.assertEqual(seen_messages, [("https://t.me/test_channel", 901)])
+                    self.assertEqual(db_inbox.list_pending_inbox_events(), [])
+            finally:
+                release_first.set()
+                self.events.stop_event_workers(drain=False, timeout=2.0)
+
+    def test_shutdown_drain_timeout_persists_aborted_buyer_message_to_inbox(self):
+        from src.storage import db, db_inbox
+
+        self.events.stop_event_workers(drain=False, timeout=2.0)
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        def fake_dispatch(c, event):
+            if isinstance(event, _NewOrderEvent) and event.order.id == "EV-SLOW-DRAIN":
+                first_started.set()
+                release_first.wait(timeout=3.0)
+
+        ev_block = _NewOrderEvent(SimpleNamespace(id="EV-SLOW-DRAIN", buyer_username="u1", chat_id=1))
+        buyer_msg = _NewMessageEvent(
+            SimpleNamespace(id=88802, author="u1", author_id=66, chat_id=902, text="!отмена #FP-123")
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            try:
+                with (
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(self.events, "_resolve_event_shard_key", return_value="user:drain_buyer"),
+                    mock.patch.object(self.events, "_dispatch_event_sync", side_effect=fake_dispatch),
+                ):
+                    self.events.auto_smm_handler(self.cardinal, ev_block, app_state=self.state)
+                    self.assertTrue(first_started.wait(timeout=1.5))
+                    self.events.auto_smm_handler(self.cardinal, buyer_msg, app_state=self.state)
+                    stopped = self.events.stop_event_workers(drain=True, timeout=0.05)
+                    self.assertFalse(stopped)
+
+                    pending = db_inbox.list_pending_inbox_events()
+                    self.assertTrue(any(item["event_key"] == "buyer_msg:88802" for item in pending))
+            finally:
+                release_first.set()
+                self.events.stop_event_workers(drain=False, timeout=2.0)
+
+    def test_critical_event_sqlite_failure_and_full_queue_spills_to_memory_then_replays(self):
+        import sqlite3
+
+        from src.storage import db, db_inbox
+
+        self.events.stop_event_workers(drain=False, timeout=2.0)
+        self.events.clear_memory_inbox_spill()
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        def fake_dispatch(c, event):
+            if event.order.id == "EV-SPILL-BLK":
+                first_started.set()
+                release_first.wait(timeout=3.0)
+
+        ev_block = _NewOrderEvent(SimpleNamespace(id="EV-SPILL-BLK", buyer_username="u1", chat_id=1))
+        ev_filler = _NewOrderEvent(SimpleNamespace(id="EV-SPILL-FIL", buyer_username="u1", chat_id=1))
+        ev_spill = _NewOrderEvent(
+            SimpleNamespace(
+                id="ORD-MEM-SPILL-1",
+                description="Лот тест",
+                amount=1,
+                price=150.0,
+                chat_id=701,
+                buyer_id=91,
+                buyer_username="buyer_spill",
+                status="PAID",
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            try:
+                with (
+                    mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                    mock.patch.object(self.events, "_EVENT_SHARD_QUEUE_MAXSIZE", 1),
+                    mock.patch.object(self.events, "_EVENT_CRITICAL_OVERFLOW_MAXSIZE", 0),
+                    mock.patch.object(self.events, "_EVENT_ENQUEUE_TIMEOUT_SECONDS", 0.01),
+                    mock.patch.object(self.events, "_resolve_event_shard_key", return_value="user:spill_shard"),
+                    mock.patch.object(self.events, "_dispatch_event_sync", side_effect=fake_dispatch),
+                ):
+                    self.events.auto_smm_handler(self.cardinal, ev_block, app_state=self.state)
+                    self.assertTrue(first_started.wait(timeout=1.5))
+                    self.events.auto_smm_handler(self.cardinal, ev_filler, app_state=self.state)
+
+                    with mock.patch.object(
+                        db_inbox,
+                        "enqueue_inbox_event",
+                        side_effect=sqlite3.OperationalError("database is locked"),
+                    ):
+                        self.events.auto_smm_handler(self.cardinal, ev_spill, app_state=self.state)
+
+                    release_first.set()
+                    self.assertTrue(self.events.flush_event_queue(timeout=3.0))
+                    self.assertEqual(db_inbox.list_pending_inbox_events(), [])
+
+                    with (
+                        mock.patch.object(self.events, "resolve_lot_by_description", return_value=self.lot),
+                        mock.patch.object(self.events, "load_config", return_value={"messages": {}}),
+                    ):
+                        replayed = self.events.replay_pending_inbox_events(self.cardinal, app_state=self.state)
+
+                    self.assertEqual(replayed, 1)
+                    self.assertIsNotNone(storage.get_order_data("ORD-MEM-SPILL-1"))
+                    self.assertEqual(db_inbox.list_pending_inbox_events(), [])
+            finally:
+                release_first.set()
+                self.events.stop_event_workers(drain=False, timeout=2.0)
+                self.events.clear_memory_inbox_spill()
+
+    def test_dead_letter_notifies_admin_and_requeue_recovers_event(self):
+        from src.storage import db, db_inbox
+
+        sent_alerts = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            db.init_db(str(db_path))
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.STATE, "bot", mock.MagicMock()),
+                mock.patch.object(self.events, "load_config", return_value={"notification_chat_id": 55500, "messages": {}}),
+                mock.patch.object(
+                    tg_common,
+                    "send_tg_notification",
+                    side_effect=lambda chat_id, text, **kw: sent_alerts.append((chat_id, text, kw)) or True,
+                ),
+            ):
+                db_inbox.enqueue_inbox_event(
+                    "buyer_msg:dl-1",
+                    "buyer_msg",
+                    {"id": "dl-1", "text": "https://t.me/ok", "author_id": 44, "author": "buyer", "chat_id": 808},
+                )
+                for attempt in range(db_inbox.MAX_INBOX_ATTEMPTS):
+                    status = self.events._record_inbox_failure("buyer_msg:dl-1", f"boom-{attempt}")
+                self.assertEqual(status, "dead_letter")
+                self.assertEqual(len(sent_alerts), 1)
+                self.assertEqual(sent_alerts[0][0], 55500)
+                self.assertIn("buyer_msg:dl-1", sent_alerts[0][1])
+
+                dead_items = db_inbox.list_dead_letter_inbox_events()
+                self.assertEqual(len(dead_items), 1)
+                self.assertEqual(dead_items[0]["last_error"], f"boom-{db_inbox.MAX_INBOX_ATTEMPTS - 1}")
+                self.assertEqual(db_inbox.list_pending_inbox_events(), [])
+
+                self.assertTrue(db_inbox.requeue_inbox_event("buyer_msg:dl-1"))
+                self.assertEqual(db_inbox.list_dead_letter_inbox_events(), [])
+                pending = db_inbox.list_pending_inbox_events()
+                self.assertEqual(len(pending), 1)
+                self.assertEqual(pending[0]["attempts"], 0)
+
+                seen = []
+                with mock.patch.object(
+                    self.events,
+                    "_handle_new_message_event",
+                    side_effect=lambda c, ev, mid: seen.append(ev.message.text),
+                ):
+                    replayed = self.events.replay_pending_inbox_events(self.cardinal, app_state=self.state)
+                self.assertEqual(replayed, 1)
+                self.assertEqual(seen, ["https://t.me/ok"])
+                self.assertEqual(db_inbox.list_pending_inbox_events(), [])
+
+
 
 if __name__ == "__main__":
     unittest.main()
