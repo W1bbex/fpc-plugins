@@ -1,49 +1,61 @@
-"""Plugin archive/loader installation, Hub self-update, removal, and restart helpers."""
+"""Plugin installation, download verification, rollback, and removal helpers."""
 
 from __future__ import annotations
 
 import ast
 import hashlib
 import os
-import re
 import shutil
-import sys
-import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 import requests
 
 from .core import (
-    LOADER_PLUGIN_ID_PREFIX,
-    _iter_matching_legacy_files,
-    extract_loader_owner_id,
     extract_py_plugin_metadata,
     extract_py_source_metadata,
-    is_newer_version,
     plugin_label_from_info,
     plugin_storage_key,
     sanitize_segment,
 )
 from .hub_api import (
-    _extract_json_error,
     get_funpay_identity,
     get_plugins,
     get_sys_info,
     get_telegram_identity,
     safe_json,
 )
+from .installer_loader import (
+    _ensure_install_paths_owned,
+    _ensure_loader_file_owned,
+    _LegacyMigrationError,
+    _LoaderOwnershipError,
+    archive_legacy_plugins,
+    remove_hub_stub,
+)
+from .installer_loader import (
+    clean_old_plugin as _clean_old_plugin_impl,
+)
+from .installer_loader import (
+    generate_loader as _generate_loader_impl,
+)
+from .installer_self_update import (
+    download_and_update_hub as _download_and_update_hub_impl,
+)
+from .installer_self_update import (
+    trigger_cardinal_restart,
+    validate_hub_source,
+)
+from .installer_self_update import (
+    validate_sha256 as _validate_sha256,
+)
 from .runtime import (
     API_BASE,
-    CREDITS,
-    LOADER_HEADER,
     NO_PROXY,
     PATHS,
     PLUGIN_FS_LOCK,
     SUPPORTED_PLUGIN_EXTENSIONS,
-    VERSION,
     logger,
 )
 from .runtime import (
@@ -58,27 +70,28 @@ from .storage import (
     update_data,
 )
 
-
-def remove_hub_stub(stub_path: Optional[str]) -> tuple[bool, Optional[str]]:
-    """Safely verify and delete a Hub-generated loader stub."""
-    if not stub_path or not os.path.exists(stub_path):
-        return True, None
-    try:
-        with open(stub_path, "r", encoding="utf-8") as f:
-            first_line = f.readline()
-    except OSError as exc:
-        logger.error("Failed reading stub %s: %s", stub_path, exc)
-        return False, f"Ошибка чтения лоадера: {exc}"
-
-    if LOADER_HEADER not in first_line:
-        logger.warning("Refusing to remove %s: not a W1bbex Hub loader", stub_path)
-        return False, "Файл не является лоадером хаба."
-    try:
-        os.remove(stub_path)
-        return True, None
-    except OSError as exc:
-        logger.error("Failed removing stub %s: %s", stub_path, exc)
-        return False, f"Не удалось удалить файл лоадера: {exc}"
+__all__ = [
+    "HUB_UUID",
+    "_InstallRollbackContext",
+    "_LegacyMigrationError",
+    "_LoaderOwnershipError",
+    "_ensure_install_paths_owned",
+    "_ensure_loader_file_owned",
+    "_validate_sha256",
+    "archive_legacy_plugins",
+    "clean_old_plugin",
+    "delete_plugin_files",
+    "download_and_update_hub",
+    "download_plugin",
+    "generate_loader",
+    "get_install_token",
+    "os",
+    "remove_hub_stub",
+    "requests",
+    "shutil",
+    "trigger_cardinal_restart",
+    "validate_hub_source",
+]
 
 
 def clean_old_plugin(
@@ -87,119 +100,12 @@ def clean_old_plugin(
     old_stub_path: Optional[str] = None,
 ) -> tuple[bool, Optional[str]]:
     """Remove old stub file when a plugin's stub path changes during an update."""
-    if old_stub_path is None:
-        installed = load_data().get("installed")
-        entry = installed.get(plugin_name) if isinstance(installed, dict) else None
-        old_stub_path = entry.get("stub_path") if isinstance(entry, dict) else None
-    if old_stub_path and (
-        new_stub_path is None
-        or os.path.normcase(os.path.abspath(old_stub_path)) != os.path.normcase(os.path.abspath(new_stub_path))
-    ):
-        return remove_hub_stub(old_stub_path)
-    return True, None
-
-
-class _LegacyMigrationError(RuntimeError):
-    """Raised when moving legacy plugin files into archive fails partway through."""
-
-
-def archive_legacy_plugins(
-    target_uuid: Optional[str],
-    expected_credits: Optional[str] = "@w1bbex",
-    exclude_paths: Optional[list[str]] = None,
-) -> list[tuple[str, str]]:
-    """Move manual or legacy @w1bbex plugins matching target_uuid into plugins/w1bbex/archive/.
-
-    Returns list of (original_path, archive_path) tuples for rollback safety.
-    """
-    matches = _iter_matching_legacy_files(target_uuid, expected_credits, exclude_paths)
-    if not matches:
-        return []
-
-    archive_dir = os.path.join(PATHS.plugins_dir, "w1bbex", "archive")
-    archived: list[tuple[str, str]] = []
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-
-    for filename, file_path, _meta in matches:
-        try:
-            os.makedirs(archive_dir, exist_ok=True)
-            stem, ext = os.path.splitext(filename)
-            dest = os.path.join(archive_dir, f"{stem}_{stamp}{ext}")
-            counter = 1
-            while os.path.exists(dest):
-                dest = os.path.join(archive_dir, f"{stem}_{stamp}_{counter}{ext}")
-                counter += 1
-            shutil.move(file_path, dest)
-            archived.append((file_path, dest))
-            logger.info("Archived legacy plugin %s -> %s", file_path, dest)
-        except OSError as exc:
-            logger.exception("Failed archiving legacy plugin %s", file_path)
-            for prev_orig, prev_dest in reversed(archived):
-                try:
-                    if os.path.isfile(prev_dest) and not os.path.exists(prev_orig):
-                        shutil.move(prev_dest, prev_orig)
-                except OSError:
-                    logger.warning(
-                        "Failed restoring legacy plugin %s from %s after archive abort",
-                        prev_orig,
-                        prev_dest,
-                        exc_info=True,
-                    )
-            raise _LegacyMigrationError(
-                f"Не удалось перенести старую копию плагина {filename} в архив: {exc}"
-            ) from exc
-    return archived
-
-
-class _LoaderOwnershipError(RuntimeError):
-    """Raised when target install paths belong to another or non-Hub plugin."""
-
-
-def _ensure_loader_file_owned(plugin_name: str, loader_path: str) -> None:
-    """Refuse overwriting an existing loader file unless owned by Hub for the same plugin."""
-    if not os.path.exists(loader_path):
-        return
-    if not os.path.isfile(loader_path):
-        raise _LoaderOwnershipError(
-            f"Целевой путь лоадера {os.path.basename(loader_path)} не является файлом."
-        )
-    is_hub, owner_id = extract_loader_owner_id(loader_path)
-    if not is_hub:
-        raise _LoaderOwnershipError(
-            f"Файл {os.path.basename(loader_path)} уже существует и не управляется W1bbex Hub."
-        )
-    if owner_id is not None and owner_id != plugin_name:
-        raise _LoaderOwnershipError(
-            f"Лоадер {os.path.basename(loader_path)} уже занят другим плагином ({owner_id})."
-        )
-
-
-def _ensure_install_paths_owned(
-    plugin_name: str,
-    expected_loader_path: str,
-    plugin_dir: str,
-    installed_map: dict[str, Any],
-) -> None:
-    """Verify loader stub and binary directory do not collide with foreign or other plugins."""
-    norm_loader = os.path.normcase(os.path.abspath(expected_loader_path))
-    norm_dir = os.path.normcase(os.path.abspath(plugin_dir))
-    if isinstance(installed_map, dict):
-        for other_id, other_entry in installed_map.items():
-            if other_id == plugin_name or not isinstance(other_entry, dict):
-                continue
-            other_stub = other_entry.get("stub_path")
-            if isinstance(other_stub, str) and other_stub:
-                if os.path.normcase(os.path.abspath(other_stub)) == norm_loader:
-                    raise _LoaderOwnershipError(
-                        f"Путь лоадера {os.path.basename(expected_loader_path)} занят плагином '{other_id}'."
-                    )
-            other_dir = other_entry.get("bin_dir")
-            if isinstance(other_dir, str) and other_dir:
-                if os.path.normcase(os.path.abspath(other_dir)) == norm_dir:
-                    raise _LoaderOwnershipError(
-                        f"Каталог {os.path.basename(plugin_dir)} занят плагином '{other_id}'."
-                    )
-    _ensure_loader_file_owned(plugin_name, expected_loader_path)
+    return _clean_old_plugin_impl(
+        plugin_name,
+        new_stub_path=new_stub_path,
+        old_stub_path=old_stub_path,
+        remove_stub_fn=remove_hub_stub,
+    )
 
 
 def generate_loader(
@@ -214,86 +120,33 @@ def generate_loader(
     expected_uuid: Optional[str] = None,
 ) -> str:
     """Generate and atomically write the Cardinal loader stub for a plugin binary."""
-    storage_key = plugin_storage_key(plugin_name)
-    effective_stem = sanitize_segment(loader_stem or f"w1bbex_{storage_key}", "plugin")
-    safe_folder = sanitize_segment(folder_name, "plugin_build")
-    safe_target = os.path.basename(target_filename) if target_filename else ""
-    loader_path = os.path.join(PATHS.plugins_dir, f"{effective_stem}.py")
-    _ensure_loader_file_owned(plugin_name, loader_path)
-    mod_symbol = f"w1bbex_plugin_{storage_key}"
-    clean_expected_uuid = str(expected_uuid or "").strip() or None
-    fallback_uuid = str(
-        uuid.UUID(
-            bytes=hashlib.sha256(f"w1bbex:{plugin_name}".encode("utf-8")).digest()[:16],
-            version=4,
-        )
+    return _generate_loader_impl(
+        plugin_name,
+        plugin_label,
+        folder_name,
+        api_name,
+        api_version,
+        api_desc,
+        target_filename=target_filename,
+        loader_stem=loader_stem,
+        expected_uuid=expected_uuid,
+        write_bytes_fn=atomic_write_bytes,
     )
-    loader_code = (
-        f"{LOADER_HEADER}\n"
-        f"{LOADER_PLUGIN_ID_PREFIX} {plugin_name}\n"
-        "import os\n"
-        "import sys\n"
-        "import importlib.util\n\n"
-        f"base_dir = os.path.join(os.path.dirname(__file__), 'w1bbex', {repr(safe_folder)})\n"
-        "pyd_path = None\n"
-        "if os.path.exists(base_dir):\n"
-        f"    _preferred = os.path.join(base_dir, {repr(safe_target)}) if {repr(safe_target)} else ''\n"
-        "    if _preferred and os.path.isfile(_preferred):\n"
-        "        pyd_path = _preferred\n"
-        "    else:\n"
-        "        for _exts in (('.pyd', '.so'), ('.py',)):\n"
-        "            for fname in sorted(os.listdir(base_dir)):\n"
-        "                if fname.endswith(_exts):\n"
-        "                    pyd_path = os.path.join(base_dir, fname)\n"
-        "                    break\n"
-        "            if pyd_path:\n"
-        "                break\n\n"
-        "if not pyd_path:\n"
-        "    raise ImportError('Бинарный файл плагина не найден!')\n\n"
-        f"_fallback_mod_symbol = {repr(mod_symbol)}\n"
-        "_ext_mod_name = os.path.basename(pyd_path).split('.', 1)[0]\n"
-        "_is_native = pyd_path.lower().endswith(('.pyd', '.so'))\n"
-        "_primary_symbol = (\n"
-        "    _ext_mod_name\n"
-        "    if (_is_native and _ext_mod_name and _ext_mod_name.isidentifier())\n"
-        "    else _fallback_mod_symbol\n"
-        ")\n"
-        "_candidate_symbols = [_primary_symbol]\n"
-        "if _fallback_mod_symbol != _primary_symbol:\n"
-        "    _candidate_symbols.append(_fallback_mod_symbol)\n"
-        "module = None\n"
-        "for _idx, _sym in enumerate(_candidate_symbols):\n"
-        "    spec = importlib.util.spec_from_file_location(_sym, pyd_path)\n"
-        "    if spec is None or spec.loader is None:\n"
-        "        raise ImportError(f'Не удалось создать загрузчик для {pyd_path}')\n"
-        "    _mod = importlib.util.module_from_spec(spec)\n"
-        "    sys.modules[spec.name] = _mod\n"
-        "    try:\n"
-        "        spec.loader.exec_module(_mod)\n"
-        "        module = _mod\n"
-        "        break\n"
-        "    except ImportError:\n"
-        "        sys.modules.pop(spec.name, None)\n"
-        "        if _idx + 1 >= len(_candidate_symbols):\n"
-        "            raise\n"
-        "    except Exception:\n"
-        "        sys.modules.pop(spec.name, None)\n"
-        "        raise\n\n"
-        "for name in dir(module):\n"
-        "    if not name.startswith('__'):\n"
-        "        globals()[name] = getattr(module, name)\n\n"
-        f"NAME = {repr(api_name)}\n"
-        f"VERSION = {repr(api_version)}\n"
-        f"DESCRIPTION = {repr(api_desc)}\n"
-        f"CREDITS = getattr(module, 'CREDITS', {repr(CREDITS)})\n"
-        f"_EXPECTED_UUID = {repr(clean_expected_uuid)}\n"
-        f"_FALLBACK_UUID = {repr(fallback_uuid)}\n"
-        "UUID = getattr(module, 'UUID', None) or _EXPECTED_UUID or _FALLBACK_UUID\n"
-        "SETTINGS_PAGE = getattr(module, 'SETTINGS_PAGE', False)\n"
-        "BIND_TO_DELETE = getattr(module, 'BIND_TO_DELETE', None)\n"
+
+
+def download_and_update_hub(
+    target_path: Optional[str] = None,
+    *,
+    force: bool = False,
+    confirmed_version: Optional[str] = None,
+) -> tuple[bool, str]:
+    """Download latest W1bbexHub.py, validate syntax/metadata, and write atomically."""
+    return _download_and_update_hub_impl(
+        target_path,
+        force=force,
+        confirmed_version=confirmed_version,
+        write_bytes_fn=atomic_write_bytes,
     )
-    atomic_write_bytes(loader_path, loader_code.encode("utf-8"))
-    return loader_path
 
 
 @dataclass
@@ -434,31 +287,10 @@ def _resolve_download_filename(plugin_name: str, raw_filename: Optional[str]) ->
     return f"{sanitize_segment(base_filename[:-len(ext)], plugin_name)}{ext.lower()}"
 
 
-def _validate_sha256(
-    content: bytes,
-    expected_sha: Optional[str],
-    *,
-    missing_msg: str,
-    mismatch_msg: str,
-) -> Optional[str]:
-    """Require a valid 64-hex SHA-256 digest and fail closed on missing or mismatched values."""
-    if not isinstance(expected_sha, str):
-        return missing_msg
-    normalized = expected_sha.strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", normalized):
-        return missing_msg
-    actual_sha = hashlib.sha256(content).hexdigest().lower()
-    if actual_sha != normalized:
-        return mismatch_msg
-    return None
-
-
-def _verify_downloaded_content(
+def _verify_download_sha256(
     resp: requests.Response,
-    filename: str,
     plugin_info: Optional[dict[str, Any]],
-) -> tuple[Optional[str], dict[str, Any]]:
-    """Validate SHA-256, catalog consistency, and Python metadata for a downloaded payload."""
+) -> Optional[str]:
     header_sha = resp.headers.get("X-File-SHA256") or resp.headers.get("X-SHA256")
     catalog_sha = plugin_info.get("sha256") if isinstance(plugin_info, dict) else None
     if (
@@ -468,53 +300,71 @@ def _verify_downloaded_content(
         and catalog_sha.strip()
         and header_sha.strip().lower() != catalog_sha.strip().lower()
     ):
-        return (
-            "Контрольная сумма ответа сервера не совпадает с каталогом. Обновите каталог и повторите установку.",
-            {},
-        )
-
-    expected_sha = header_sha or catalog_sha
-    sha_error = _validate_sha256(
+        return "Контрольная сумма ответа сервера не совпадает с каталогом. Обновите каталог и повторите установку."
+    return _validate_sha256(
         resp.content,
-        expected_sha,
+        header_sha or catalog_sha,
         missing_msg="Сервер не передал корректную контрольную сумму (SHA-256) файла сборки.",
         mismatch_msg="Контрольная сумма (SHA-256) загруженного файла не совпадает.",
     )
-    if sha_error:
-        return sha_error, {}
 
-    extracted_meta: dict[str, Any] = {}
-    if filename.lower().endswith(".py"):
-        try:
-            source_text = resp.content.decode("utf-8")
-            ast.parse(source_text, filename=filename)
-            extracted_meta = extract_py_source_metadata(source_text, filename=filename)
-        except UnicodeDecodeError:
-            return "Загруженный .py файл поврежден (некорректная кодировка UTF-8).", {}
-        except SyntaxError as exc:
-            return f"Загруженный .py файл содержит синтаксическую ошибку (строка {exc.lineno}).", {}
 
+def _parse_python_payload_meta(content: bytes, filename: str) -> tuple[Optional[str], dict[str, Any]]:
+    if not filename.lower().endswith(".py"):
+        return None, {}
+    try:
+        source_text = content.decode("utf-8")
+        ast.parse(source_text, filename=filename)
+        return None, extract_py_source_metadata(source_text, filename=filename)
+    except UnicodeDecodeError:
+        return "Загруженный .py файл поврежден (некорректная кодировка UTF-8).", {}
+    except SyntaxError as exc:
+        return f"Загруженный .py файл содержит синтаксическую ошибку (строка {exc.lineno}).", {}
+
+
+def _verify_download_uuid_and_version(
+    resp: requests.Response,
+    plugin_info: Optional[dict[str, Any]],
+    extracted_meta: dict[str, Any],
+) -> Optional[str]:
     catalog_uuid = str((plugin_info or {}).get("uuid") or "").strip()
     actual_uuid = str(extracted_meta.get("uuid") or "").strip()
     if catalog_uuid and actual_uuid and actual_uuid.lower() != catalog_uuid.lower():
-        return "UUID загруженного плагина не совпадает с записью каталога.", {}
+        return "UUID загруженного плагина не совпадает с записью каталога."
 
     header_ver = str(resp.headers.get("X-Plugin-Version") or resp.headers.get("X-Version") or "").strip()
     source_ver = str(extracted_meta.get("version") or "").strip()
     if header_ver and source_ver and header_ver.lstrip("vV") != source_ver.lstrip("vV"):
-        return "Версия в Python-бандле расходится с метаданными загрузки.", {}
+        return "Версия в Python-бандле расходится с метаданными загрузки."
     actual_ver = source_ver or header_ver
     catalog_ver = str((plugin_info or {}).get("latest_version") or "").strip()
-    if catalog_ver and actual_ver:
-        if actual_ver.lstrip("vV") != catalog_ver.lstrip("vV"):
-            return (
-                f"Версия загруженной сборки ({actual_ver}) не совпадает с версией в каталоге ({catalog_ver}). "
-                "Обновите каталог и повторите установку.",
-                {},
-            )
-
+    if catalog_ver and actual_ver and actual_ver.lstrip("vV") != catalog_ver.lstrip("vV"):
+        return (
+            f"Версия загруженной сборки ({actual_ver}) не совпадает с версией в каталоге ({catalog_ver}). "
+            "Обновите каталог и повторите установку."
+        )
     if actual_ver:
         extracted_meta["version"] = actual_ver
+    return None
+
+
+def _verify_downloaded_content(
+    resp: requests.Response,
+    filename: str,
+    plugin_info: Optional[dict[str, Any]],
+) -> tuple[Optional[str], dict[str, Any]]:
+    """Validate SHA-256, catalog consistency, and Python metadata for a downloaded payload."""
+    sha_err = _verify_download_sha256(resp, plugin_info)
+    if sha_err:
+        return sha_err, {}
+
+    parse_err, extracted_meta = _parse_python_payload_meta(resp.content, filename)
+    if parse_err:
+        return parse_err, {}
+
+    meta_err = _verify_download_uuid_and_version(resp, plugin_info, extracted_meta)
+    if meta_err:
+        return meta_err, {}
     return None, extracted_meta
 
 
@@ -543,8 +393,7 @@ def _resolve_target_paths_and_meta(
         if plugin_info
         else "Загружено через W1bbex Hub"
     )
-    loader_stem = f"w1bbex_{storage_key}"
-    expected_loader_path = os.path.join(PATHS.plugins_dir, f"{loader_stem}.py")
+    expected_loader_path = os.path.join(PATHS.plugins_dir, f"w1bbex_{storage_key}.py")
     return plugin_label, version, folder_name, plugin_dir, save_path, api_name, api_desc, expected_loader_path
 
 
@@ -658,6 +507,35 @@ def get_install_token(entry: Optional[dict[str, Any]]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
 
+def _cleanup_previous_installation(
+    plugin_name: str,
+    loader_path: str,
+    plugin_dir: str,
+    old_stub: Any,
+    old_bin_dir: Any,
+) -> str:
+    # Post-commit cleanup of old installation artifacts must never trigger rollback of the new build.
+    warning = ""
+    old_stub_removed = False
+    try:
+        old_stub_removed, error = clean_old_plugin(plugin_name, new_stub_path=loader_path, old_stub_path=old_stub)
+        if not old_stub_removed:
+            warning = " Прежний лоадер и его сборка остались на диске."
+            logger.warning("Previous loader remains after upgrade: %s", error)
+    except OSError:
+        warning = " Прежний лоадер и его сборка остались на диске."
+        logger.warning("Failed removing previous loader stub %s after upgrade", old_stub, exc_info=True)
+    if old_stub_removed and old_bin_dir and os.path.normcase(os.path.abspath(old_bin_dir)) != os.path.normcase(
+        os.path.abspath(plugin_dir)
+    ):
+        try:
+            queue_pending_deletion(old_bin_dir)
+        except OSError:
+            warning = " Не удалось поставить прежнюю сборку в очередь удаления."
+            logger.warning("Failed queuing previous plugin dir %s for deletion", old_bin_dir, exc_info=True)
+    return warning
+
+
 def _commit_installed_plugin(
     resp_content: bytes,
     save_path: str,
@@ -684,14 +562,12 @@ def _commit_installed_plugin(
         old_stub = old_entry.get("stub_path")
 
         _ensure_install_paths_owned(plugin_name, ctx.expected_loader_path, plugin_dir, installed_map)
-
         _capture_rollback_snapshots(save_path, ctx)
 
         atomic_write_bytes(save_path, resp_content)
         ctx.wrote_save = True
 
         _stage_candidate_binaries(plugin_dir, save_path, ctx)
-
         loader_path = _archive_and_generate_loader(
             save_path,
             filename,
@@ -706,17 +582,8 @@ def _commit_installed_plugin(
         )
 
         ctx.plugin_name = plugin_name
-        ctx.prev_installed_entry = dict(old_entry) if isinstance(old_entry, dict) and old_entry else None
-
-        _persist_installed_record(
-            plugin_name,
-            plugin_label,
-            version,
-            loader_path,
-            plugin_dir,
-            plugin_info,
-            old_entry,
-        )
+        ctx.prev_installed_entry = dict(old_entry) if old_entry else None
+        _persist_installed_record(plugin_name, plugin_label, version, loader_path, plugin_dir, plugin_info, old_entry)
         ctx.persisted_installed = True
 
         try:
@@ -724,26 +591,18 @@ def _commit_installed_plugin(
         except OSError:
             logger.warning("Failed clearing pending deletion for %s", plugin_dir, exc_info=True)
 
-        # Post-commit cleanup of old installation artifacts must never trigger rollback of the new build.
-        warning = ""
-        old_stub_removed = False
-        try:
-            old_stub_removed, error = clean_old_plugin(plugin_name, new_stub_path=loader_path, old_stub_path=old_stub)
-            if not old_stub_removed:
-                warning = " Прежний лоадер и его сборка остались на диске."
-                logger.warning("Previous loader remains after upgrade: %s", error)
-        except OSError:
-            warning = " Прежний лоадер и его сборка остались на диске."
-            logger.warning("Failed removing previous loader stub %s after upgrade", old_stub, exc_info=True)
-        if old_stub_removed and old_bin_dir and os.path.normcase(os.path.abspath(old_bin_dir)) != os.path.normcase(
-            os.path.abspath(plugin_dir)
-        ):
-            try:
-                queue_pending_deletion(old_bin_dir)
-            except OSError:
-                warning = " Не удалось поставить прежнюю сборку в очередь удаления."
-                logger.warning("Failed queuing previous plugin dir %s for deletion", old_bin_dir, exc_info=True)
-        return warning
+        return _cleanup_previous_installation(plugin_name, loader_path, plugin_dir, old_stub, old_bin_dir)
+
+
+def _format_install_error(plugin_name: str, exc: Exception) -> str:
+    if isinstance(exc, (_LoaderOwnershipError, _LegacyMigrationError)):
+        logger.warning("Refused plugin install %s: %s", plugin_name, exc)
+        return str(exc)
+    if isinstance(exc, PermissionError):
+        logger.exception("Plugin binary locked during reinstall of %s", plugin_name)
+        return "Файл плагина занят процессом. Удалите плагин в Hub, выполните /restart и установите снова."
+    logger.exception("Failed saving plugin %s", plugin_name)
+    return f"Ошибка сохранения файлов на диск: {exc}"
 
 
 def download_plugin(
@@ -763,6 +622,7 @@ def download_plugin(
     )
     if confirmed_version is not None and confirmed_version != expected_version:
         return False, "Версия в каталоге изменилась. Откройте карточку и подтвердите обновление."
+
     resp, err = _fetch_download_response(
         cardinal,
         plugin_name,
@@ -773,9 +633,7 @@ def download_plugin(
     if err or resp is None:
         return False, err or "Ошибка загрузки плагина"
 
-    raw_filename = resp.headers.get("X-Filename", f"{plugin_name}_Release.py")
-    filename = _resolve_download_filename(plugin_name, raw_filename)
-
+    filename = _resolve_download_filename(plugin_name, resp.headers.get("X-Filename", f"{plugin_name}_Release.py"))
     installed_map = load_data().get("installed")
     old_entry = installed_map.get(plugin_name) if isinstance(installed_map, dict) else {}
     if not isinstance(old_entry, dict):
@@ -806,7 +664,6 @@ def download_plugin(
     )
 
     ctx = _InstallRollbackContext(save_path=save_path, expected_loader_path=expected_loader_path)
-
     try:
         cleanup_warning = _commit_installed_plugin(
             resp.content,
@@ -826,125 +683,11 @@ def download_plugin(
         ctx.rollback()
         if not isinstance(exc, Exception):
             raise
-        if isinstance(exc, (_LoaderOwnershipError, _LegacyMigrationError)):
-            logger.warning("Refused plugin install %s: %s", plugin_name, exc)
-            return False, str(exc)
-        if isinstance(exc, PermissionError):
-            logger.exception("Plugin binary locked during reinstall of %s", plugin_name)
-            return (
-                False,
-                "Файл плагина занят процессом. Удалите плагин в Hub, выполните /restart и установите снова.",
-            )
-        logger.exception("Failed saving plugin %s", plugin_name)
-        return False, f"Ошибка сохранения файлов на диск: {exc}"
+        return False, _format_install_error(plugin_name, exc)
 
     archived_names = [os.path.basename(orig) for orig, _ in ctx.archived_legacy_pairs]
-    archived_note = (
-        f" В архив (plugins/w1bbex/archive): {', '.join(archived_names)}."
-        if archived_names
-        else ""
-    )
+    archived_note = f" В архив (plugins/w1bbex/archive): {', '.join(archived_names)}." if archived_names else ""
     return True, f"Плагин {plugin_label} (версия {version}) успешно скачан и установлен.{archived_note}{cleanup_warning}"
-
-
-def validate_hub_source(raw_bytes: bytes, content_type: str = "") -> tuple[bool, str]:
-    """Verify downloaded W1bbexHub.py payload is valid Python with Cardinal metadata."""
-    try:
-        source_text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        return False, "Полученный файл поврежден (некорректная кодировка UTF-8)."
-
-    stripped = source_text.lstrip()
-    if "application/json" in content_type.lower() or stripped.startswith("{"):
-        err_msg = _extract_json_error(stripped)
-        if err_msg or "application/json" in content_type.lower():
-            return False, err_msg or "Сервер вернул JSON вместо файла плагина."
-
-    try:
-        tree = ast.parse(source_text)
-    except SyntaxError as exc:
-        return False, f"Получен поврежденный Python-файл: {exc.msg}"
-
-    assigned: dict[str, Optional[str]] = {}
-    for node in tree.body:
-        val: Optional[str] = None
-        if isinstance(node, ast.Assign):
-            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-                val = node.value.value.strip()
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    assigned[target.id] = val
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-                val = node.value.value.strip()
-            assigned[node.target.id] = val
-
-    if not {"VERSION", "UUID", "BIND_TO_PRE_INIT"}.issubset(assigned):
-        return False, "Скачанный файл не содержит обязательных метаданных W1bbex Hub."
-    if (assigned.get("UUID") or "").strip().lower() != HUB_UUID.strip().lower():
-        return False, "UUID скачанного файла не совпадает с W1bbex Hub."
-    return True, ""
-
-
-def download_and_update_hub(
-    target_path: Optional[str] = None, *, force: bool = False, confirmed_version: Optional[str] = None
-) -> tuple[bool, str]:
-    """Download latest W1bbexHub.py, validate syntax/metadata, and write atomically."""
-    try:
-        resp = requests.get(f"{API_BASE}/download_client", timeout=15, proxies=NO_PROXY)
-    except requests.RequestException as exc:
-        logger.error("Hub self-update network error: %s", exc)
-        return False, "Ошибка сети при скачивании обновления Hub."
-
-    if resp.status_code != 200:
-        err_json = safe_json(resp)
-        err_msg = err_json.get("error") if err_json else f"HTTP {resp.status_code}"
-        return False, f"Ошибка скачивания: {err_msg}"
-
-    expected_sha = resp.headers.get("X-File-SHA256") or resp.headers.get("X-SHA256")
-    sha_error = _validate_sha256(
-        resp.content,
-        expected_sha,
-        missing_msg="Сервер не передал корректную контрольную сумму (SHA-256) файла обновления Hub.",
-        mismatch_msg="Контрольная сумма (SHA-256) файла обновления Hub не совпадает.",
-    )
-    if sha_error:
-        return False, sha_error
-
-    ok, reason = validate_hub_source(resp.content, resp.headers.get("Content-Type", ""))
-    if not ok:
-        return False, reason
-
-    new_version: Optional[str] = None
-    try:
-        source_tree = ast.parse(resp.content.decode("utf-8", errors="replace"))
-        for node in source_tree.body:
-            target_name: Optional[str] = None
-            val_node: Optional[ast.AST] = None
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                target_name = node.targets[0].id
-                val_node = node.value
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                target_name = node.target.id
-                val_node = node.value
-            if target_name == "VERSION" and isinstance(val_node, ast.Constant) and isinstance(val_node.value, str):
-                new_version = val_node.value.strip()
-                break
-    except Exception:
-        new_version = None
-
-    if confirmed_version is not None and (new_version or "").lstrip("vV") != confirmed_version.lstrip("vV"):
-        return False, "Версия Hub изменилась. Снова откройте описание релиза и подтвердите обновление."
-    if not force and new_version and is_newer_version(VERSION, new_version):
-        return False, f"Скачанная версия Hub ({new_version}) старее текущей ({VERSION})."
-
-    dest = os.path.abspath(target_path or PATHS.hub_file)
-    try:
-        atomic_write_bytes(dest, resp.content)
-    except OSError as exc:
-        logger.exception("Failed writing Hub update: %s", exc)
-        return False, "Ошибка записи файла обновления на диск."
-    return True, "W1bbex HUB успешно обновлен!"
 
 
 def _rollback_delete_files(
@@ -964,6 +707,64 @@ def _rollback_delete_files(
             atomic_write_bytes(stub_path, stub_bytes)
         except OSError:
             logger.warning("Rollback failed restoring loader stub %s", stub_path, exc_info=True)
+
+
+def _read_stub_snapshot(stub_path_str: Optional[str]) -> Optional[bytes]:
+    if not stub_path_str or not os.path.isfile(stub_path_str):
+        return None
+    try:
+        with open(stub_path_str, "rb") as sf:
+            return sf.read()
+    except OSError:
+        return None
+
+
+def _build_staged_bin_paths(bin_dir_str: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    if not bin_dir_str or not os.path.exists(bin_dir_str) or not _is_within_managed_plugins_dir(bin_dir_str):
+        return None, None
+    abs_bin = os.path.abspath(bin_dir_str)
+    candidate_stage = os.path.join(
+        os.path.dirname(abs_bin),
+        f".del_{os.path.basename(abs_bin)}_{uuid.uuid4().hex[:8]}",
+    )
+    return abs_bin, candidate_stage
+
+
+def _finalize_deferred_bin_deletion(delete_target: Optional[str]) -> tuple[bool, bool]:
+    if not delete_target:
+        return False, False
+    try:
+        locked = queue_pending_deletion(delete_target)
+        return locked, (not locked and os.path.exists(delete_target))
+    except OSError:
+        logger.warning("Failed queuing deletion for %s after config update", delete_target, exc_info=True)
+        return False, True
+
+
+def _build_delete_result(
+    plugin_name: str,
+    info: dict[str, Any],
+    stub_path: Any,
+    bin_dir: Any,
+    delete_target: Optional[str],
+    locked: bool,
+    cleanup_failed: bool,
+    keys: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "plugin_id": plugin_name,
+        "plugin_name": str(info.get("name") or plugin_name),
+        "version": str(info.get("version") or ""),
+        "stub_path": str(stub_path or ""),
+        "stub_name": os.path.basename(str(stub_path)) if stub_path else "",
+        "bin_dir": str(bin_dir or ""),
+        "bin_dir_name": os.path.basename(str(bin_dir)) if bin_dir else "",
+        "bin_deferred": locked,
+        "bin_cleanup_failed": cleanup_failed,
+        "remaining_bin_dir": delete_target if locked or cleanup_failed else "",
+        "kept_key": bool(keys.get(plugin_name)),
+    }
 
 
 def delete_plugin_files(plugin_name: str, *, expected_token: Optional[str] = None) -> dict[str, Any]:
@@ -991,22 +792,8 @@ def delete_plugin_files(plugin_name: str, *, expected_token: Optional[str] = Non
         stub_path_str: Optional[str] = stub_path if isinstance(stub_path, str) and stub_path else None
         bin_dir_str: Optional[str] = bin_dir if isinstance(bin_dir, str) and bin_dir else None
 
-        stub_bytes: Optional[bytes] = None
-        if stub_path_str and os.path.isfile(stub_path_str):
-            try:
-                with open(stub_path_str, "rb") as sf:
-                    stub_bytes = sf.read()
-            except OSError:
-                stub_bytes = None
-
-        abs_bin: Optional[str] = None
-        candidate_stage: Optional[str] = None
-        if bin_dir_str and os.path.exists(bin_dir_str) and _is_within_managed_plugins_dir(bin_dir_str):
-            abs_bin = os.path.abspath(bin_dir_str)
-            candidate_stage = os.path.join(
-                os.path.dirname(abs_bin),
-                f".del_{os.path.basename(abs_bin)}_{uuid.uuid4().hex[:8]}",
-            )
+        stub_bytes = _read_stub_snapshot(stub_path_str)
+        abs_bin, candidate_stage = _build_staged_bin_paths(bin_dir_str)
 
         staged_bin_dir: Optional[str] = None
         try:
@@ -1031,58 +818,8 @@ def delete_plugin_files(plugin_name: str, *, expected_token: Optional[str] = Non
             )
             raise
 
-        locked = False
-        cleanup_failed = False
-        delete_target = staged_bin_dir or (bin_dir if isinstance(bin_dir, str) and bin_dir and os.path.exists(bin_dir) else None)
-        if delete_target:
-            try:
-                locked = queue_pending_deletion(delete_target)
-                cleanup_failed = not locked and os.path.exists(delete_target)
-            except OSError:
-                logger.warning("Failed queuing deletion for %s after config update", delete_target, exc_info=True)
-                cleanup_failed = True
-
-        return {
-            "ok": True,
-            "plugin_id": plugin_name,
-            "plugin_name": str(info.get("name") or plugin_name),
-            "version": str(info.get("version") or ""),
-            "stub_path": str(stub_path or ""),
-            "stub_name": os.path.basename(str(stub_path)) if stub_path else "",
-            "bin_dir": str(bin_dir or ""),
-            "bin_dir_name": os.path.basename(str(bin_dir)) if bin_dir else "",
-            "bin_deferred": locked,
-            "bin_cleanup_failed": cleanup_failed,
-            "remaining_bin_dir": delete_target if locked or cleanup_failed else "",
-            "kept_key": bool(keys.get(plugin_name)),
-        }
-
-
-def trigger_cardinal_restart(
-    delay_seconds: float = 0.35,
-    restart_fn: Optional[Callable[[], Any]] = None,
-) -> threading.Timer:
-    """Schedule Cardinal process restart slightly after HTTP/Telegram acknowledgement completes."""
-    target_fn: Callable[[], Any]
-    if restart_fn is None:
-        try:
-            from Utils.cardinal_tools import restart_program  # type: ignore[import-not-found]
-            target_fn = restart_program
-        except Exception:
-            def _fallback_restart() -> Any:
-                return os.execl(sys.executable, sys.executable, *sys.argv)
-
-            target_fn = _fallback_restart
-    else:
-        target_fn = restart_fn
-
-    def _run_restart() -> None:
-        try:
-            target_fn()
-        except Exception:
-            logger.exception("Failed restarting Cardinal")
-
-    timer = threading.Timer(delay_seconds, _run_restart)
-    timer.daemon = True
-    timer.start()
-    return timer
+        delete_target = staged_bin_dir or (bin_dir_str if bin_dir_str and os.path.exists(bin_dir_str) else None)
+        locked, cleanup_failed = _finalize_deferred_bin_deletion(delete_target)
+        return _build_delete_result(
+            plugin_name, info, stub_path, bin_dir, delete_target, locked, cleanup_failed, keys
+        )

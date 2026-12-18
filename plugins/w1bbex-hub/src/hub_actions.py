@@ -99,6 +99,34 @@ class HubActions:
             except Exception:
                 logger.debug("Could not delete prompt message %s", prompt_msg_id, exc_info=True)
 
+    def _reprompt_key_input(
+        self,
+        chat_id: int,
+        user_id: int,
+        orig_callback: CallbackQuery,
+        retry_msg: Any,
+        fallback_msg: Message,
+    ) -> None:
+        self._hub._set_hub_state(
+            chat_id,
+            getattr(retry_msg, "id", getattr(fallback_msg, "id", 0)),
+            user_id,
+            self._hub.STATE_AWAIT_KEY,
+            {"callback": orig_callback, "prompt_msg_id": getattr(retry_msg, "id", None)},
+        )
+
+    def _match_plugin_by_key_prefix(self, key: str) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+        local_raw = load_data().get("installed")
+        local = local_raw if isinstance(local_raw, dict) else {}
+        plugins = merge_local_plugins(hub_api.get_plugins(), local)
+        candidates = sorted(
+            (p for p in plugins if p.get("prefix")),
+            key=lambda p: len(str(p.get("prefix", ""))),
+            reverse=True,
+        )
+        matched = next((p for p in candidates if key.upper().startswith(str(p["prefix"]).upper())), None)
+        return matched, plugins
+
     def _process_key_input(
         self,
         message: Message,
@@ -128,33 +156,15 @@ class HubActions:
                 text, kb = self._hub._main_content(message.from_user)
                 self._hub._send_html(chat_id, text, reply_markup=kb)
 
-            self._hub._safe_refresh_callback_screen(
-                orig_callback,
-                self._hub.main_menu,
-                _send_fresh,
-            )
+            self._hub._safe_refresh_callback_screen(orig_callback, self._hub.main_menu, _send_fresh)
             return
         if not key:
             self._delete_prompt_message(chat_id, prompt_msg_id)
             retry_msg = self._hub.bot.reply_to(message, "Пустой ключ. Попробуйте еще раз или отправьте 'отмена'.")
-            self._hub._set_hub_state(
-                chat_id,
-                getattr(retry_msg, "id", getattr(message, "id", 0)),
-                user_id,
-                self._hub.STATE_AWAIT_KEY,
-                {"callback": orig_callback, "prompt_msg_id": getattr(retry_msg, "id", None)},
-            )
+            self._reprompt_key_input(chat_id, user_id, orig_callback, retry_msg, message)
             return
 
-        local_raw = load_data().get("installed")
-        local = local_raw if isinstance(local_raw, dict) else {}
-        plugins = merge_local_plugins(hub_api.get_plugins(), local)
-        candidates = sorted(
-            (p for p in plugins if p.get("prefix")),
-            key=lambda p: len(str(p.get("prefix", ""))),
-            reverse=True,
-        )
-        matched = next((p for p in candidates if key.upper().startswith(str(p["prefix"]).upper())), None)
+        matched, plugins = self._match_plugin_by_key_prefix(key)
         if not matched:
             self._delete_prompt_message(chat_id, prompt_msg_id)
             prefixes = "".join(
@@ -162,21 +172,13 @@ class HubActions:
                 for p in plugins
                 if p.get("prefix")
             )
-            retry_msg = self._hub._reply_html(
-                message,
-                (
-                    f"<b>Не удалось определить плагин</b>\nПроверьте префикс ключа:\n{prefixes}"
-                    if prefixes
-                    else "Каталог недоступен · повторите ввод позже или отправьте «отмена»"
-                ),
+            prompt_text = (
+                f"<b>Не удалось определить плагин</b>\nПроверьте префикс ключа:\n{prefixes}"
+                if prefixes
+                else "Каталог недоступен · повторите ввод позже или отправьте «отмена»"
             )
-            self._hub._set_hub_state(
-                chat_id,
-                getattr(retry_msg, "id", getattr(message, "id", 0)),
-                user_id,
-                self._hub.STATE_AWAIT_KEY,
-                {"callback": orig_callback, "prompt_msg_id": getattr(retry_msg, "id", None)},
-            )
+            retry_msg = self._hub._reply_html(message, prompt_text)
+            self._reprompt_key_input(chat_id, user_id, orig_callback, retry_msg, message)
             return
 
         self._hub._clear_hub_state(chat_id, user_id)
@@ -192,6 +194,27 @@ class HubActions:
 
         text, kb = render_key_activated(plugin_name, plugin_label, key)
         self._hub._reply_html(message, text, reply_markup=kb)
+
+    @staticmethod
+    def _record_install_restart_marker(
+        chat_id: Any,
+        plugin_name: str,
+        plugin_label: str,
+        plugin_info: Optional[dict[str, Any]],
+        was_installed: bool,
+    ) -> None:
+        after_installed = load_data().get("installed")
+        after_entry = after_installed.get(plugin_name) if isinstance(after_installed, dict) else None
+        if not isinstance(after_entry, dict):
+            after_entry = {}
+        _save_restart_marker(
+            action="update" if was_installed else "install",
+            chat_id=chat_id,
+            plugin_id=plugin_name,
+            plugin_name=plugin_label,
+            target_version=str(after_entry.get("version") or (plugin_info or {}).get("latest_version") or ""),
+            expected_uuid=str((plugin_info or {}).get("uuid") or ""),
+        )
 
     def _run_install_plugin(
         self,
@@ -238,17 +261,8 @@ class HubActions:
             version_kwargs = {"confirmed_version": confirmed_version} if confirmed_version is not None else {}
             success, msg = installer.download_plugin(self._hub.cardinal, plugin_name, key, c.from_user, **version_kwargs)
             if success:
-                after_installed = load_data().get("installed")
-                after_entry = after_installed.get(plugin_name) if isinstance(after_installed, dict) else None
-                if not isinstance(after_entry, dict):
-                    after_entry = {}
-                _save_restart_marker(
-                    action="update" if was_installed else "install",
-                    chat_id=msg_obj.chat.id,
-                    plugin_id=plugin_name,
-                    plugin_name=plugin_label,
-                    target_version=str(after_entry.get("version") or (plugin_info or {}).get("latest_version") or ""),
-                    expected_uuid=str((plugin_info or {}).get("uuid") or ""),
+                self._record_install_restart_marker(
+                    msg_obj.chat.id, plugin_name, plugin_label, plugin_info, was_installed
                 )
 
             text, kb = render_install_result(
@@ -343,6 +357,30 @@ class HubActions:
         self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb, disable_web_page_preview=True)
         return None
 
+    def _render_trial_error_card(
+        self,
+        c: CallbackQuery,
+        msg_obj: Any,
+        plugin_name: str,
+        alert_text: str,
+        err_text: str,
+        *,
+        show_retry: bool = False,
+    ) -> None:
+        if STOP_EVENT.is_set():
+            return
+        self._hub._alert(c, alert_text)
+        if not (msg_obj and getattr(msg_obj, "chat", None) and getattr(msg_obj, "id", None)):
+            return
+        try:
+            builder = KeyboardBuilder(max_columns=1)
+            if show_retry:
+                builder.row(Btn("🔄 Повторить", f"hub:trial_confirm:{plugin_name}"))
+            kb = builder.row(Btn("◀️ К плагину", f"hub:info:{plugin_name}")).build()
+            self._hub._edit_html(err_text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+        except Exception:
+            logger.debug("Could not edit prompt card on trial error", exc_info=True)
+
     def _run_trial_confirm(self, c: CallbackQuery, plugin_name: str, msg_obj: Any, action_key: str) -> None:
         try:
             p = next((x for x in hub_api.get_plugins() if x.get("id") == plugin_name), None)
@@ -350,43 +388,28 @@ class HubActions:
 
             ok, result = hub_api.request_trial_key(self._hub.cardinal, plugin_name, c.from_user)
             if not ok:
-                if not STOP_EVENT.is_set():
-                    self._hub._alert(c, f"{result}")
-                    if msg_obj and getattr(msg_obj, "chat", None) and getattr(msg_obj, "id", None):
-                        try:
-                            err_text = (
-                                f"<b>Не удалось активировать пробный период</b>\n"
-                                f"Плагин: <b>{esc(plugin_label)}</b>\n\n"
-                                f"Причина: {esc(str(result or 'Неизвестная ошибка сервера.'))}"
-                            )
-                            kb = (
-                                KeyboardBuilder(max_columns=1)
-                                .row(Btn("🔄 Повторить", f"hub:trial_confirm:{plugin_name}"))
-                                .row(Btn("◀️ К плагину", f"hub:info:{plugin_name}"))
-                                .build()
-                            )
-                            self._hub._edit_html(err_text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
-                        except Exception:
-                            logger.debug("Could not edit prompt card on trial error", exc_info=True)
+                err_text = (
+                    f"<b>Не удалось активировать пробный период</b>\n"
+                    f"Плагин: <b>{esc(plugin_label)}</b>\n\n"
+                    f"Причина: {esc(str(result or 'Неизвестная ошибка сервера.'))}"
+                )
+                self._render_trial_error_card(
+                    c, msg_obj, plugin_name, f"{result}", err_text, show_retry=True
+                )
                 return
 
             try:
                 _, saved_key = update_data(lambda d: d.setdefault("keys", {}).setdefault(plugin_name, result))
             except OSError as exc:
                 logger.exception("Failed saving trial key for %s: %s", plugin_name, exc)
-                if not STOP_EVENT.is_set():
-                    self._hub._alert(c, "Ошибка сохранения пробного ключа на диск.")
-                    if msg_obj and getattr(msg_obj, "chat", None) and getattr(msg_obj, "id", None):
-                        try:
-                            err_text = (
-                                f"<b>Ошибка сохранения пробного ключа</b>\n"
-                                f"Плагин: <b>{esc(plugin_label)}</b>\n\n"
-                                f"Ключ получен, но произошла ошибка записи на диск."
-                            )
-                            kb = KeyboardBuilder(max_columns=1).row(Btn("◀️ К плагину", f"hub:info:{plugin_name}")).build()
-                            self._hub._edit_html(err_text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
-                        except Exception:
-                            logger.debug("Could not edit prompt card on trial save error", exc_info=True)
+                err_text = (
+                    f"<b>Ошибка сохранения пробного ключа</b>\n"
+                    f"Плагин: <b>{esc(plugin_label)}</b>\n\n"
+                    f"Ключ получен, но произошла ошибка записи на диск."
+                )
+                self._render_trial_error_card(
+                    c, msg_obj, plugin_name, "Ошибка сохранения пробного ключа на диск.", err_text
+                )
                 return
 
             text, kb = render_trial_activated(plugin_name, plugin_label, result)
@@ -466,6 +489,25 @@ class HubActions:
         self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         return None
 
+    def _refresh_stale_delete_confirm(
+        self,
+        c: CallbackQuery,
+        msg_obj: Any,
+        target_plugin: str,
+        p_info: dict[str, Any],
+    ) -> Any:
+        fresh_data = load_data()
+        fresh_installed_raw = fresh_data.get("installed")
+        fresh_installed: dict[str, Any] = fresh_installed_raw if isinstance(fresh_installed_raw, dict) else {}
+        if target_plugin not in fresh_installed:
+            return self._hub._alert(c, "Плагин не установлен или уже удален")
+        fresh_keys = fresh_data.get("keys") if isinstance(fresh_data.get("keys"), dict) else None
+        fresh_state = inspect_plugin_state(self._hub.cardinal, p_info, fresh_installed, fresh_keys)
+        fresh_state["install_token"] = installer.get_install_token(fresh_installed[target_plugin])
+        text, kb = render_delete_confirm(fresh_state)
+        self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+        return self._hub._alert(c, "Установка плагина изменилась · подтвердите удаление заново")
+
     def delete_plugin_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
         msg_obj = c.message
         if msg_obj is None:
@@ -508,17 +550,7 @@ class HubActions:
 
             if not result.get("ok"):
                 if result.get("stale"):
-                    fresh_data = load_data()
-                    fresh_installed_raw = fresh_data.get("installed")
-                    fresh_installed: dict[str, Any] = fresh_installed_raw if isinstance(fresh_installed_raw, dict) else {}
-                    if target_plugin not in fresh_installed:
-                        return self._hub._alert(c, "Плагин не установлен или уже удален")
-                    fresh_keys = fresh_data.get("keys") if isinstance(fresh_data.get("keys"), dict) else None
-                    fresh_state = inspect_plugin_state(self._hub.cardinal, p_info, fresh_installed, fresh_keys)
-                    fresh_state["install_token"] = installer.get_install_token(fresh_installed[target_plugin])
-                    text, kb = render_delete_confirm(fresh_state)
-                    self._hub._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
-                    return self._hub._alert(c, "Установка плагина изменилась · подтвердите удаление заново")
+                    return self._refresh_stale_delete_confirm(c, msg_obj, target_plugin, p_info)
                 return self._hub._alert(c, f"Отказ: {result.get('error')}")
 
             _save_restart_marker(

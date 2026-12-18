@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from . import hub_api
@@ -39,26 +40,50 @@ POST_RESTART_INITIAL_DELAY_SECONDS = 1.0
 POST_RESTART_INTERNAL_RETRY_DELAY_SECONDS = 2.0
 POST_RESTART_RETRY_DELAYS_SECONDS: tuple[float, ...] = (5.0, 15.0, 30.0, 60.0)
 
-_UPDATE_THREAD_LOCK = threading.Lock()
-_UPDATE_THREAD: Optional[threading.Thread] = None
-_UPDATE_STOP_EVENT: Optional[threading.Event] = None
-_UPDATE_WAKE_EVENT: Optional[threading.Event] = None
-_POST_RESTART_LOCK = threading.Lock()
-_POST_RESTART_ACTIVE = False
-_POST_RESTART_TIMER: Optional[threading.Timer] = None
-_POST_INIT_EVENT = threading.Event()
-_POST_RESTART_WAKE_EVENT = threading.Event()
-_FALLBACK_THREAD_LOCK = threading.Lock()
-_FALLBACK_THREAD: Optional[threading.Thread] = None
-_FALLBACK_STOP_EVENT: Optional[threading.Event] = None
+
+@dataclass
+class _LifecycleState:
+    """Thread-safe holder replacing module-level globals for Hub background workers."""
+
+    update_thread_lock: threading.Lock = field(default_factory=threading.Lock)
+    update_thread: Optional[threading.Thread] = None
+    update_stop_event: Optional[threading.Event] = None
+    update_wake_event: Optional[threading.Event] = None
+    post_restart_lock: threading.Lock = field(default_factory=threading.Lock)
+    post_restart_active: bool = False
+    post_restart_timer: Optional[threading.Timer] = None
+    post_init_event: threading.Event = field(default_factory=threading.Event)
+    post_restart_wake_event: threading.Event = field(default_factory=threading.Event)
+    fallback_thread_lock: threading.Lock = field(default_factory=threading.Lock)
+    fallback_thread: Optional[threading.Thread] = None
+    fallback_stop_event: Optional[threading.Event] = None
+
+
+_STATE = _LifecycleState()
+
+_COMPAT_STATE_ATTRS = {
+    "_UPDATE_THREAD": "update_thread",
+    "_POST_RESTART_TIMER": "post_restart_timer",
+    "_POST_RESTART_ACTIVE": "post_restart_active",
+    "_POST_INIT_EVENT": "post_init_event",
+    "_POST_RESTART_WAKE_EVENT": "post_restart_wake_event",
+    "_FALLBACK_THREAD": "fallback_thread",
+}
+
+
+def __getattr__(name: str) -> Any:
+    attr_name = _COMPAT_STATE_ATTRS.get(name)
+    if attr_name is not None:
+        return getattr(_STATE, attr_name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def wake_update_checker() -> None:
     """Wake both legacy global wake event and the active reloadable update loop."""
     UPDATE_WAKE_EVENT.set()
-    with _UPDATE_THREAD_LOCK:
-        if _UPDATE_WAKE_EVENT is not None:
-            _UPDATE_WAKE_EVENT.set()
+    with _STATE.update_thread_lock:
+        if _STATE.update_wake_event is not None:
+            _STATE.update_wake_event.set()
 
 
 def _save_restart_marker(
@@ -168,32 +193,153 @@ def _update_checker_loop(
             logger.exception("Update checker failed reading Hub config")
             data = {}
         raw_interval = data.get("update_check_interval_minutes", 30)
-        interval = raw_interval if isinstance(raw_interval, int) and not isinstance(raw_interval, bool) and 5 <= raw_interval <= 10080 else 30
+        interval = (
+            raw_interval
+            if isinstance(raw_interval, int) and not isinstance(raw_interval, bool) and 5 <= raw_interval <= 10080
+            else 30
+        )
         wake.wait(interval * 60)
         wake.clear()
         if stop_event.is_set():
             break
 
 
-def process_post_restart_notice(cardinal: Any, retry_delay: Optional[float] = None, *, expected: Optional[dict[str, Any]] = None) -> bool:
+def _claim_post_restart_notice(expected: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    with _STATE.post_restart_lock:
+        if _STATE.post_restart_active:
+            return None
+        try:
+            pending = peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
+        except OSError:
+            logger.exception("Failed reading pending_restart during post_init")
+            return None
+        if not pending or (
+            expected is not None and restart_marker_identity(pending) != restart_marker_identity(expected)
+        ):
+            return None
+        _STATE.post_restart_active = True
+        return pending
+
+
+def _build_post_restart_message(
+    cardinal: Any,
+    pending: dict[str, Any],
+    data: dict[str, Any],
+) -> tuple[str, Any]:
+    action = str(pending.get("action") or "general")
+    pid = str(pending.get("plugin_id") or "")
+    installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
+    keys = data.get("keys") if isinstance(data.get("keys"), dict) else {}
+
+    state: Optional[dict[str, Any]] = None
+    disk_still_exists = False
+
+    if action == "hub":
+        target_ver = str(pending.get("target_version") or "")
+        pending["hub_mismatch"] = bool(target_ver and is_newer_version(target_ver, VERSION))
+    elif pid:
+        catalog = hub_api.get_plugins()
+        p_info = next((x for x in catalog if x.get("id") == pid), None) or {
+            "id": pid,
+            "name": pending.get("plugin_name") or pid,
+            "uuid": pending.get("expected_uuid") or "",
+            "latest_version": pending.get("target_version") or "",
+        }
+        state = inspect_plugin_state(cardinal, p_info, installed, keys)
+        if action == "delete":
+            disk_still_exists = any(
+                bool(path and os.path.exists(str(path)))
+                for path in (pending.get("stub_path"), pending.get("bin_dir"))
+            )
+
+    if (action == "hub" and not pending.get("hub_mismatch")) or (action == "general" and not pid):
+        banner = (
+            f"<b>W1bbex Hub обновлён до v{esc(VERSION)}</b>"
+            if action == "hub"
+            else "<b>FunPay Cardinal перезапущен</b>"
+        )
+        plugin_states, cur_data = hub_api._build_plugin_states(cardinal)
+        raw_keys = cur_data.get("keys")
+        cur_keys: dict[str, Any] = raw_keys if isinstance(raw_keys, dict) else {}
+        return render_main_menu(
+            plugin_states=plugin_states,
+            sys_info=hub_api.get_sys_info(),
+            notify_updates=bool(cur_data.get("notify_updates", True)),
+            hub_latest_version=VERSION,
+            has_hub_update=False,
+            hub_pending_version=get_disk_hub_pending_version(),
+            keys_count=len(cur_keys),
+            notice_banner=banner,
+            catalog_status=catalog_status(),
+        )
+    return render_post_restart_report(
+        pending=pending,
+        state=state,
+        running_hub_version=VERSION,
+        disk_still_exists=disk_still_exists,
+    )
+
+
+def _deliver_post_restart_message(
+    bot: Any,
+    chat_id: Any,
+    pending: dict[str, Any],
+    text: str,
+    kb: Any,
+    retry_delay: float,
+) -> bool:
+    old_msg_id = pending.get("message_id")
+    if old_msg_id:
+        try:
+            bot.delete_message(chat_id, old_msg_id)
+        except Exception:
+            logger.debug("Could not delete transient restart message %s", old_msg_id, exc_info=True)
+
+    action = str(pending.get("action") or "general")
+    pid = str(pending.get("plugin_id") or "")
+    for attempt in range(2):
+        try:
+            _call_tg_html(
+                lambda t, rm: bot.send_message(
+                    chat_id,
+                    t,
+                    parse_mode="HTML",
+                    reply_markup=rm,
+                    disable_web_page_preview=True,
+                ),
+                text,
+                reply_markup=kb,
+            )
+            try:
+                clear_pending_restart(pending)
+            except OSError:
+                logger.exception("Failed clearing pending_restart after successful delivery")
+            logger.info("Sent post-restart Hub notice action=%s pid=%s chat_id=%s", action, pid or "-", chat_id)
+            return True
+        except Exception:
+            if attempt == 0 and retry_delay > 0:
+                logger.warning("Retrying post-restart Hub notice delivery to chat %s", chat_id, exc_info=True)
+                time.sleep(retry_delay)
+            else:
+                logger.exception("Failed sending post-restart Hub report to chat %s", chat_id)
+    return False
+
+
+def process_post_restart_notice(
+    cardinal: Any,
+    retry_delay: Optional[float] = None,
+    *,
+    expected: Optional[dict[str, Any]] = None,
+) -> bool:
     """Inspect pending_restart, verify Cardinal/disk state, notify the owner, then clear marker."""
-    global _POST_RESTART_ACTIVE
     effective_retry_delay = (
         POST_RESTART_INTERNAL_RETRY_DELAY_SECONDS if retry_delay is None else float(retry_delay)
     )
     configure_file_logging()
 
-    with _POST_RESTART_LOCK:
-        if _POST_RESTART_ACTIVE:
-            return False
-        try:
-            pending = peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
-        except OSError:
-            logger.exception("Failed reading pending_restart during post_init")
-            return False
-        if not pending or (expected is not None and restart_marker_identity(pending) != restart_marker_identity(expected)):
-            return False
-        _POST_RESTART_ACTIVE = True
+    pending = _claim_post_restart_notice(expected)
+    if pending is None:
+        return False
 
     try:
         try:
@@ -208,99 +354,15 @@ def process_post_restart_notice(cardinal: Any, retry_delay: Optional[float] = No
                 logger.warning("Post-restart Hub report deferred: Telegram bot unavailable")
                 return False
 
-            action = str(pending.get("action") or "general")
-            pid = str(pending.get("plugin_id") or "")
-            installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
-            keys = data.get("keys") if isinstance(data.get("keys"), dict) else {}
-
-            state: Optional[dict[str, Any]] = None
-            disk_still_exists = False
-
-            if action == "hub":
-                target_ver = str(pending.get("target_version") or "")
-                pending["hub_mismatch"] = bool(target_ver and is_newer_version(target_ver, VERSION))
-            elif pid:
-                catalog = hub_api.get_plugins()
-                p_info = next((x for x in catalog if x.get("id") == pid), None) or {
-                    "id": pid,
-                    "name": pending.get("plugin_name") or pid,
-                    "uuid": pending.get("expected_uuid") or "",
-                    "latest_version": pending.get("target_version") or "",
-                }
-                state = inspect_plugin_state(cardinal, p_info, installed, keys)
-                if action == "delete":
-                    disk_still_exists = any(
-                        bool(path and os.path.exists(str(path)))
-                        for path in (pending.get("stub_path"), pending.get("bin_dir"))
-                    )
-
-            if (action == "hub" and not pending.get("hub_mismatch")) or (action == "general" and not pid):
-                banner = (
-                    f"<b>W1bbex Hub обновлён до v{esc(VERSION)}</b>"
-                    if action == "hub"
-                    else "<b>FunPay Cardinal перезапущен</b>"
-                )
-                plugin_states, cur_data = hub_api._build_plugin_states(cardinal)
-                raw_keys = cur_data.get("keys")
-                cur_keys: dict[str, Any] = raw_keys if isinstance(raw_keys, dict) else {}
-                text, kb = render_main_menu(
-                    plugin_states=plugin_states,
-                    sys_info=hub_api.get_sys_info(),
-                    notify_updates=bool(cur_data.get("notify_updates", True)),
-                    hub_latest_version=VERSION,
-                    has_hub_update=False,
-                    hub_pending_version=get_disk_hub_pending_version(),
-                    keys_count=len(cur_keys),
-                    notice_banner=banner,
-                    catalog_status=catalog_status(),
-                )
-            else:
-                text, kb = render_post_restart_report(
-                    pending=pending,
-                    state=state,
-                    running_hub_version=VERSION,
-                    disk_still_exists=disk_still_exists,
-                )
+            text, kb = _build_post_restart_message(cardinal, pending, data)
         except Exception:
             logger.exception("Failed preparing post-restart Hub report")
             return False
 
-        old_msg_id = pending.get("message_id")
-        if old_msg_id:
-            try:
-                bot.delete_message(chat_id, old_msg_id)
-            except Exception:
-                logger.debug("Could not delete transient restart message %s", old_msg_id, exc_info=True)
-
-        for attempt in range(2):
-            try:
-                _call_tg_html(
-                    lambda t, rm: bot.send_message(
-                        chat_id,
-                        t,
-                        parse_mode="HTML",
-                        reply_markup=rm,
-                        disable_web_page_preview=True,
-                    ),
-                    text,
-                    reply_markup=kb,
-                )
-                try:
-                    clear_pending_restart(pending)
-                except OSError:
-                    logger.exception("Failed clearing pending_restart after successful delivery")
-                logger.info("Sent post-restart Hub notice action=%s pid=%s chat_id=%s", action, pid or "-", chat_id)
-                return True
-            except Exception:
-                if attempt == 0 and effective_retry_delay > 0:
-                    logger.warning("Retrying post-restart Hub notice delivery to chat %s", chat_id, exc_info=True)
-                    time.sleep(effective_retry_delay)
-                else:
-                    logger.exception("Failed sending post-restart Hub report to chat %s", chat_id)
-        return False
+        return _deliver_post_restart_message(bot, chat_id, pending, text, kb, effective_retry_delay)
     finally:
-        with _POST_RESTART_LOCK:
-            _POST_RESTART_ACTIVE = False
+        with _STATE.post_restart_lock:
+            _STATE.post_restart_active = False
 
 
 def _post_restart_fallback_watcher(
@@ -313,8 +375,8 @@ def _post_restart_fallback_watcher(
     expected: Optional[dict[str, Any]] = None,
 ) -> bool:
     """Wait briefly for Cardinal BIND_TO_POST_INIT; send notice early if another plugin stalls startup."""
-    post_ev = post_init_event or _POST_INIT_EVENT
-    wake_ev = wake_event or _POST_RESTART_WAKE_EVENT
+    post_ev = post_init_event or _STATE.post_init_event
+    wake_ev = wake_event or _STATE.post_restart_wake_event
     stop_ev = stop_event or STOP_EVENT
 
     try:
@@ -341,7 +403,6 @@ def _post_restart_fallback_watcher(
 
 def _arm_post_restart_fallback(cardinal: Any, stop_event: Optional[threading.Event] = None) -> bool:
     """Spawn a daemon fallback watcher when pending_restart exists at pre_init."""
-    global _FALLBACK_THREAD, _FALLBACK_STOP_EVENT
     try:
         pending = peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
     except OSError:
@@ -351,21 +412,27 @@ def _arm_post_restart_fallback(cardinal: Any, stop_event: Optional[threading.Eve
         return False
 
     run_stop = stop_event or threading.Event()
-    with _FALLBACK_THREAD_LOCK:
-        if _FALLBACK_STOP_EVENT is not None:
-            _FALLBACK_STOP_EVENT.set()
-            _POST_RESTART_WAKE_EVENT.set()
-        _FALLBACK_STOP_EVENT = run_stop
-        if _FALLBACK_THREAD is not None and _FALLBACK_THREAD.is_alive() and not stop_event:
+    with _STATE.fallback_thread_lock:
+        if _STATE.fallback_stop_event is not None:
+            _STATE.fallback_stop_event.set()
+            _STATE.post_restart_wake_event.set()
+        _STATE.fallback_stop_event = run_stop
+        if _STATE.fallback_thread is not None and _STATE.fallback_thread.is_alive() and not stop_event:
             return False
         thread = threading.Thread(
             target=_post_restart_fallback_watcher,
-            args=(cardinal, POST_RESTART_FALLBACK_DELAY_SECONDS, _POST_INIT_EVENT, _POST_RESTART_WAKE_EVENT, run_stop),
+            args=(
+                cardinal,
+                POST_RESTART_FALLBACK_DELAY_SECONDS,
+                _STATE.post_init_event,
+                _STATE.post_restart_wake_event,
+                run_stop,
+            ),
             kwargs={"expected": pending},
             name="W1bbexHubPostRestartFallback",
             daemon=True,
         )
-        _FALLBACK_THREAD = thread
+        _STATE.fallback_thread = thread
         thread.start()
         logger.info(
             "Armed pre_init post-restart fallback watcher (action=%s pid=%s delay=%.1fs)",
@@ -378,40 +445,42 @@ def _arm_post_restart_fallback(cardinal: Any, stop_event: Optional[threading.Eve
 
 def prepare_lifecycle_for_init() -> None:
     """Reset runtime stop/wake flags and clean deferred plugin deletions at pre_init."""
-    global _POST_RESTART_TIMER
     configure_file_logging()
     process_pending_deletions()
-    with _POST_RESTART_LOCK:
-        if _POST_RESTART_TIMER is not None:
-            _POST_RESTART_TIMER.cancel()
-            _POST_RESTART_TIMER = None
-    _POST_INIT_EVENT.clear()
-    _POST_RESTART_WAKE_EVENT.clear()
+    with _STATE.post_restart_lock:
+        if _STATE.post_restart_timer is not None:
+            _STATE.post_restart_timer.cancel()
+            _STATE.post_restart_timer = None
+    _STATE.post_init_event.clear()
+    _STATE.post_restart_wake_event.clear()
     UPDATE_WAKE_EVENT.clear()
     STOP_EVENT.clear()
 
 
 def start_lifecycle_workers(cardinal: Any, *, arm_fallback: bool) -> None:
     """Spawn update checker thread and optional post-restart fallback watcher."""
-    global _UPDATE_THREAD, _UPDATE_STOP_EVENT, _UPDATE_WAKE_EVENT
     run_stop = threading.Event()
-    with _UPDATE_THREAD_LOCK:
-        if _UPDATE_STOP_EVENT is not None:
-            _UPDATE_STOP_EVENT.set()
-        if _UPDATE_WAKE_EVENT is not None:
-            _UPDATE_WAKE_EVENT.set()
-        can_reuse = _UPDATE_THREAD is not None and _UPDATE_THREAD.is_alive() and _UPDATE_STOP_EVENT is None
+    with _STATE.update_thread_lock:
+        if _STATE.update_stop_event is not None:
+            _STATE.update_stop_event.set()
+        if _STATE.update_wake_event is not None:
+            _STATE.update_wake_event.set()
+        can_reuse = (
+            _STATE.update_thread is not None
+            and _STATE.update_thread.is_alive()
+            and _STATE.update_stop_event is None
+        )
         if not can_reuse:
             run_wake = threading.Event()
-            _UPDATE_STOP_EVENT = run_stop
-            _UPDATE_WAKE_EVENT = run_wake
+            _STATE.update_stop_event = run_stop
+            _STATE.update_wake_event = run_wake
             thread = threading.Thread(
                 target=_update_checker_loop,
                 args=(cardinal, run_stop, run_wake),
                 name="W1bbexHubUpdateChecker",
                 daemon=True,
             )
-            _UPDATE_THREAD = thread
+            _STATE.update_thread = thread
             thread.start()
     if arm_fallback:
         _arm_post_restart_fallback(cardinal, stop_event=run_stop)
@@ -419,22 +488,21 @@ def start_lifecycle_workers(cardinal: Any, *, arm_fallback: bool) -> None:
 
 def stop_hub(*_args: Any, **_kwargs: Any) -> None:
     """Cardinal BIND_TO_DELETE entry point signaling background loops to stop."""
-    global _POST_RESTART_TIMER
     STOP_EVENT.set()
-    with _UPDATE_THREAD_LOCK:
-        if _UPDATE_STOP_EVENT is not None:
-            _UPDATE_STOP_EVENT.set()
-        if _UPDATE_WAKE_EVENT is not None:
-            _UPDATE_WAKE_EVENT.set()
-    with _FALLBACK_THREAD_LOCK:
-        if _FALLBACK_STOP_EVENT is not None:
-            _FALLBACK_STOP_EVENT.set()
-    with _POST_RESTART_LOCK:
-        if _POST_RESTART_TIMER is not None:
-            _POST_RESTART_TIMER.cancel()
-            _POST_RESTART_TIMER = None
+    with _STATE.update_thread_lock:
+        if _STATE.update_stop_event is not None:
+            _STATE.update_stop_event.set()
+        if _STATE.update_wake_event is not None:
+            _STATE.update_wake_event.set()
+    with _STATE.fallback_thread_lock:
+        if _STATE.fallback_stop_event is not None:
+            _STATE.fallback_stop_event.set()
+    with _STATE.post_restart_lock:
+        if _STATE.post_restart_timer is not None:
+            _STATE.post_restart_timer.cancel()
+            _STATE.post_restart_timer = None
     UPDATE_WAKE_EVENT.set()
-    _POST_RESTART_WAKE_EVENT.set()
+    _STATE.post_restart_wake_event.set()
     close_file_logging()
 
 
@@ -442,7 +510,6 @@ def _schedule_post_restart_attempt(
     cardinal: Any, delay_seconds: float, retry_index: int = 0, *, expected: Optional[dict[str, Any]] = None
 ) -> bool:
     """Schedule one bounded post-restart delivery attempt and chain retries on transient failure."""
-    global _POST_RESTART_TIMER
     try:
         marker = expected if expected is not None else peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
     except OSError:
@@ -452,16 +519,15 @@ def _schedule_post_restart_attempt(
         return False
 
     def _run_notice() -> None:
-        global _POST_RESTART_TIMER
         delivered = False
         try:
             if STOP_EVENT.is_set():
                 return
             delivered = process_post_restart_notice(cardinal, expected=marker)
         finally:
-            with _POST_RESTART_LOCK:
-                if _POST_RESTART_TIMER is timer:
-                    _POST_RESTART_TIMER = None
+            with _STATE.post_restart_lock:
+                if _STATE.post_restart_timer is timer:
+                    _STATE.post_restart_timer = None
 
         if delivered or STOP_EVENT.is_set():
             return
@@ -476,21 +542,17 @@ def _schedule_post_restart_attempt(
         if not pending or restart_marker_identity(pending) != restart_marker_identity(marker):
             return
         next_delay = POST_RESTART_RETRY_DELAYS_SECONDS[retry_index]
-        logger.info(
-            "Scheduling post-restart Hub report retry #%s in %.1fs",
-            retry_index + 1,
-            next_delay,
-        )
+        logger.info("Scheduling post-restart Hub report retry #%s in %.1fs", retry_index + 1, next_delay)
         _schedule_post_restart_attempt(cardinal, next_delay, retry_index=retry_index + 1, expected=marker)
 
-    with _POST_RESTART_LOCK:
+    with _STATE.post_restart_lock:
         if STOP_EVENT.is_set():
             return False
-        if _POST_RESTART_TIMER is not None:
-            _POST_RESTART_TIMER.cancel()
+        if _STATE.post_restart_timer is not None:
+            _STATE.post_restart_timer.cancel()
         timer = threading.Timer(max(0.0, float(delay_seconds)), _run_notice)
         timer.daemon = True
-        _POST_RESTART_TIMER = timer
+        _STATE.post_restart_timer = timer
         timer.start()
         return True
 
@@ -498,8 +560,8 @@ def _schedule_post_restart_attempt(
 def post_init_cardinal(cardinal: Any) -> None:
     """Cardinal BIND_TO_POST_INIT entry point sending verified post-restart UI report."""
     configure_file_logging()
-    _POST_INIT_EVENT.set()
-    _POST_RESTART_WAKE_EVENT.set()
+    _STATE.post_init_event.set()
+    _STATE.post_restart_wake_event.set()
     try:
         pending = peek_pending_restart(RESTART_NOTICE_TTL_SECONDS)
     except OSError:
