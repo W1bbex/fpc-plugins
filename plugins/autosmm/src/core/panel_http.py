@@ -144,7 +144,7 @@ def _panel_api_request(
         return requests.get(url, params=data, headers=PANEL_API_HEADERS, timeout=timeout)
     except requests.exceptions.RequestException:
         if post_error is not None:
-            raise post_error
+            raise post_error from None
         raise
 
 

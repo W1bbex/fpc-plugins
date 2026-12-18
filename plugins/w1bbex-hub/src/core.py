@@ -79,7 +79,7 @@ def is_newer_version(latest: str, current: str) -> bool:
     if parse_version is not None:
         try:
             return parse_version(norm_latest) > parse_version(norm_current)
-        except InvalidVersion:  # type: ignore[misc]
+        except InvalidVersion:
             pass
 
     pre_ranks = {"dev": -4, "a": -3, "alpha": -3, "b": -2, "beta": -2, "rc": -1, "c": -1}

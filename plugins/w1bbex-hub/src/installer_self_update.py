@@ -146,7 +146,7 @@ def trigger_cardinal_restart(
     target_fn: Callable[[], Any]
     if restart_fn is None:
         try:
-            from Utils.cardinal_tools import restart_program  # type: ignore[import-not-found]
+            from Utils.cardinal_tools import restart_program
 
             target_fn = restart_program
         except Exception:

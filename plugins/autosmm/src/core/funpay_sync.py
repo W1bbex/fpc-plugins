@@ -617,7 +617,7 @@ def _run_funpay_status_sync(
         batch_results = _fetch_funpay_statuses_batch(c, chunk_ids)
         checked_at = rt.now_str()
 
-        for order_record, order_id_funpay in zip(chunk_records, chunk_ids):
+        for order_record, order_id_funpay in zip(chunk_records, chunk_ids, strict=True):
             if not target_state.running:
                 break
             if not order_id_funpay:

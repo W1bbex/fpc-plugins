@@ -98,7 +98,7 @@ class TelegramTransport:
             return
         trimmed = text[:200] if text else None
         self.bot.answer_callback_query(callback.id, trimmed, show_alert=False)
-        setattr(callback, "_hub_acked", True)
+        callback._hub_acked = True
         self._mark_acked(cb_id)
 
     def alert(self, callback: Any, text: str, show_alert: bool = True) -> Any:
@@ -113,7 +113,7 @@ class TelegramTransport:
             return CB_ANSWERED
         try:
             self.bot.answer_callback_query(callback.id, trimmed, show_alert=show_alert)
-            setattr(callback, "_hub_acked", True)
+            callback._hub_acked = True
             self._mark_acked(cb_id)
         except Exception:
             if show_alert and getattr(callback, "message", None):
