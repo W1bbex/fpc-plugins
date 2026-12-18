@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 NAME = "AutoSMM"
-VERSION = "1.1.0"
-DESCRIPTION = "AutoSMM v1.1.0: PerfectPanel/Peakerr/SocPanel/Vingboost API support, durable event inbox, SQLite backups, panel isolation, usernames support (@channel)."
+VERSION = "1.1.1"
+DESCRIPTION = "AutoSMM v1.1.1: PerfectPanel/Peakerr/SocPanel/Vingboost API support, durable event inbox with dead-letter recovery, atomic FX quotes with Decimal profit math, SQLite backups, panel isolation, usernames support (@channel)."
 CREDITS = "@w1bbex"
 UUID = "a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8"
 SETTINGS_PAGE = False

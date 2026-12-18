@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 
 NAME = 'AutoSMM'
-VERSION = '1.1.0'
-DESCRIPTION = 'AutoSMM v1.1.0: PerfectPanel/Peakerr/SocPanel/Vingboost API support, durable event inbox, SQLite backups, panel isolation, usernames support (@channel).'
+VERSION = '1.1.1'
+DESCRIPTION = 'AutoSMM v1.1.1: PerfectPanel/Peakerr/SocPanel/Vingboost API support, durable event inbox with dead-letter recovery, atomic FX quotes with Decimal profit math, SQLite backups, panel isolation, usernames support (@channel).'
 CREDITS = '@w1bbex'
 UUID = 'a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8'
 SETTINGS_PAGE = False
@@ -1131,8 +1131,8 @@ _BUNDLE_SOURCES: dict[str, str] = {
         'from typing import Any, Dict, List, Optional, Tuple\n'
         '\n'
         'NAME = "AutoSMM"\n'
-        'VERSION = "1.1.0"\n'
-        'DESCRIPTION = "AutoSMM v1.1.0: PerfectPanel/Peakerr/SocPanel/Vingboost API support, durable event inbox, SQLite backups, panel isolation, usernames support (@channel)."\n'
+        'VERSION = "1.1.1"\n'
+        'DESCRIPTION = "AutoSMM v1.1.1: PerfectPanel/Peakerr/SocPanel/Vingboost API support, durable event inbox with dead-letter recovery, atomic FX quotes with Decimal profit math, SQLite backups, panel isolation, usernames support (@channel)."\n'
         'CREDITS = "@w1bbex"\n'
         'UUID = "a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8"\n'
         'SETTINGS_PAGE = False\n'

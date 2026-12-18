@@ -203,8 +203,10 @@ class BuildTests(unittest.TestCase):
                     built_path, plugins_dir, "autosmm_bundle_isolated"
                 )
 
+                from src import runtime as rt
+
                 self.assertEqual(mod.NAME, "AutoSMM")
-                self.assertEqual(mod.VERSION, "1.1.0")
+                self.assertEqual(mod.VERSION, rt.VERSION)
                 self.assertEqual(str(uuid.UUID(mod.UUID)), mod.UUID)
                 self.assertIs(mod.SETTINGS_PAGE, False)
                 self.assertIs(mod.BIND_TO_DELETE, mod.stop_runtime)
@@ -355,8 +357,10 @@ class BuildTests(unittest.TestCase):
                 if key in {"NAME", "VERSION", "DESCRIPTION", "CREDITS", "UUID", "SETTINGS_PAGE"}:
                     top_level[key] = ast.literal_eval(node.value)
 
+        from src import runtime as rt
+
         self.assertEqual(top_level.get("NAME"), "AutoSMM")
-        self.assertEqual(top_level.get("VERSION"), "1.1.0")
+        self.assertEqual(top_level.get("VERSION"), rt.VERSION)
         self.assertEqual(top_level.get("CREDITS"), "@w1bbex")
         self.assertEqual(top_level.get("UUID"), "a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8")
         self.assertIs(top_level.get("SETTINGS_PAGE"), False)
