@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
@@ -638,12 +638,22 @@ def _serialize_buyer_message_event(e: Any, my_id: Any = None) -> Optional[Tuple[
     return _serialize_buyer_message_event_impl(e, my_id, new_message_cls=NewMessageEvent)
 
 
-def _notify_admin_dead_letter(event_key: str, error_text: str) -> None:
-    _notify_admin_dead_letter_impl(event_key, error_text, config_loader=load_config)
+def _notify_admin_dead_letter(
+    event_key: str,
+    error_text: str,
+    *,
+    notify_fn: Optional[Callable[[Any, str, str], None]] = None,
+) -> None:
+    _notify_admin_dead_letter_impl(event_key, error_text, config_loader=load_config, notify_fn=notify_fn)
 
 
-def _record_inbox_failure(event_key: str, error_text: str) -> str:
-    return _record_inbox_failure_impl(event_key, error_text, config_loader=load_config)
+def _record_inbox_failure(
+    event_key: str,
+    error_text: str,
+    *,
+    notify_fn: Optional[Callable[[Any, str, str], None]] = None,
+) -> str:
+    return _record_inbox_failure_impl(event_key, error_text, config_loader=load_config, notify_fn=notify_fn)
 
 
 def _worker_dispatch(c: Cardinal, e: Any) -> None:
@@ -664,14 +674,20 @@ def _persist_aborted_items(aborted_items: List[Tuple[Any, Any, Optional[str]]]) 
             _persist_inbox_event(*serialized_item, allow_memory_spill=False)
 
 
-def start_event_workers() -> None:
+def start_event_workers(
+    *,
+    dead_letter_notify_fn: Optional[Callable[[Any, str, str], None]] = None,
+) -> None:
     """Start or verify sharded background worker threads for FunPay event dispatch."""
+    def _record_failure(event_key: str, error_text: str) -> str:
+        return _record_inbox_failure(event_key, error_text, notify_fn=dead_letter_notify_fn)
+
     _start_event_workers_impl(
         worker_count=_EVENT_WORKER_COUNT,
         queue_maxsize=_EVENT_SHARD_QUEUE_MAXSIZE,
         critical_overflow=_EVENT_CRITICAL_OVERFLOW_MAXSIZE,
         dispatch_fn=_worker_dispatch,
-        record_failure_fn=_worker_record_failure,
+        record_failure_fn=_record_failure if dead_letter_notify_fn is not None else _worker_record_failure,
     )
 
 
@@ -689,8 +705,12 @@ def replay_pending_inbox_events(
     *,
     app_state: Optional[rt.AppState] = None,
     limit: int = 50,
+    dead_letter_notify_fn: Optional[Callable[[Any, str, str], None]] = None,
 ) -> int:
     """Replay durable critical FunPay events left pending due to queue saturation or shutdown."""
+    def _record_failure(event_key: str, error_text: str) -> str:
+        return _record_inbox_failure(event_key, error_text, notify_fn=dead_letter_notify_fn)
+
     return _replay_pending_inbox_events_impl(
         c,
         app_state=app_state,
@@ -698,7 +718,7 @@ def replay_pending_inbox_events(
         handle_new_order=_handle_new_order_event,
         handle_new_message=_handle_new_message_event,
         sync_order_status=_sync_funpay_status_from_order_event,
-        record_failure=_record_inbox_failure,
+        record_failure=_record_failure if dead_letter_notify_fn is not None else _record_inbox_failure,
         config_loader=load_config,
     )
 
@@ -707,15 +727,19 @@ def reconcile_missed_funpay_orders(
     c: Cardinal,
     *,
     app_state: Optional[rt.AppState] = None,
+    dead_letter_notify_fn: Optional[Callable[[Any, str, str], None]] = None,
 ) -> int:
     """Reconcile open paid FunPay sales missing from SQLite (e.g., missed runner events)."""
+    def _record_failure(event_key: str, error_text: str) -> str:
+        return _record_inbox_failure(event_key, error_text, notify_fn=dead_letter_notify_fn)
+
     return _reconcile_missed_funpay_orders_impl(
         c,
         app_state=app_state,
         map_status_fn=_map_cardinal_order_status_to_funpay_status,
         resolve_lot=resolve_lot_by_description,
         handle_new_order=_handle_new_order_event,
-        record_failure=_record_inbox_failure,
+        record_failure=_record_failure if dead_letter_notify_fn is not None else _record_inbox_failure,
         config_loader=load_config,
     )
 

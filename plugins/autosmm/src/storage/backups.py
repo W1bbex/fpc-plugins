@@ -10,7 +10,7 @@ import os
 import sqlite3
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from .. import runtime as rt
 from ..models import normalize_api_url
@@ -452,15 +452,23 @@ def _refresh_runtime_after_restore(
     target_paths: rt.AutoSMMPaths,
     target_state: rt.AppState,
     target_ui: rt.UiCache,
+    *,
+    on_orders_restored: Optional[Callable[[], Any]] = None,
 ) -> None:
     rt.clear_memory_contexts(state=target_state, ui=target_ui)
     rt.invalidate_panel_balance_cache(ui=target_ui)
-    try:
-        from ..core.orders import notify_orders_restored
-
-        notify_orders_restored(paths=target_paths, state=target_state)
-    except Exception as seq_exc:
-        logger.warning(f"Предупреждение при синхронизации status_applied_seq после restore: {seq_exc}")
+    seq_state = target_state.order_seq
+    with seq_state.lock:
+        seq_state.restore_epoch += 1
+        seq_state.seeded_db = None
+        epoch = seq_state.restore_epoch
+    with target_state.context_lock:
+        target_state.status_restore_epoch = epoch
+    if on_orders_restored is not None:
+        try:
+            on_orders_restored()
+        except Exception as seq_exc:
+            logger.warning(f"Предупреждение при синхронизации status_applied_seq после restore: {seq_exc}")
     try:
         load_config(paths=target_paths, state=target_state)
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
@@ -473,6 +481,7 @@ def _restore_backup_wrapper(
     paths: Optional[rt.AutoSMMPaths] = None,
     state: Optional[rt.AppState] = None,
     ui: Optional[rt.UiCache] = None,
+    on_orders_restored: Optional[Callable[[], Any]] = None,
 ) -> Tuple[bool, str]:
     target_paths = paths if paths is not None else rt.PATHS
     target_state = state if state is not None else rt.STATE
@@ -508,7 +517,7 @@ def _restore_backup_wrapper(
                 _rollback_files(snapshots)
                 raise
 
-            _refresh_runtime_after_restore(target_paths, target_state, target_ui)
+            _refresh_runtime_after_restore(target_paths, target_state, target_ui, on_orders_restored=on_orders_restored)
         return True, (
             "✅ Бэкап AutoSMM восстановлен.\n\n"
             "Рекомендуется перезапустить Cardinal, чтобы все состояния точно перечитались."

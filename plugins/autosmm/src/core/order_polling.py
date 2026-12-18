@@ -311,6 +311,8 @@ def _run_startup_recovery(
     target_state: rt.AppState,
     *,
     run_funpay_sync_fn: Callable[..., Any],
+    replay_inbox_fn: Optional[Callable[..., Any]] = None,
+    reconcile_orders_fn: Optional[Callable[..., Any]] = None,
 ) -> None:
     _run_safe_step(
         "Ошибка в recovery-check funpay status",
@@ -318,10 +320,10 @@ def _run_startup_recovery(
     )
 
     def _startup_inbox_and_reconcile() -> None:
-        from .funpay_events import reconcile_missed_funpay_orders, replay_pending_inbox_events
-
-        replay_pending_inbox_events(c, app_state=target_state)
-        reconcile_missed_funpay_orders(c, app_state=target_state)
+        if replay_inbox_fn is not None:
+            replay_inbox_fn(c, app_state=target_state)
+        if reconcile_orders_fn is not None:
+            reconcile_orders_fn(c, app_state=target_state)
 
     _run_safe_step("Ошибка в стартовой синхронизации inbox/заказов", _startup_inbox_and_reconcile)
 
@@ -336,11 +338,12 @@ def _run_monitoring_iteration(
     retry_welcomes_fn: Callable[..., Any],
     check_batch_fn: Callable[..., Any],
     check_telemetry_fn: Callable[..., Any],
+    replay_inbox_fn: Optional[Callable[..., Any]] = None,
+    reconcile_orders_fn: Optional[Callable[..., Any]] = None,
 ) -> float:
     def _replay_inbox() -> None:
-        from .funpay_events import replay_pending_inbox_events
-
-        replay_pending_inbox_events(c, app_state=target_state)
+        if replay_inbox_fn is not None:
+            replay_inbox_fn(c, app_state=target_state)
 
     ordered_steps: Tuple[Tuple[str, Callable[[], Any]], ...] = (
         ("Ошибка при воспроизведении event_inbox", _replay_inbox),
@@ -359,10 +362,9 @@ def _run_monitoring_iteration(
         nonlocal last_funpay_sync_ts
         if time.time() - last_funpay_sync_ts < FUNPAY_STATUS_SYNC_INTERVAL_SECONDS:
             return
-        from .funpay_events import reconcile_missed_funpay_orders
-
         run_funpay_sync_fn(c, recovery=False, app_state=target_state)
-        reconcile_missed_funpay_orders(c, app_state=target_state)
+        if reconcile_orders_fn is not None:
+            reconcile_orders_fn(c, app_state=target_state)
         last_funpay_sync_ts = time.time()
 
     _run_safe_step("Ошибка в background funpay status sync", _periodic_funpay_sync)
@@ -381,12 +383,20 @@ def run_order_checking_loop(
     retry_welcomes_fn: Callable[..., Any],
     check_batch_fn: Callable[..., Any],
     check_telemetry_fn: Callable[..., Any],
+    replay_inbox_fn: Optional[Callable[..., Any]] = None,
+    reconcile_orders_fn: Optional[Callable[..., Any]] = None,
 ) -> None:
     """Run startup recovery sync followed by the periodic batch status polling loop."""
     target_state = app_state if app_state is not None else rt.STATE
     rt.logger.info("Запуск batch status мониторинга pending-заказов")
     record_start_fn()
-    _run_startup_recovery(c, target_state, run_funpay_sync_fn=run_funpay_sync_fn)
+    _run_startup_recovery(
+        c,
+        target_state,
+        run_funpay_sync_fn=run_funpay_sync_fn,
+        replay_inbox_fn=replay_inbox_fn,
+        reconcile_orders_fn=reconcile_orders_fn,
+    )
 
     last_funpay_sync_ts = time.time()
     while _should_continue(target_state):
@@ -399,4 +409,6 @@ def run_order_checking_loop(
             retry_welcomes_fn=retry_welcomes_fn,
             check_batch_fn=check_batch_fn,
             check_telemetry_fn=check_telemetry_fn,
+            replay_inbox_fn=replay_inbox_fn,
+            reconcile_orders_fn=reconcile_orders_fn,
         )

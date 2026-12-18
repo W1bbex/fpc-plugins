@@ -1539,6 +1539,7 @@ class MissedSalesTests(unittest.TestCase):
 
     def test_dead_letter_notifies_admin_and_requeue_recovers_event(self):
         from src.storage import db, db_inbox
+        from src.tg import files as tg_files
 
         sent_alerts = []
 
@@ -1550,7 +1551,7 @@ class MissedSalesTests(unittest.TestCase):
                 mock.patch.object(rt.STATE, "bot", mock.MagicMock()),
                 mock.patch.object(self.events, "load_config", return_value={"notification_chat_id": 55500, "messages": {}}),
                 mock.patch.object(
-                    tg_common,
+                    tg_files,
                     "send_tg_notification",
                     side_effect=lambda chat_id, text, **kw: sent_alerts.append((chat_id, text, kw)) or True,
                 ),
@@ -1561,7 +1562,11 @@ class MissedSalesTests(unittest.TestCase):
                     {"id": "dl-1", "text": "https://t.me/ok", "author_id": 44, "author": "buyer", "chat_id": 808},
                 )
                 for attempt in range(db_inbox.MAX_INBOX_ATTEMPTS):
-                    status = self.events._record_inbox_failure("buyer_msg:dl-1", f"boom-{attempt}")
+                    status = self.events._record_inbox_failure(
+                        "buyer_msg:dl-1",
+                        f"boom-{attempt}",
+                        notify_fn=tg_files.send_dead_letter_notification,
+                    )
                 self.assertEqual(status, "dead_letter")
                 self.assertEqual(len(sent_alerts), 1)
                 self.assertEqual(sent_alerts[0][0], 55500)

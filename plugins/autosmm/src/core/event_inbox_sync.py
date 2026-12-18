@@ -183,32 +183,17 @@ def notify_admin_dead_letter(
     error_text: str,
     *,
     config_loader: Callable[[], Mapping[str, Any]] = load_config,
+    notify_fn: Optional[Callable[[Any, str, str], None]] = None,
 ) -> None:
-    """Alert admin in Telegram when an inbox event exhausts retries and enters dead_letter."""
+    """Alert admin via callback when an inbox event exhausts retries and enters dead_letter."""
     try:
+        if notify_fn is None:
+            return
         cfg = config_loader()
         notification_chat_id = cfg.get("notification_chat_id")
         if not notification_chat_id or rt.STATE.bot is None:
             return
-        from ..tg.common import h, send_tg_notification
-
-        kb = None
-        try:
-            from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
-
-            kb = InlineKeyboardMarkup()
-            kb.add(InlineKeyboardButton("📥 Очередь сбоев", callback_data="asmm:inbox_dead_letters"))
-        except ImportError:
-            kb = None
-
-        clipped = str(error_text or "неизвестная ошибка")[:250]
-        text = (
-            "⚠️ <b>Событие перемещено в dead_letter</b>\n\n"
-            f"Ключ: <code>{h(event_key)}</code>\n"
-            f"Причина: <code>{h(clipped)}</code>\n\n"
-            "Откройте «📁 Бэкап / файлы → 📥 Очередь сбоев», чтобы повторить или очистить событие."
-        )
-        send_tg_notification(notification_chat_id, text, reply_markup=kb, parse_mode="HTML")
+        notify_fn(notification_chat_id, event_key, error_text)
     except Exception as exc:
         logger.warning("Failed sending dead_letter notification for %s: %s", event_key, exc)
 
@@ -218,11 +203,12 @@ def record_inbox_failure(
     error_text: str,
     *,
     config_loader: Callable[[], Mapping[str, Any]] = load_config,
+    notify_fn: Optional[Callable[[Any, str, str], None]] = None,
 ) -> str:
     """Increment inbox attempt counter and notify admin if event moves to dead_letter."""
     status = db_inbox.record_inbox_event_failure(event_key, error_text)
     if status == "dead_letter":
-        notify_admin_dead_letter(event_key, error_text, config_loader=config_loader)
+        notify_admin_dead_letter(event_key, error_text, config_loader=config_loader, notify_fn=notify_fn)
     return status
 
 

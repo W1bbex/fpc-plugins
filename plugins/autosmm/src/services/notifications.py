@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from .. import runtime as rt
 from ..core.buyer_messages import _render_template, _send_confirmed_chunks
+from ..core.panel_balances import get_cached_service_balance
 from ..core.panel_errors import (
     _build_transport_error_balance_note,
     _sanitize_secret_text,
@@ -155,7 +156,6 @@ def _fetch_start_notification_charge(
         if raw_currency not in (None, ""):
             currency = normalize_currency_code(raw_currency)
         else:
-            from ..core.panel_balances import get_cached_service_balance
             srv_num = int(service_number) if service_number is not None else 1
             srv_balance = get_cached_service_balance(srv_num)
             panel_currency = srv_balance.get("currency")

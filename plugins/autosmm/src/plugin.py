@@ -15,9 +15,19 @@ from telebot import types
 
 from . import runtime as rt
 from .core.buyer_recovery import _recover_buyer_flow_runtime
-from .core.funpay_events import auto_smm_handler, start_event_workers, stop_event_workers
+from .core.funpay_events import (
+    auto_smm_handler,
+    reconcile_missed_funpay_orders,
+    replay_pending_inbox_events,
+    start_event_workers,
+    stop_event_workers,
+)
 from .core.orders import start_order_checking, sync_status_seq_floor
-from .services.telemetry import _telemetry_gate_allows_menu
+from .services.telemetry import (
+    TELEMETRY_SECURITY_URL,
+    _maybe_notify_telemetry_guest_expiring,
+    _telemetry_gate_allows_menu,
+)
 from .storage.storage import (
     CONFIG_LOCK,
     load_config,
@@ -50,6 +60,7 @@ from .tg.files import (
     inbox_dead_letters_menu,
     inbox_requeue_all_callback,
     restore_backup_prompt,
+    send_dead_letter_notification,
 )
 from .tg.lot_editor import (
     add_new_lot,
@@ -118,6 +129,7 @@ from .tg.settings import (
 )
 from .tg.telemetry import (
     _show_telemetry_gate,
+    build_telemetry_guest_warning_markup,
     telemetry_accept_callback,
     telemetry_guest_7d_callback,
     telemetry_refuse_callback,
@@ -182,10 +194,39 @@ def send_chat_id(message: types.Message) -> None:
 
 
 def _start_background_threads(c_: Cardinal) -> None:
+    def _replay_inbox(c: Any, *, app_state: Any = None) -> int:
+        return replay_pending_inbox_events(
+            c,
+            app_state=app_state,
+            dead_letter_notify_fn=send_dead_letter_notification,
+        )
+
+    def _reconcile_orders(c: Any, *, app_state: Any = None) -> int:
+        return reconcile_missed_funpay_orders(
+            c,
+            app_state=app_state,
+            dead_letter_notify_fn=send_dead_letter_notification,
+        )
+
+    def _check_telemetry(c: Any) -> Any:
+        return _maybe_notify_telemetry_guest_expiring(
+            c,
+            warning_markup_fn=lambda: build_telemetry_guest_warning_markup(TELEMETRY_SECURITY_URL),
+        )
+
     if not rt.STATE.order_check_thread or not rt.STATE.order_check_thread.is_alive():
-        rt.STATE.order_check_thread = threading.Thread(target=start_order_checking, args=(c_,), daemon=True)
+        rt.STATE.order_check_thread = threading.Thread(
+            target=start_order_checking,
+            args=(c_,),
+            kwargs={
+                "replay_inbox_fn": _replay_inbox,
+                "reconcile_orders_fn": _reconcile_orders,
+                "check_telemetry_fn": _check_telemetry,
+            },
+            daemon=True,
+        )
         rt.STATE.order_check_thread.start()
-    start_event_workers()
+    start_event_workers(dead_letter_notify_fn=send_dead_letter_notification)
 
 
 _EXACT_CALLBACK_ROUTES: List[Tuple[str, Callable[[types.CallbackQuery], Any]]] = [

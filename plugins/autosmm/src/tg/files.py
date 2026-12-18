@@ -34,9 +34,24 @@ from .common import (
     _set_tg_state,
     h,
     register_navigation_target,
+    send_tg_notification,
 )
 
 MAX_BACKUP_UPLOAD_BYTES = 20 * 1024 * 1024
+
+
+def send_dead_letter_notification(chat_id: Any, event_key: str, error_text: str) -> None:
+    """Send a Telegram alert with a button to open the dead-letter inbox screen."""
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("📥 Очередь сбоев", callback_data="asmm:inbox_dead_letters"))
+    clipped = str(error_text or "неизвестная ошибка")[:250]
+    text = (
+        "⚠️ <b>Событие перемещено в dead_letter</b>\n\n"
+        f"Ключ: <code>{h(event_key)}</code>\n"
+        f"Причина: <code>{h(clipped)}</code>\n\n"
+        "Откройте «📁 Бэкап / файлы → 📥 Очередь сбоев», чтобы повторить или очистить событие."
+    )
+    send_tg_notification(chat_id, text, reply_markup=kb, parse_mode="HTML")
 
 
 def _render_files_menu(call: types.CallbackQuery) -> None:

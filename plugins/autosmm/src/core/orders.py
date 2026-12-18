@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
@@ -689,6 +689,9 @@ def start_order_checking(
     c: "Cardinal",
     *,
     app_state: Optional[rt.AppState] = None,
+    replay_inbox_fn: Optional[Callable[..., Any]] = None,
+    reconcile_orders_fn: Optional[Callable[..., Any]] = None,
+    check_telemetry_fn: Optional[Callable[..., Any]] = None,
 ) -> None:
     """Run startup recovery sync followed by the periodic batch status polling loop."""
     run_order_checking_loop(
@@ -699,7 +702,9 @@ def start_order_checking(
         retry_completions_fn=_retry_pending_completion_notifications,
         retry_welcomes_fn=_retry_pending_welcome_prompts,
         check_batch_fn=_check_pending_orders_batch,
-        check_telemetry_fn=_maybe_notify_telemetry_guest_expiring,
+        check_telemetry_fn=check_telemetry_fn or _maybe_notify_telemetry_guest_expiring,
+        replay_inbox_fn=replay_inbox_fn,
+        reconcile_orders_fn=reconcile_orders_fn,
     )
 
 

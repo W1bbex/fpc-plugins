@@ -4,7 +4,7 @@ import hashlib
 import re
 import threading
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
@@ -259,11 +259,6 @@ def _resolve_telemetry_warning_chat_id(
     return None
 
 
-def _build_telemetry_guest_warning_markup() -> Any:
-    from ..tg.telemetry import build_telemetry_guest_warning_markup
-    return build_telemetry_guest_warning_markup(TELEMETRY_SECURITY_URL)
-
-
 def _build_telemetry_guest_warning_text(tier: str, remaining_seconds: float) -> str:
     remaining_label = _format_telemetry_guest_remaining(remaining_seconds)
     header = (
@@ -282,6 +277,8 @@ def _build_telemetry_guest_warning_text(tier: str, remaining_seconds: float) -> 
 def _maybe_notify_telemetry_guest_expiring(
     c: Optional[Cardinal] = None,
     now_dt: Optional[datetime] = None,
+    *,
+    warning_markup_fn: Optional[Callable[[], Any]] = None,
 ) -> Optional[str]:
     """Notify admin once at <=48h and <=12h before the 7-day telemetry guest window expires."""
     if not TELEMETRY_ENABLED:
@@ -312,10 +309,11 @@ def _maybe_notify_telemetry_guest_expiring(
         if target_chat_id is None:
             return None
 
+        markup = warning_markup_fn() if warning_markup_fn is not None else None
         success = send_tg_notification(
             target_chat_id,
             _build_telemetry_guest_warning_text(tier, remaining),
-            reply_markup=_build_telemetry_guest_warning_markup(),
+            reply_markup=markup,
             parse_mode="HTML",
             disable_web_page_preview=True,
             cardinal=c,
