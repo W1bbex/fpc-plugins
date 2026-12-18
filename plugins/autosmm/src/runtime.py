@@ -87,6 +87,16 @@ class AutoSMMPaths:
 
 
 @dataclass
+class OrderSeqState:
+    """Monotonic in-process status sequence counter and backup-restore epoch."""
+
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    counter: int = 0
+    seeded_db: Optional[str] = None
+    restore_epoch: int = 0
+
+
+@dataclass
 class AppState:
     """Mutable runtime lifecycle flags, Cardinal handles, config mirror, and buyer-flow state."""
 
@@ -111,6 +121,7 @@ class AppState:
     checked_non_autosmm_order_ids: Dict[str, float] = field(default_factory=dict)
     lot_mapping_generation: int = 0
     status_restore_epoch: int = 0
+    order_seq: OrderSeqState = field(default_factory=OrderSeqState)
     sales_reconcile_cursor: Optional[str] = None
 
 
@@ -121,6 +132,7 @@ class UiCache:
     context_lock: threading.RLock = field(default_factory=threading.RLock)
     lot_page_context: Dict[int, int] = field(default_factory=dict)
     website_page_context: Dict[int, int] = field(default_factory=dict)
+    api_menu_page_context: Dict[int, int] = field(default_factory=dict)
     lot_input_states: Dict[int, Dict[str, Any]] = field(default_factory=dict)
     lot_card_context: Dict[int, Dict[str, Any]] = field(default_factory=dict)
     ui_input_states: Dict[int, Dict[str, Any]] = field(default_factory=dict)
@@ -446,6 +458,7 @@ def clear_memory_contexts(
         for container in (
             target_ui.lot_page_context,
             target_ui.website_page_context,
+            target_ui.api_menu_page_context,
             target_ui.lot_input_states,
             target_ui.lot_card_context,
             target_ui.ui_input_states,

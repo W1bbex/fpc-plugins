@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import threading
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
 if TYPE_CHECKING:
@@ -62,11 +61,6 @@ from .panel_balances import get_cached_service_balance
 
 INCORRECT_ORDER_ID_MAX_ATTEMPTS = 3
 
-_STATUS_SEQ_LOCK = threading.RLock()
-_STATUS_SEQ_COUNTER = 0
-_STATUS_SEQ_SEEDED_DB: Optional[str] = None
-_STATUS_RESTORE_EPOCH = 0
-
 _SOFT_STATUS_ERRORS = (
     "timeout",
     "rate_limited",
@@ -112,10 +106,11 @@ __all__ = [
 ]
 
 
-def current_status_restore_epoch() -> int:
+def current_status_restore_epoch(*, state: Optional[rt.AppState] = None) -> int:
     """Return the monotonic backup-restore generation counter for status polling."""
-    with _STATUS_SEQ_LOCK:
-        return _STATUS_RESTORE_EPOCH
+    seq_state = (state if state is not None else rt.STATE).order_seq
+    with seq_state.lock:
+        return seq_state.restore_epoch
 
 
 def notify_orders_restored(
@@ -124,12 +119,12 @@ def notify_orders_restored(
     state: Optional[rt.AppState] = None,
 ) -> int:
     """Advance the restore epoch and resync status_applied_seq floor right after backup restore."""
-    global _STATUS_RESTORE_EPOCH
     target_state = state if state is not None else rt.STATE
-    with _STATUS_SEQ_LOCK:
-        _STATUS_RESTORE_EPOCH += 1
-        sync_status_seq_floor(force=True, paths=paths)
-        epoch = _STATUS_RESTORE_EPOCH
+    seq_state = target_state.order_seq
+    with seq_state.lock:
+        seq_state.restore_epoch += 1
+        sync_status_seq_floor(force=True, paths=paths, state=target_state)
+        epoch = seq_state.restore_epoch
     with target_state.context_lock:
         target_state.status_restore_epoch = epoch
     return epoch
@@ -140,34 +135,37 @@ def sync_status_seq_floor(
     force: bool = False,
     db_path: Optional[str] = None,
     paths: Optional[rt.AutoSMMPaths] = None,
+    state: Optional[rt.AppState] = None,
 ) -> int:
     """Seed the in-process sequence counter from the highest persisted status_applied_seq."""
-    global _STATUS_SEQ_COUNTER, _STATUS_SEQ_SEEDED_DB
+    target_state = state if state is not None else rt.STATE
+    seq_state = target_state.order_seq
     target_paths = paths if paths is not None else rt.PATHS
     raw_db = db_path if db_path is not None else target_paths.db_path
     db_key = os.path.normcase(os.path.abspath(str(raw_db))) if raw_db else None
-    with _STATUS_SEQ_LOCK:
-        if db_key and (force or _STATUS_SEQ_SEEDED_DB != db_key):
+    with seq_state.lock:
+        if db_key and (force or seq_state.seeded_db != db_key):
             try:
                 max_seq = get_max_status_applied_seq(db_path=raw_db, paths=target_paths)
-                if max_seq > _STATUS_SEQ_COUNTER:
-                    _STATUS_SEQ_COUNTER = max_seq
-                _STATUS_SEQ_SEEDED_DB = db_key
+                if max_seq > seq_state.counter:
+                    seq_state.counter = max_seq
+                seq_state.seeded_db = db_key
             except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
                 rt.logger.debug(f"Не удалось прочитать max status_applied_seq из БД: {exc}")
-        return _STATUS_SEQ_COUNTER
+        return seq_state.counter
 
 
-def _next_order_status_seq_with_epoch() -> Tuple[int, int]:
-    global _STATUS_SEQ_COUNTER
-    with _STATUS_SEQ_LOCK:
-        sync_status_seq_floor()
-        _STATUS_SEQ_COUNTER += 1
-        return _STATUS_SEQ_COUNTER, _STATUS_RESTORE_EPOCH
+def _next_order_status_seq_with_epoch(*, state: Optional[rt.AppState] = None) -> Tuple[int, int]:
+    target_state = state if state is not None else rt.STATE
+    seq_state = target_state.order_seq
+    with seq_state.lock:
+        sync_status_seq_floor(state=target_state)
+        seq_state.counter += 1
+        return seq_state.counter, seq_state.restore_epoch
 
 
-def _next_order_status_seq() -> int:
-    seq, _epoch = _next_order_status_seq_with_epoch()
+def _next_order_status_seq(*, state: Optional[rt.AppState] = None) -> int:
+    seq, _epoch = _next_order_status_seq_with_epoch(state=state)
     return seq
 
 

@@ -119,7 +119,6 @@ def _get_service_balance_payload(service_number: int, service_cfg: Optional[Dict
     )
 
 
-API_MENU_PAGE_CONTEXT: Dict[int, int] = {}
 API_SERVICES_PER_PAGE = 8
 
 
@@ -262,8 +261,10 @@ def _open_api_menu(
     page: Optional[int] = None,
 ) -> None:
     if page is not None:
-        API_MENU_PAGE_CONTEXT[chat_id] = max(0, int(page))
-    current_page = API_MENU_PAGE_CONTEXT.get(chat_id, 0)
+        with rt.UI.context_lock:
+            rt.UI.api_menu_page_context[chat_id] = max(0, int(page))
+    with rt.UI.context_lock:
+        current_page = rt.UI.api_menu_page_context.get(chat_id, 0)
     cfg = load_config()
     text_, kb = render_api_menu(cfg, use_cache_only=True, page=current_page)
     target_msg_id = _send_or_edit_plain(chat_id, text_, kb, message_id=message_id)
@@ -283,7 +284,11 @@ def _open_api_menu(
                 chat_id,
                 target_msg_id,
                 expected_rev,
-                lambda: render_api_menu(load_config(), use_cache_only=True, page=API_MENU_PAGE_CONTEXT.get(chat_id, 0)),
+                lambda: render_api_menu(
+                    load_config(),
+                    use_cache_only=True,
+                    page=rt.UI.api_menu_page_context.get(chat_id, 0),
+                ),
                 parse_mode="HTML",
             )
             if updated
