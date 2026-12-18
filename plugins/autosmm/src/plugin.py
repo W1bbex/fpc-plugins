@@ -503,7 +503,7 @@ def stop_runtime(*_args: Any, **_kwargs: Any) -> None:
                 try:
                     handler.flush()
                     handler.close()
-                except Exception:
+                except (OSError, ValueError):
                     pass
                 try:
                     rt.logger.removeHandler(handler)

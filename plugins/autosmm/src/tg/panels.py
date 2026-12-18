@@ -135,7 +135,7 @@ def render_api_menu(
     for srv_num, srv_data in sort_service_items(services):
         try:
             srv_int = int(srv_num)
-        except Exception:
+        except (TypeError, ValueError):
             continue
         display_name = build_service_display_name(srv_int, (srv_data or {}).get("api_url"), (srv_data or {}).get("name"))
         payload = (

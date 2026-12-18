@@ -513,7 +513,7 @@ def process_new_lot_id_step(message: types.Message) -> None:
             if str(lot_key).startswith("lot_"):
                 try:
                     lot_indices.append(int(str(lot_key).split("_", 1)[1]))
-                except Exception:
+                except (TypeError, ValueError):
                     continue
         new_lot_key = f"lot_{max(lot_indices, default=0) + 1}"
 
