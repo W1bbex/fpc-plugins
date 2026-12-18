@@ -6,8 +6,8 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-FunPay%20Cardinal-2AABEE?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/w1bbexplugins)
-[![Hub](https://img.shields.io/badge/W1bbex%20Hub-v0.6.0-22C55E?style=for-the-badge)](./plugins/w1bbex-hub/README.md)
-[![AutoSMM](https://img.shields.io/badge/AutoSMM-v1.1.0-F59E0B?style=for-the-badge)](./plugins/autosmm/README.md)
+[![Hub](https://img.shields.io/badge/W1bbex%20Hub-v0.6.1-22C55E?style=for-the-badge)](./plugins/w1bbex-hub/README.md)
+[![AutoSMM](https://img.shields.io/badge/AutoSMM-v1.1.1-F59E0B?style=for-the-badge)](./plugins/autosmm/README.md)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](./LICENSE)
 
 </div>
@@ -20,8 +20,8 @@
 
 | Плагин | Версия | Команды | Доступ | Назначение |
 | :--- | :---: | :--- | :---: | :--- |
-| **[W1bbex Hub](./plugins/w1bbex-hub/README.md)** | `0.6.0` | `/hub` | Бесплатный | Менеджер каталога, лицензий, установки и автообновления плагинов |
-| **[AutoSMM](./plugins/autosmm/README.md)** | `1.1.0` | `/autosmm`, `/chatid` | Бесплатный | Автоматическая обработка и трекинг SMM-заказов через PerfectPanel / Peakerr / SocPanel / Vingboost API |
+| **[W1bbex Hub](./plugins/w1bbex-hub/README.md)** | `0.6.1` | `/hub` | Бесплатный | Менеджер каталога, лицензий, установки и автообновления плагинов |
+| **[AutoSMM](./plugins/autosmm/README.md)** | `1.1.1` | `/autosmm`, `/chatid` | Бесплатный | Автоматическая обработка и трекинг SMM-заказов через PerfectPanel / Peakerr / SocPanel / Vingboost API |
 
 ---
 
@@ -42,13 +42,13 @@
 
 ## ✨ Возможности
 
-### 👨‍💻 W1bbex Hub (`v0.6.0`)
+### 👨‍💻 W1bbex Hub (`v0.6.1`)
 - **Каталог прямо в Telegram** — установка, переустановка, обновление и удаление плагинов без SSH и FTP.
 - **Уведомления об обновлениях Hub и плагинов** — фоновая проверка самого Hub и плагинов каждые 30 минут с переключателем **«Уведомления включены / выключены»**.
 - **Безопасная установка** — проверка SHA-256 и синтаксиса `.py`, автоматическая архивация legacy-дублей и генерация loader-файлов.
 - **Самообновление Hub** — загрузка новой версии в `W1bbexHub.py` и баннер-подтверждение после перезапуска Cardinal.
 
-### ⚡ AutoSMM (`v1.1.0`)
+### ⚡ AutoSMM (`v1.1.1`)
 - **Привязка лотов FunPay** — гибкий маппинг товаров на услуги подключённых SMM-панелей (PerfectPanel / Peakerr / SocPanel / Vingboost API).
 - **Диалог с покупателем** — запрос ссылки или `@username`, валидация ввода, настраиваемые шаблоны сообщений и отмена заказа.
 - **Надёжное хранение** — SQLite (`autosmm.db`) и атомарная запись конфигов с резервным копированием и восстановлением из Telegram.
@@ -60,7 +60,7 @@
 
 ```text
 fpc-plugins/
-├── W1bbexHub.py                  # Готовый однофайловый бандл W1bbex Hub (v0.6.0)
+├── W1bbexHub.py                  # Готовый однофайловый бандл W1bbex Hub (v0.6.1)
 ├── LICENSE                       # Лицензия MIT
 ├── README.md                     # Общая документация репозитория
 └── plugins/
@@ -70,7 +70,7 @@ fpc-plugins/
     │   ├── src/                  # runtime, storage, core, ui/, handlers, plugin
     │   └── tests/                # Модульный и интеграционный pytest-набор Hub
     └── autosmm/                  # Исходники, сборщик и бандл AutoSMM
-        ├── AutoSMM.py            # Готовый однофайловый бандл AutoSMM (v1.1.0)
+        ├── AutoSMM.py            # Готовый однофайловый бандл AutoSMM (v1.1.1)
         ├── build.py              # Генератор plugins/autosmm/AutoSMM.py
         ├── README.md             # Документация AutoSMM
         ├── CHANGELOG.md          # История версий
