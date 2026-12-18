@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import asdict, dataclass
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlparse, urlsplit
@@ -83,16 +84,17 @@ def normalize_chat_id(value: Any) -> Any:
 
 
 def safe_float(value: Any, default: float = 0.0) -> float:
-    """Parse a float safely with fallback default, supporting comma decimals."""
+    """Parse a finite float safely with fallback default, supporting comma decimals."""
     if value is None or isinstance(value, bool):
         return default
     try:
-        return float(value)
+        parsed = float(value)
     except (ValueError, TypeError):
         try:
-            return float(str(value).replace(",", ".").strip())
+            parsed = float(str(value).replace(",", ".").strip())
         except (ValueError, TypeError):
             return default
+    return parsed if math.isfinite(parsed) else default
 
 
 def optional_float(value: Any) -> Optional[float]:
@@ -104,6 +106,26 @@ def optional_float(value: Any) -> Optional[float]:
     except (ValueError, TypeError):
         return None
     return parsed if math.isfinite(parsed) else None
+
+
+def optional_decimal(value: Any) -> Optional[Decimal]:
+    """Parse a finite Decimal strictly without converting Decimal inputs via float."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float):
+        return Decimal(str(value)) if math.isfinite(value) else None
+    text = str(value).replace("\xa0", "").replace(",", ".").strip()
+    if not text:
+        return None
+    try:
+        parsed = Decimal(text)
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    return parsed if parsed.is_finite() else None
 
 
 def normalize_funpay_status(value: Any) -> Optional[str]:

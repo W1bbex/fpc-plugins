@@ -20,7 +20,7 @@ from ..core.panel_errors import (
     _validate_api_key_for_action,
 )
 from ..core.panel_http import _panel_api_json
-from ..models import get_effective_funpay_status, safe_float, safe_int
+from ..models import get_effective_funpay_status, optional_float, safe_float, safe_int
 from ..storage import db_orders
 from ..storage.defaults import DEFAULT_AFTER_COMPLETED_TEMPLATE
 from ..storage.storage import get_order_data, load_config, update_order_fields
@@ -144,7 +144,13 @@ def _fetch_start_notification_charge(
             )
             return None, None, None, None, None
 
-        charge = safe_float(status_data.get("charge"), 0.0)
+        charge = optional_float(status_data.get("charge"))
+        if charge is None:
+            rt.logger.warning(
+                f"START NOTIFICATION CHARGE UNAVAILABLE: order=#{order_id_funpay}, "
+                f"panel_order_id={panel_order_id}, raw_charge={status_data.get('charge')!r}"
+            )
+            return None, None, None, None, None
         raw_currency = status_data.get("currency")
         if raw_currency not in (None, ""):
             currency = normalize_currency_code(raw_currency)

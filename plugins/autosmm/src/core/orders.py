@@ -264,12 +264,21 @@ def _apply_status_result(
             currency = normalize_currency_code(panel_currency)
         else:
             currency = normalize_currency_code(order_record.get("currency") or "RUB")
-    lot_summa = _safe_float(latest_initial.get("summa"), _safe_float(order_record.get("summa"), 0.0))
+    raw_lot_summa = (
+        latest_initial.get("summa")
+        if latest_initial.get("summa") not in (None, "")
+        else order_record.get("summa")
+    )
 
     fx_info: Optional[Dict[str, Any]] = None
     if charge is not None and charge >= 0:
         try:
-            fx_info = compute_order_profit_rub(lot_summa, charge, currency, sale_currency=latest_initial.get("sale_currency"))
+            fx_info = compute_order_profit_rub(
+                raw_lot_summa,
+                charge,
+                currency,
+                sale_currency=latest_initial.get("sale_currency"),
+            )
         except (ValueError, TypeError) as ex:
             rt.logger.error(f"Не удалось рассчитать затраты/профит для заказа #{order_id_funpay}: {ex}")
 
@@ -328,13 +337,14 @@ def _apply_status_result(
         }
         fields["status_stop_reason"] = "unknown_status" if mapped_status == "unknown" else None
         if fx_info is not None and fx_info.get("charge_known") is not False:
-            latest_summa = _safe_float(latest.get("summa"), lot_summa)
+            latest_summa = latest.get("summa") if latest.get("summa") not in (None, "") else raw_lot_summa
             spent_rub_val = fx_info["spent_rub"]
-            net_profit_val = (
-                round(latest_summa - spent_rub_val, 2)
-                if spent_rub_val is not None
-                else None
+            sale_unchanged = (
+                latest.get("summa") == latest_initial.get("summa")
+                and normalize_currency_code(latest.get("sale_currency"))
+                == normalize_currency_code(latest_initial.get("sale_currency"))
             )
+            net_profit_val = fx_info["net_profit"] if sale_unchanged else None
             fields.update(
                 analytics.build_order_charge_fields(
                     latest_summa,
