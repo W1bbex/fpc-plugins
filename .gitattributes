@@ -2,3 +2,6 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+
+W1bbexHub.py linguist-generated=true
+plugins/autosmm/AutoSMM.py linguist-generated=true

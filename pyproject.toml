@@ -52,3 +52,7 @@ known-third-party = ["conftest"]
 python_version = "3.10"
 ignore_missing_imports = true
 warn_unused_configs = true
+exclude = ["^W1bbexHub\\.py$", "^plugins/autosmm/AutoSMM\\.py$"]
+
+[tool.coverage.run]
+omit = ["W1bbexHub.py", "plugins/autosmm/AutoSMM.py"]

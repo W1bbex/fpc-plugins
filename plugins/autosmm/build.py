@@ -11,11 +11,17 @@ OUT_FILE = ROOT / "AutoSMM.py"
 BUNDLE_PKG = "_autosmm_src"
 
 
+def _normalize_newlines(source: str) -> str:
+    """Normalize CRLF/CR line endings to LF for deterministic cross-platform builds."""
+    return source.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _format_source_literal(source: str) -> str:
     """Serialize module source into a parenthesized multi-line string literal."""
-    if not source:
+    normalized = _normalize_newlines(source)
+    if not normalized:
         return '""'
-    lines = source.splitlines(keepends=True)
+    lines = normalized.splitlines(keepends=True)
     rendered = "\n".join(f"        {line!r}" for line in lines)
     return f"(\n{rendered}\n    )"
 
@@ -46,7 +52,7 @@ def _collect_sources(src_dir: Path) -> dict[str, str]:
         if len(rel.parts) > 1 and not (path.parent / "__init__.py").is_file():
             raise FileNotFoundError(f"Missing subpackage initializer: {path.parent / '__init__.py'}")
         key = ".".join(rel.with_suffix("").parts)
-        text = path.read_text(encoding="utf-8")
+        text = _normalize_newlines(path.read_text(encoding="utf-8"))
         ast.parse(text, filename=str(path))
         sources[key] = text
     return sources
@@ -55,7 +61,8 @@ def _collect_sources(src_dir: Path) -> dict[str, str]:
 def _read_runtime_metadata(src_dir: Path) -> dict[str, object]:
     """Read top-level Cardinal metadata constants from src/runtime.py via AST."""
     runtime_path = src_dir / "runtime.py"
-    tree = ast.parse(runtime_path.read_text(encoding="utf-8"), filename=str(runtime_path))
+    runtime_src = _normalize_newlines(runtime_path.read_text(encoding="utf-8"))
+    tree = ast.parse(runtime_src, filename=str(runtime_path))
     want = {"NAME", "VERSION", "DESCRIPTION", "CREDITS", "UUID", "SETTINGS_PAGE"}
     meta: dict[str, object] = {}
     for node in tree.body:
