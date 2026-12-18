@@ -252,6 +252,36 @@ def _legacy_config_file_targets(paths: Optional[rt.AutoSMMPaths] = None) -> set[
     }
 
 
+def _migrate_file_map(
+    file_map: Mapping[str, str],
+    label: str,
+    *,
+    sqlite_targets: set[str],
+    config_targets: set[str],
+    already_migrated: bool,
+    already_files_migrated: bool,
+) -> tuple[List[str], List[str], List[str]]:
+    copied: List[str] = []
+    sqlite_sources: List[str] = []
+    config_sources: List[str] = []
+    for new_path, src_path in file_map.items():
+        norm_new = os.path.normcase(os.path.abspath(str(new_path)))
+        is_sqlite_src = norm_new in sqlite_targets
+        is_config_src = norm_new in config_targets
+        if (is_sqlite_src and already_migrated) or (is_config_src and already_files_migrated):
+            if os.path.exists(src_path):
+                _archive_migrated_file(src_path)
+            continue
+        _copy_storage_file_if_needed(new_path, src_path, copied, label)
+        if not os.path.exists(src_path):
+            continue
+        if is_sqlite_src:
+            sqlite_sources.append(src_path)
+        elif is_config_src and _path_has_content(new_path):
+            config_sources.append(src_path)
+    return copied, sqlite_sources, config_sources
+
+
 def migrate_autosmm_files_from_legacy_if_needed(*, paths: Optional[rt.AutoSMMPaths] = None) -> None:
     """Migrate legacy file layouts and import JSON orders/state into SQLite once."""
     target_paths = paths if paths is not None else rt.PATHS
@@ -264,49 +294,25 @@ def migrate_autosmm_files_from_legacy_if_needed(*, paths: Optional[rt.AutoSMMPat
         already_migrated = bool(state_data.get("legacy_json_migrated_at"))
         already_files_migrated = bool(state_data.get("legacy_files_migrated_at"))
 
-        copied: List[str] = []
-        nested_sqlite_sources: List[str] = []
-        nested_config_sources: List[str] = []
-        for new_path, old_path in _nested_storage_file_map(target_paths).items():
-            norm_new = os.path.normcase(os.path.abspath(str(new_path)))
-            is_sqlite_src = norm_new in sqlite_targets
-            is_config_src = norm_new in config_targets
-            if is_sqlite_src and already_migrated:
-                if os.path.exists(old_path):
-                    _archive_migrated_file(old_path)
-                continue
-            if is_config_src and already_files_migrated:
-                if os.path.exists(old_path):
-                    _archive_migrated_file(old_path)
-                continue
-            _copy_storage_file_if_needed(new_path, old_path, copied, "nested")
-            if is_sqlite_src and os.path.exists(old_path):
-                nested_sqlite_sources.append(old_path)
-            elif is_config_src and os.path.exists(old_path) and _path_has_content(new_path):
-                nested_config_sources.append(old_path)
+        copied, nested_sqlite_sources, nested_config_sources = _migrate_file_map(
+            _nested_storage_file_map(target_paths),
+            "nested",
+            sqlite_targets=sqlite_targets,
+            config_targets=config_targets,
+            already_migrated=already_migrated,
+            already_files_migrated=already_files_migrated,
+        )
         if copied:
             logger.debug(f"AUTO SMM STORAGE MIGRATION: nested -> flat: {', '.join(copied)}")
 
-        legacy_copied: List[str] = []
-        legacy_sqlite_sources: List[str] = []
-        legacy_config_sources: List[str] = []
-        for new_path, legacy_path in _legacy_storage_file_map(target_paths).items():
-            norm_new = os.path.normcase(os.path.abspath(str(new_path)))
-            is_sqlite_src = norm_new in sqlite_targets
-            is_config_src = norm_new in config_targets
-            if is_sqlite_src and already_migrated:
-                if os.path.exists(legacy_path):
-                    _archive_migrated_file(legacy_path)
-                continue
-            if is_config_src and already_files_migrated:
-                if os.path.exists(legacy_path):
-                    _archive_migrated_file(legacy_path)
-                continue
-            _copy_storage_file_if_needed(new_path, legacy_path, legacy_copied, "storage/cache")
-            if is_sqlite_src and os.path.exists(legacy_path):
-                legacy_sqlite_sources.append(legacy_path)
-            elif is_config_src and os.path.exists(legacy_path) and _path_has_content(new_path):
-                legacy_config_sources.append(legacy_path)
+        legacy_copied, legacy_sqlite_sources, legacy_config_sources = _migrate_file_map(
+            _legacy_storage_file_map(target_paths),
+            "storage/cache",
+            sqlite_targets=sqlite_targets,
+            config_targets=config_targets,
+            already_migrated=already_migrated,
+            already_files_migrated=already_files_migrated,
+        )
 
         migrated_to_sqlite = migrate_legacy_json_to_sqlite(paths=target_paths)
         if migrated_to_sqlite or already_migrated:

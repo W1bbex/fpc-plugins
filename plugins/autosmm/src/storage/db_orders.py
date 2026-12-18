@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import sqlite3
 import time
@@ -321,9 +322,10 @@ def upsert_order(
 ) -> Dict[str, Any]:
     """Create or update an order while preserving existing accounting/runtime attributes."""
     target_id = str(order_id or "").strip()
-    if conn is not None:
+    conn_cm = contextlib.nullcontext(conn) if conn is not None else _connect(db_path, paths=paths)
+    with conn_cm as active_conn:
         result = _upsert_order_on_conn(
-            conn,
+            active_conn,
             chat_id,
             order_id,
             panel_order_id,
@@ -338,24 +340,6 @@ def upsert_order(
             funpay_status=funpay_status,
             **extra_fields,
         )
-    else:
-        with _connect(db_path, paths=paths) as owned_conn:
-            result = _upsert_order_on_conn(
-                owned_conn,
-                chat_id,
-                order_id,
-                panel_order_id,
-                status,
-                chistota,
-                customer_url,
-                quantity,
-                service_number,
-                is_refunded=is_refunded,
-                fallback_used=fallback_used,
-                fallback_reason=fallback_reason,
-                funpay_status=funpay_status,
-                **extra_fields,
-            )
     logger.info(
         f"Данные заказа #{target_id} (panel order ID: {panel_order_id}) сохранены/обновлены. "
         f"fallback_used={(bool(fallback_used) if fallback_used or fallback_reason not in (None, '') else 'not_set')}, "

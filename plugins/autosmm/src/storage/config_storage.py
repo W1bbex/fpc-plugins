@@ -242,6 +242,84 @@ def _sync_runtime_config_refs(cfg: Any, *, state: Optional[rt.AppState] = None) 
                 target_state.sales_reconcile_cursor = None
 
 
+def _read_config_file(cfg_file: str) -> Tuple[Any, Optional[OSError]]:
+    if not os.path.exists(cfg_file):
+        logger.debug(f"Файл конфигурации {cfg_file} не найден. Проверяем резервную копию.")
+        return None, None
+    try:
+        with open(cfg_file, "r", encoding="utf-8") as fh:
+            file_content = fh.read()
+        if not file_content.strip():
+            logger.error(f"Файл конфигурации {cfg_file} пуст.")
+            return None, None
+        return json.loads(file_content), None
+    except json.JSONDecodeError as exc:
+        logger.error(f"Ошибка при чтении JSON {cfg_file}: {exc}")
+        return None, None
+    except OSError as exc:
+        logger.error(f"Ошибка при открытии {cfg_file}: {exc}")
+        return None, exc
+
+
+def _try_restore_from_backup(
+    cfg_file: str,
+    bak_file: str,
+    *,
+    can_write: bool,
+    state: Optional[rt.AppState],
+) -> Any:
+    if not os.path.exists(bak_file):
+        return None
+    try:
+        if os.path.getsize(bak_file) <= 0:
+            return None
+        logger.warning(f"Попытка восстановить конфиг из резервной копии {bak_file}...")
+        with open(bak_file, "r", encoding="utf-8") as fh:
+            bak_content = fh.read().strip()
+        if not bak_content:
+            return None
+        bak_data = json.loads(bak_content)
+        if not isinstance(bak_data, dict) or not bak_data:
+            return None
+        logger.info(f"Конфигурация успешно восстановлена из {bak_file}!")
+        if can_write:
+            save_config(bak_data, config_path=cfg_file, config_bak_path=bak_file, state=state)
+        return bak_data
+    except (OSError, ValueError) as bak_exc:
+        logger.error(f"Ошибка восстановления из {bak_file}: {bak_exc}")
+        return None
+
+
+def _handle_unreadable_config(
+    cfg_file: str,
+    bak_file: str,
+    read_os_error: Optional[OSError],
+    state: Optional[rt.AppState],
+) -> Dict[str, Any]:
+    if read_os_error is not None:
+        logger.warning(
+            "Конфигурация %s временно недоступна (%s); файл не помечается как повреждённый и не перезаписывается.",
+            cfg_file,
+            read_os_error,
+        )
+        fallback_state = state if state is not None else rt.STATE
+        if isinstance(fallback_state.config, dict) and fallback_state.config:
+            return copy.deepcopy(fallback_state.config)
+        return create_default_config()
+
+    corrupt_path = f"{cfg_file}.corrupt_{int(time.time())}"
+    if os.path.exists(cfg_file):
+        try:
+            shutil.copy2(cfg_file, corrupt_path)
+            logger.warning(f"Поврежденный конфиг скопирован в {corrupt_path}")
+        except OSError as copy_exc:
+            logger.warning(f"Не удалось скопировать поврежденный конфиг в {corrupt_path}: {copy_exc}")
+    logger.error("Не удалось прочитать конфиг. Создаем конфигурацию по умолчанию.")
+    cfg = create_default_config()
+    save_config(cfg, config_path=cfg_file, config_bak_path=bak_file, state=state)
+    return cfg
+
+
 def load_config(
     config_path: Optional[str] = None,
     *,
@@ -253,68 +331,16 @@ def load_config(
     logger.debug("Загрузка конфигурации (файл настроек)...")
     cfg_file, bak_file = _resolve_config_paths(config_path, config_bak_path, paths)
     with CONFIG_LOCK:
-        raw_data = None
-        read_os_error: OSError | None = None
-        if os.path.exists(cfg_file):
-            try:
-                with open(cfg_file, "r", encoding="utf-8") as fh:
-                    file_content = fh.read()
-                if file_content.strip():
-                    raw_data = json.loads(file_content)
-                else:
-                    logger.error(f"Файл конфигурации {cfg_file} пуст.")
-            except json.JSONDecodeError as exc:
-                logger.error(f"Ошибка при чтении JSON {cfg_file}: {exc}")
-            except OSError as exc:
-                read_os_error = exc
-                logger.error(f"Ошибка при открытии {cfg_file}: {exc}")
-        else:
-            logger.debug(f"Файл конфигурации {cfg_file} не найден. Проверяем резервную копию.")
-
-        if (not isinstance(raw_data, dict) or not raw_data) and os.path.exists(bak_file):
-            try:
-                if os.path.getsize(bak_file) > 0:
-                    logger.warning(f"Попытка восстановить конфиг из резервной копии {bak_file}...")
-                    with open(bak_file, "r", encoding="utf-8") as fh:
-                        bak_content = fh.read().strip()
-                    if bak_content:
-                        bak_data = json.loads(bak_content)
-                        if isinstance(bak_data, dict) and bak_data:
-                            logger.info(f"Конфигурация успешно восстановлена из {bak_file}!")
-                            raw_data = bak_data
-                            if read_os_error is None:
-                                save_config(
-                                    raw_data,
-                                    config_path=cfg_file,
-                                    config_bak_path=bak_file,
-                                    state=state,
-                                )
-            except (OSError, ValueError) as bak_exc:
-                logger.error(f"Ошибка восстановления из {bak_file}: {bak_exc}")
-
+        raw_data, read_os_error = _read_config_file(cfg_file)
         if not isinstance(raw_data, dict) or not raw_data:
-            if read_os_error is not None:
-                logger.warning(
-                    "Конфигурация %s временно недоступна (%s); файл не помечается как повреждённый и не перезаписывается.",
-                    cfg_file,
-                    read_os_error,
-                )
-                fallback_state = state if state is not None else rt.STATE
-                if isinstance(fallback_state.config, dict) and fallback_state.config:
-                    return copy.deepcopy(fallback_state.config)
-                return create_default_config()
-
-            corrupt_path = f"{cfg_file}.corrupt_{int(time.time())}"
-            if os.path.exists(cfg_file):
-                try:
-                    shutil.copy2(cfg_file, corrupt_path)
-                    logger.warning(f"Поврежденный конфиг скопирован в {corrupt_path}")
-                except OSError as copy_exc:
-                    logger.warning(f"Не удалось скопировать поврежденный конфиг в {corrupt_path}: {copy_exc}")
-            logger.error("Не удалось прочитать конфиг. Создаем конфигурацию по умолчанию.")
-            cfg = create_default_config()
-            save_config(cfg, config_path=cfg_file, config_bak_path=bak_file, state=state)
-            return cfg
+            raw_data = _try_restore_from_backup(
+                cfg_file,
+                bak_file,
+                can_write=read_os_error is None,
+                state=state,
+            )
+        if not isinstance(raw_data, dict) or not raw_data:
+            return _handle_unreadable_config(cfg_file, bak_file, read_os_error, state)
 
         defaults_changed = _ensure_config_defaults(raw_data)
         uids_changed = ensure_service_panel_uids(raw_data)
