@@ -63,25 +63,43 @@ def render_main_menu(
     _catalog_notice(card, catalog_status)
 
     kb = KeyboardBuilder()
+    needs_attention = bool(restart or updates or broken)
+    my_plugins_btn = Btn(f"Мои плагины · {len(mine)}", "hub:catalog:mine:0", style="primary", icon="plugin")
+    catalog_btn = Btn("Каталог", "hub:plugins_menu", style="primary", icon="apps")
+    full_catalog_btn = Btn("Каталог плагинов", "hub:plugins_menu", style="primary", icon="apps")
+
     if hub_pending_version:
         card.paragraph(f"Hub {code(hub_pending_version)} загружен · нужен перезапуск")
         kb.row(Btn("Перезапустить Cardinal", "hub:restart:hub", style="success", icon="refresh"))
-    elif has_hub_update:
-        card.paragraph(f"Доступен Hub {code(hub_latest_version)}")
-    if not hub_pending_version and (restart or updates or broken):
+        if mine:
+            kb.row(my_plugins_btn, catalog_btn)
+        else:
+            kb.row(full_catalog_btn)
+    elif needs_attention:
+        if has_hub_update:
+            card.paragraph(f"Доступен Hub {code(hub_latest_version)}")
         kb.row(Btn("Требуют внимания", "hub:catalog:attention:0", style="primary", icon="alert"))
-    elif not hub_pending_version:
-        kb.row(Btn("Мои плагины" if mine else "Каталог плагинов", "hub:catalog:mine:0" if mine else "hub:plugins_menu", style="success", icon="apps"))
+        if mine:
+            kb.row(my_plugins_btn, catalog_btn)
+        else:
+            kb.row(full_catalog_btn)
+    else:
+        if has_hub_update:
+            card.paragraph(f"Доступен Hub {code(hub_latest_version)}")
+        if mine:
+            kb.row(Btn("Мои плагины", "hub:catalog:mine:0", style="success", icon="apps"))
+            kb.row(full_catalog_btn)
+        else:
+            kb.row(Btn("Каталог плагинов", "hub:plugins_menu", style="success", icon="apps"))
 
-    if mine and (hub_pending_version or restart or updates or broken):
-        kb.row(Btn(f"Мои плагины · {len(mine)}", "hub:catalog:mine:0", style="primary", icon="plugin"),
-               Btn("Каталог", "hub:plugins_menu", style="primary", icon="apps"))
-    elif mine or hub_pending_version:
-        kb.row(Btn("Каталог плагинов", "hub:plugins_menu", style="primary", icon="apps"))
     kb.row(Btn(f"Ключи · {keys_count}", "hub:licenses", style="primary", icon="key"),
            Btn("Настройки", "hub:settings", style="primary", icon="settings"))
-    kb.row(Btn("Уведомления включены" if notify_updates else "Уведомления выключены", "hub:toggle_notify_main",
-               style="success" if notify_updates else "danger", icon="bell" if notify_updates else "bell_off"))
+    kb.row(Btn(
+        "Уведомления включены" if notify_updates else "Уведомления выключены",
+        "hub:toggle_notify_main",
+        style="success" if notify_updates else "danger",
+        icon="bell" if notify_updates else "bell_off",
+    ))
     if has_hub_update and not hub_pending_version:
         kb.row(Btn(f"Обновить W1bbex Hub до {hub_latest_version}", "hub:update_hub", style="danger", icon="download"))
     return card.build(), kb.build()
