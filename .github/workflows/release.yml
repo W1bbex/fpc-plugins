@@ -1,0 +1,150 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - "autosmm-v*"
+      - "w1bbex-hub-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint and type-check
+        run: |
+          ruff check --no-cache .
+          mypy --config-file pyproject.toml plugins/autosmm/src
+          mypy --config-file pyproject.toml plugins/w1bbex-hub/src
+          mypy --config-file pyproject.toml scripts/verify_bundles.py
+          python -u scripts/verify_bundles.py
+
+      - name: Prepare release metadata
+        id: meta
+        shell: python
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          import ast
+          import hashlib
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          tag = os.environ["TAG_NAME"]
+          configs = {
+              "autosmm-v": {
+                  "name": "AutoSMM",
+                  "dir": Path("plugins/autosmm"),
+                  "runtime": Path("plugins/autosmm/src/runtime.py"),
+                  "asset": Path("plugins/autosmm/AutoSMM.py"),
+                  "changelog": Path("plugins/autosmm/CHANGELOG.md"),
+              },
+              "w1bbex-hub-v": {
+                  "name": "W1bbex Hub",
+                  "dir": Path("plugins/w1bbex-hub"),
+                  "runtime": Path("plugins/w1bbex-hub/src/runtime.py"),
+                  "asset": Path("W1bbexHub.py"),
+                  "changelog": None,
+              },
+          }
+
+          matched_prefix = next((p for p in configs if tag.startswith(p)), None)
+          if matched_prefix is None:
+              sys.exit(f"Unsupported release tag format: {tag}")
+
+          cfg = configs[matched_prefix]
+          tag_version = tag[len(matched_prefix):]
+          tree = ast.parse(cfg["runtime"].read_text(encoding="utf-8"))
+          runtime_meta = {}
+          for node in tree.body:
+              if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                  key = node.targets[0].id
+                  if key in {"VERSION", "RELEASE_NOTES", "DESCRIPTION"}:
+                      runtime_meta[key] = ast.literal_eval(node.value)
+
+          src_version = str(runtime_meta.get("VERSION", ""))
+          if src_version != tag_version:
+              sys.exit(
+                  f"Tag version {tag_version!r} does not match {cfg['runtime']} VERSION={src_version!r}"
+              )
+
+          notes_parts = []
+          changelog_path = cfg["changelog"]
+          if changelog_path and changelog_path.is_file():
+              text = changelog_path.read_text(encoding="utf-8")
+              pattern = rf"(?ms)^## \[v{re.escape(tag_version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+              match = re.search(pattern, text)
+              if match:
+                  section = re.sub(r"(?:\r?\n---\s*)+\Z", "", match.group(1).strip())
+                  if section:
+                      notes_parts.append(section)
+          elif runtime_meta.get("RELEASE_NOTES"):
+              notes_parts.append(str(runtime_meta["RELEASE_NOTES"]).strip())
+
+          asset_path = cfg["asset"]
+          if not asset_path.is_file():
+              sys.exit(f"Release asset not found: {asset_path}")
+
+          sha256 = hashlib.sha256(asset_path.read_bytes()).hexdigest()
+          notes_parts.append(f"**SHA-256 (`{asset_path.name}`):** `{sha256}`")
+
+          notes_file = Path("release_notes.md")
+          notes_file.write_text("\n\n".join(notes_parts) + "\n", encoding="utf-8")
+
+          output_path = Path(os.environ["GITHUB_OUTPUT"])
+          with output_path.open("a", encoding="utf-8") as fp:
+              fp.write(f"plugin_dir={cfg['dir'].as_posix()}\n")
+              fp.write(f"asset_path={asset_path.as_posix()}\n")
+              fp.write(f"title={cfg['name']} v{tag_version}\n")
+              fp.write(f"notes_file={notes_file.as_posix()}\n")
+              is_pre = "true" if any(m in tag_version for m in ("-", "alpha", "beta", "rc")) else "false"
+              fp.write(f"prerelease={is_pre}\n")
+
+      - name: Run plugin tests
+        working-directory: ${{ steps.meta.outputs.plugin_dir }}
+        run: |
+          python -m pytest -q
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          TITLE: ${{ steps.meta.outputs.title }}
+          ASSET_PATH: ${{ steps.meta.outputs.asset_path }}
+          NOTES_FILE: ${{ steps.meta.outputs.notes_file }}
+          IS_PRE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release edit "$TAG_NAME" --title "$TITLE" --notes-file "$NOTES_FILE"
+            gh release upload "$TAG_NAME" "$ASSET_PATH" --clobber
+          else
+            PRE_FLAG=""
+            if [ "$IS_PRE" = "true" ]; then
+              PRE_FLAG="--prerelease"
+            fi
+            gh release create "$TAG_NAME" "$ASSET_PATH" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE" \
+              --verify-tag \
+              $PRE_FLAG
+          fi
