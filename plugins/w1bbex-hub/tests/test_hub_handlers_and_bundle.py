@@ -823,22 +823,22 @@ def test_reload_restarts_update_loop_survives_oserror_and_cancels_timer(
     assert oserror_raised.wait(2)
     lifecycle.wake_update_checker()
     assert second_cycle_after_err.wait(2)
-    t1 = lifecycle._UPDATE_THREAD
+    t1 = lifecycle._STATE.update_thread
 
     storage.save_pending_restart({"action": "hub", "chat_id": 777, "target_version": runtime.VERSION})
     lifecycle.post_init_cardinal(c1)
-    timer = lifecycle._POST_RESTART_TIMER
+    timer = lifecycle._STATE.post_restart_timer
     assert timer is not None
 
     lifecycle.stop_hub()
     assert getattr(timer, "finished", None) is not None and timer.finished.is_set()
-    assert lifecycle._POST_RESTART_TIMER is None
+    assert lifecycle._STATE.post_restart_timer is None
 
     c2 = make_fake_cardinal(authorized_users={42})
     c2.tag = 2
     handlers.custom_init(c2)
     assert reloaded_ran.wait(2)
-    t2 = lifecycle._UPDATE_THREAD
+    t2 = lifecycle._STATE.update_thread
     assert t2 is not None and t2 is not t1
     if t1 is not None:
         t1.join(timeout=2)

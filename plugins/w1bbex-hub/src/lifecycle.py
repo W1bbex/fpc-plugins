@@ -61,22 +61,6 @@ class _LifecycleState:
 
 _STATE = _LifecycleState()
 
-_COMPAT_STATE_ATTRS = {
-    "_UPDATE_THREAD": "update_thread",
-    "_POST_RESTART_TIMER": "post_restart_timer",
-    "_POST_RESTART_ACTIVE": "post_restart_active",
-    "_POST_INIT_EVENT": "post_init_event",
-    "_POST_RESTART_WAKE_EVENT": "post_restart_wake_event",
-    "_FALLBACK_THREAD": "fallback_thread",
-}
-
-
-def __getattr__(name: str) -> Any:
-    attr_name = _COMPAT_STATE_ATTRS.get(name)
-    if attr_name is not None:
-        return getattr(_STATE, attr_name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 
 def wake_update_checker() -> None:
     """Wake both legacy global wake event and the active reloadable update loop."""
