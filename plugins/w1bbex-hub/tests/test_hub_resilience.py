@@ -284,7 +284,7 @@ def test_interval_prompt_has_cancel_button_and_fallback_send_when_edit_fails(
         chat=SimpleNamespace(id=777),
         message_id=901,
     )
-    controller.navigation._process_interval_input(interval_msg, cb, prompt_msg_id=101)
+    controller.navigation.process_interval_input(interval_msg, cb, prompt_msg_id=101)
     assert cardinal.telegram.bot.delete_message.called
     assert cardinal.telegram.bot.send_message.call_count >= 2
 
@@ -326,7 +326,7 @@ def test_trial_confirm_error_in_thread_survives_acked_query_and_sends_html_alert
     monkeypatch.setattr(hub_api, "request_trial_key", lambda *a, **kw: (False, "Лимит пробных периодов исчерпан"))
 
     done = threading.Event()
-    orig_alert = controller.transport._alert
+    orig_alert = controller.transport.alert
 
     def tracked_alert(*args, **kwargs):
         res = orig_alert(*args, **kwargs)
@@ -488,7 +488,7 @@ def test_interval_input_slash_command_cancels_and_deletes_prompt(
         chat=SimpleNamespace(id=777),
         message_id=902,
     )
-    controller.navigation._process_interval_input(slash_msg, cb, prompt_msg_id=102)
+    controller.navigation.process_interval_input(slash_msg, cb, prompt_msg_id=102)
     assert cardinal.telegram.bot.delete_message.called
     deleted_id = cardinal.telegram.bot.delete_message.call_args[0][1]
     assert deleted_id == 102
@@ -522,7 +522,7 @@ def test_transport_alert_suppresses_fallback_send_failure_without_name_error() -
 
     cb = _make_callback(data="hub:main")
     # Must not raise NameError: name 'logger' is not defined
-    res = transport._alert(cb, "Alert message", show_alert=True)
+    res = transport.alert(cb, "Alert message", show_alert=True)
     assert res == handlers.CB_ANSWERED
 
 

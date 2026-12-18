@@ -53,7 +53,7 @@ class HubController:
             on_main_content=self.navigation.main_content,
             on_hub_command=self.navigation.hub_command,
             on_safe_refresh=self.navigation.safe_refresh_callback_screen,
-            on_interval_input=self.navigation._process_interval_input,
+            on_interval_input=self.navigation.process_interval_input,
         )
 
     def set_routes(
@@ -69,25 +69,25 @@ class HubController:
         """Resolve a tokenized callback_data and execute the matching Hub route."""
         resolved = resolve_callback_data(getattr(c, "data", None))
         if not resolved or resolved == getattr(c, "data", None):
-            return self.transport._alert(c, "Кнопка устарела · откройте /hub заново.")
+            return self.transport.alert(c, "Кнопка устарела · откройте /hub заново.")
         fn = self._exact_routes.get(resolved)
         if fn is not None:
             return fn(c)
         for prefix, handler in self._prefix_routes:
             if resolved.startswith(prefix):
                 return handler(c, _parse_cb_arg(resolved, prefix))
-        return self.transport._alert(c, "Действие не найдено · откройте /hub заново.")
+        return self.transport.alert(c, "Действие не найдено · откройте /hub заново.")
 
     def wrap_cb(self, func: Callable[[CallbackQuery], Any]) -> Callable[[CallbackQuery], None]:
         def wrapper(c: CallbackQuery) -> None:
             cb_id = getattr(c, "id", None)
             try:
                 if not _is_authorized(self.tg, getattr(c, "from_user", None)):
-                    self.transport._ack(c)
+                    self.transport.ack(c)
                     return
                 msg = c.message
                 if msg is None:
-                    self.transport._alert(c, "Сообщение устарело · откройте /hub")
+                    self.transport.alert(c, "Сообщение устарело · откройте /hub")
                     return
                 self.menu_background.invalidate(msg.chat.id, msg.id)
                 self.session.clear_step_state(self.tg, msg.chat.id, self.session.step_user_id(c))
@@ -95,14 +95,14 @@ class HubController:
             except Exception:
                 logger.exception("Hub callback failed")
                 if getattr(c, "message", None):
-                    self.transport._alert(c, "Не удалось выполнить действие · откройте /hub и повторите попытку")
+                    self.transport.alert(c, "Не удалось выполнить действие · откройте /hub и повторите попытку")
             finally:
                 if cb_id is not None:
                     with self.transport._acked_lock:
                         was_acked = cb_id in self.transport._acked_callbacks
                     if not was_acked:
                         try:
-                            self.transport._ack(c)
+                            self.transport.ack(c)
                         except Exception:
                             logger.debug("Could not acknowledge callback", exc_info=True)
                     self.transport._unack(cb_id)
@@ -113,7 +113,7 @@ class HubController:
         if msg is None:
             return
         text, kb = render_resources()
-        self.transport._edit_html(text, msg.chat.id, msg.id, reply_markup=kb, disable_web_page_preview=True)
+        self.transport.edit_html(text, msg.chat.id, msg.id, reply_markup=kb, disable_web_page_preview=True)
 
     def cancel_step(self, c: CallbackQuery) -> None:
         msg = c.message
@@ -127,7 +127,7 @@ class HubController:
             update_data(lambda d: d.__setitem__("notify_updates", not d.get("notify_updates", True)))
         except OSError:
             logger.exception("Failed toggling notify_updates")
-            return self.transport._alert(c, "Не удалось сохранить настройку")
+            return self.transport.alert(c, "Не удалось сохранить настройку")
         if return_to_main:
             self.navigation.main_menu(c)
         else:
@@ -159,7 +159,7 @@ class HubController:
 
     def remind_handler(self, c: CallbackQuery, pid_ver: Optional[str]) -> Any:
         if not pid_ver:
-            return self.transport._alert(c, "Некорректные данные")
+            return self.transport.alert(c, "Некорректные данные")
         msg = c.message
         shown_version = self._shown_plugin_update_version(msg, f"hub:upd:{pid_ver}")
         if shown_version:
@@ -167,9 +167,9 @@ class HubController:
         try:
             update_data(lambda d: d.setdefault("notified_updates", {}).__setitem__(pid_ver, time.time() + 86400))
         except OSError as exc:
-            return self.transport._alert(c, f"Ошибка сохранения: {exc}")
+            return self.transport.alert(c, f"Ошибка сохранения: {exc}")
 
-        self.transport._alert(c, "Напоминание отложено на 24 часа")
+        self.transport.alert(c, "Напоминание отложено на 24 часа")
         if msg is not None:
             try:
                 self.bot.delete_message(msg.chat.id, msg.id)
@@ -181,10 +181,10 @@ class HubController:
         try:
             updated, _ = update_data(lambda d: d.__setitem__("notify_updates", not d.get("notify_updates", True)))
         except OSError as exc:
-            return self.transport._alert(c, f"Ошибка сохранения: {exc}")
+            return self.transport.alert(c, f"Ошибка сохранения: {exc}")
 
         enabled = updated.get("notify_updates", True)
-        self.transport._alert(c, "Уведомления включены" if enabled else "Уведомления выключены", show_alert=False)
+        self.transport.alert(c, "Уведомления включены" if enabled else "Уведомления выключены", show_alert=False)
         msg = c.message
         rebuilt = rebuild_notification_toggle_markup(getattr(msg, "reply_markup", None), enabled)
         if msg is not None and rebuilt is not None:
@@ -196,7 +196,7 @@ class HubController:
                 )
             except Exception:
                 logger.exception("Could not update notification button markup")
-                return self.transport._alert(c, "Настройка сохранена · откройте /hub, чтобы увидеть текущее состояние")
+                return self.transport.alert(c, "Настройка сохранена · откройте /hub, чтобы увидеть текущее состояние")
         return CB_ANSWERED
 
 

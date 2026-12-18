@@ -110,12 +110,12 @@ class HubNavigation:
         chat_id = msg.chat.id
         msg_id = msg.id
         text, kb = self.main_content(callback.from_user)
-        self.transport._edit_html(text, chat_id, msg_id, reply_markup=kb)
+        self.transport.edit_html(text, chat_id, msg_id, reply_markup=kb)
 
         def redraw() -> None:
             new_text, new_kb = self.main_content(callback.from_user)
             if new_text != text or new_kb.to_json() != kb.to_json():
-                self.transport._edit_html(new_text, chat_id, msg_id, reply_markup=new_kb)
+                self.transport.edit_html(new_text, chat_id, msg_id, reply_markup=new_kb)
 
         self.schedule_menu(chat_id, msg_id, callback.from_user, redraw)
 
@@ -131,13 +131,13 @@ class HubNavigation:
             except OSError:
                 logger.exception("Failed saving owner_tg_id")
         text, kb = self.main_content(message.from_user)
-        sent = self.transport._send_html(message.chat.id, text, reply_markup=kb)
+        sent = self.transport.send_html(message.chat.id, text, reply_markup=kb)
         msg_id = getattr(sent, "message_id", None) or getattr(sent, "id", None)
         if msg_id:
             def redraw() -> None:
                 new_text, new_kb = self.main_content(message.from_user)
                 if new_text != text or new_kb.to_json() != kb.to_json():
-                    self.transport._edit_html(new_text, message.chat.id, msg_id, reply_markup=new_kb)
+                    self.transport.edit_html(new_text, message.chat.id, msg_id, reply_markup=new_kb)
 
             self.schedule_menu(message.chat.id, msg_id, message.from_user, redraw)
 
@@ -150,7 +150,7 @@ class HubNavigation:
             background.views[(chat, message)] = serial
             cached_ver, _ = background.version if background.version else (None, False)
         text, keyboard = render_hub_release(VERSION, cached_ver if cached_ver else None, None, loading=True)
-        self.transport._edit_html(text, chat, message, reply_markup=keyboard)
+        self.transport.edit_html(text, chat, message, reply_markup=keyboard)
 
         def refresh() -> None:
             latest, notes = fetch_release_notes()
@@ -160,7 +160,7 @@ class HubNavigation:
                 should_edit = not STOP_EVENT.is_set() and background.views.get((chat, message)) == serial
             if should_edit:
                 try:
-                    self.transport._edit_html(body, chat, message, reply_markup=markup)
+                    self.transport.edit_html(body, chat, message, reply_markup=markup)
                 except Exception:
                     logger.exception("Failed refreshing Hub release details")
 
@@ -217,17 +217,17 @@ class HubNavigation:
         states, _ = self._states(force_refresh=force_refresh, cached_only=not force_refresh)
         status = catalog_status()
         text, markup = render_plugins_menu(states, page, view, status)
-        self.transport._edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
+        self.transport.edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
         self.session.set_catalog_view(callback.message.chat.id, callback.message.id, view)
         if force_refresh:
             notice = "Каталог обновлён" if status["available"] else "Не удалось обновить каталог"
-            return self.transport._alert(callback, notice, show_alert=False)
+            return self.transport.alert(callback, notice, show_alert=False)
 
         def redraw() -> None:
             current, _ = self._states(cached_only=True)
             body, keyboard = render_plugins_menu(current, page, view, catalog_status())
             if body != text or keyboard.to_json() != markup.to_json():
-                self.transport._edit_html(body, callback.message.chat.id, callback.message.id, reply_markup=keyboard)
+                self.transport.edit_html(body, callback.message.chat.id, callback.message.id, reply_markup=keyboard)
 
         if view == "all" or catalog_status().get("loading") or not catalog_status().get("available", True):
             self.schedule_menu(
@@ -252,7 +252,7 @@ class HubNavigation:
         states, _ = self._states(cached_only=True)
         state = next((item for item in states if item["id"] == plugin_name), None)
         if state is None:
-            return self.transport._alert(callback, "Плагин не найден · обновите каталог")
+            return self.transport.alert(callback, "Плагин не найден · обновите каталог")
         if view == "diagnostics":
             text, markup = render_plugin_diagnostics(state)
         else:
@@ -263,7 +263,7 @@ class HubNavigation:
                 catalog_view=previous,
                 desc_page=desc_page,
             )
-        self.transport._edit_html(
+        self.transport.edit_html(
             text, callback.message.chat.id, callback.message.id, reply_markup=markup, disable_web_page_preview=True
         )
         return None
@@ -275,7 +275,7 @@ class HubNavigation:
         plugins = getattr(self.cardinal, "plugins", {})
         plugin = plugins.get(uid) if isinstance(plugins, dict) else None
         if not plugin or state is None or state.get("needs_restart"):
-            return self.transport._alert(callback, "Плагин недоступен · обновите карточку")
+            return self.transport.alert(callback, "Плагин недоступен · обновите карточку")
         if bool(plugin.enabled) != enabled:
             self.cardinal.toggle_plugin(uid)
         return self.plugin_info_menu(callback, plugin_name)
@@ -284,7 +284,7 @@ class HubNavigation:
         states, data = self._states(cached_only=True)
         names = {state["id"]: state["name"] for state in states}
         text, markup = render_licenses(data.get("keys") or {}, names)
-        self.transport._edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
+        self.transport.edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
 
     def settings_menu(self, callback: Any) -> None:
         data = load_data()
@@ -295,14 +295,14 @@ class HubNavigation:
             bool(data.get("auto_check_updates", True)),
             interval,
         )
-        self.transport._edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
+        self.transport.edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
 
     def toggle_auto_check(self, callback: Any) -> Any:
         try:
             update_data(lambda data: data.__setitem__("auto_check_updates", not data.get("auto_check_updates", True)))
         except OSError:
             logger.exception("Failed saving automatic update check setting")
-            return self.transport._alert(callback, "Не удалось сохранить настройку")
+            return self.transport.alert(callback, "Не удалось сохранить настройку")
         wake_update_checker()
         return self.settings_menu(callback)
 
@@ -314,7 +314,7 @@ class HubNavigation:
 
     def check_interval_menu(self, callback: Any) -> None:
         text, markup = self._build_check_interval_card(load_data())
-        self.transport._edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
+        self.transport.edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
 
     def _save_interval(self, minutes: int) -> None:
         def save(data: dict[str, Any]) -> None:
@@ -327,20 +327,20 @@ class HubNavigation:
 
     def set_interval_callback(self, callback: Any, raw: str | None) -> Any:
         if not raw or not raw.isascii() or not raw.isdigit() or len(raw) > 5:
-            return self.transport._alert(callback, "Неверный интервал")
+            return self.transport.alert(callback, "Неверный интервал")
         minutes = int(raw)
         if minutes != 0 and not 5 <= minutes <= 10080:
-            return self.transport._alert(callback, "Укажите от 5 до 10 080 минут")
+            return self.transport.alert(callback, "Укажите от 5 до 10 080 минут")
         try:
             self._save_interval(minutes)
         except OSError:
             logger.exception("Failed saving update interval")
-            return self.transport._alert(callback, "Не удалось сохранить настройку")
+            return self.transport.alert(callback, "Не удалось сохранить настройку")
         return self.check_interval_menu(callback)
 
     def custom_interval_prompt(self, callback: Any) -> None:
         text, prompt_kb = render_custom_interval_prompt()
-        msg = self.transport._send_html(
+        msg = self.transport.send_html(
             callback.message.chat.id,
             text,
             reply_markup=prompt_kb,
@@ -357,11 +357,11 @@ class HubNavigation:
     def _refresh_check_interval_after_step(self, chat_id: int, callback: Any) -> None:
         def _send_fresh() -> None:
             text, markup = self._build_check_interval_card(load_data())
-            self.transport._send_html(chat_id, text, reply_markup=markup)
+            self.transport.send_html(chat_id, text, reply_markup=markup)
 
         self.safe_refresh_callback_screen(callback, self.check_interval_menu, _send_fresh)
 
-    def _process_interval_input(self, message: Any, callback: Any, *, prompt_msg_id: Any = None) -> None:
+    def process_interval_input(self, message: Any, callback: Any, *, prompt_msg_id: Any = None) -> None:
         if not _is_authorized(self.tg, getattr(message, "from_user", None)):
             return
         chat_id = message.chat.id
@@ -419,7 +419,7 @@ class HubNavigation:
         chat, message = callback.message.chat.id, callback.message.id
         action_key = f"check_updates:{chat}:{message}"
         if not self.session.try_begin_action(action_key):
-            return self.transport._alert(callback, "Проверка обновлений уже выполняется")
+            return self.transport.alert(callback, "Проверка обновлений уже выполняется")
         try:
             background = self.menu_background
             with background.lock:
@@ -427,7 +427,7 @@ class HubNavigation:
                 serial = background.serial
                 background.views[(chat, message)] = serial
             card_text, card_markup = render_check_updates_in_progress()
-            self.transport._edit_html(card_text, chat, message, reply_markup=card_markup)
+            self.transport.edit_html(card_text, chat, message, reply_markup=card_markup)
 
             def check() -> None:
                 try:
@@ -459,7 +459,7 @@ class HubNavigation:
                     should_edit = not STOP_EVENT.is_set() and background.views.get((chat, message)) == serial
                 if should_edit:
                     try:
-                        self.transport._edit_html(body, chat, message, reply_markup=markup)
+                        self.transport.edit_html(body, chat, message, reply_markup=markup)
                     except Exception:
                         logger.exception("Failed displaying manual update check")
 
@@ -471,4 +471,4 @@ class HubNavigation:
 
     def environment_menu(self, callback: Any) -> None:
         text, markup = render_environment(hub_api.get_sys_info())
-        self.transport._edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)
+        self.transport.edit_html(text, callback.message.chat.id, callback.message.id, reply_markup=markup)

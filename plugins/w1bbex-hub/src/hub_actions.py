@@ -72,7 +72,7 @@ class HubActions:
         if src_msg is None:
             return
         text, kb = render_activate_key_prompt()
-        msg = self.transport._send_html(src_msg.chat.id, text, reply_markup=kb)
+        msg = self.transport.send_html(src_msg.chat.id, text, reply_markup=kb)
         self.session.set_step_state(
             self.tg,
             src_msg.chat.id,
@@ -165,7 +165,7 @@ class HubActions:
             if key.split()[0].split("@")[0].lower() == "/hub":
                 self._on_hub_command(message)
             else:
-                self.transport._reply_html(message, "Ввод ключа отменён · отправьте команду ещё раз")
+                self.transport.reply_html(message, "Ввод ключа отменён · отправьте команду ещё раз")
             return
         if key.lower() == "отмена":
             self.session.clear_step_state(self.tg, chat_id, user_id)
@@ -174,7 +174,7 @@ class HubActions:
 
             def _send_fresh() -> None:
                 text, kb = self._on_main_content(message.from_user)
-                self.transport._send_html(chat_id, text, reply_markup=kb)
+                self.transport.send_html(chat_id, text, reply_markup=kb)
 
             self._on_safe_refresh(orig_callback, self._on_main_menu, _send_fresh)
             return
@@ -197,7 +197,7 @@ class HubActions:
                 if prefixes
                 else "Каталог недоступен · повторите ввод позже или отправьте «отмена»"
             )
-            retry_msg = self.transport._reply_html(message, prompt_text)
+            retry_msg = self.transport.reply_html(message, prompt_text)
             self._reprompt_key_input(chat_id, user_id, orig_callback, retry_msg, message)
             return
 
@@ -209,11 +209,11 @@ class HubActions:
             update_data(lambda d: d.setdefault("keys", {}).__setitem__(plugin_name, key))
         except OSError as exc:
             logger.exception("Failed saving key for %s: %s", plugin_name, exc)
-            self.transport._reply_html(message, "<b>Ошибка сохранения ключа:</b> не удалось записать данные на диск.")
+            self.transport.reply_html(message, "<b>Ошибка сохранения ключа:</b> не удалось записать данные на диск.")
             return
 
         text, kb = render_key_activated(plugin_name, plugin_label, key)
-        self.transport._reply_html(message, text, reply_markup=kb)
+        self.transport.reply_html(message, text, reply_markup=kb)
 
     @staticmethod
     def _record_install_restart_marker(
@@ -264,16 +264,16 @@ class HubActions:
             if not plugin_info and not catalog and not key:
                 text, kb = render_catalog_unavailable(plugin_name, confirmed_version=confirmed_version)
                 if _can_edit():
-                    self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                    self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
                 return
             if not key and not is_free:
                 text, kb = render_missing_key_notice(plugin_name, plugin_label)
                 if _can_edit():
-                    self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                    self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
                 return
 
             if _can_edit():
-                self.transport._edit_html(
+                self.transport.edit_html(
                     f"<i>Скачиваю и устанавливаю {esc(plugin_label)}...</i>",
                     msg_obj.chat.id,
                     msg_obj.id,
@@ -289,14 +289,14 @@ class HubActions:
                 plugin_name, plugin_label, success, msg, is_update=was_installed, confirmed_version=confirmed_version
             )
             if _can_edit():
-                self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         except Exception:
             if not background:
                 raise
             logger.exception("Async install failed for %s", plugin_name)
             if _can_edit():
                 try:
-                    self.transport._edit_html(
+                    self.transport.edit_html(
                         "<b>Ошибка установки плагина</b>\nПовторите попытку позже или откройте /hub.",
                         msg_obj.chat.id,
                         msg_obj.id,
@@ -310,14 +310,14 @@ class HubActions:
         self, c: CallbackQuery, plugin_name: Optional[str], *, background: bool = False, confirmed_version: Optional[str] = None
     ) -> Any:
         if not plugin_name:
-            return self.transport._alert(c, "Некорректный идентификатор плагина")
+            return self.transport.alert(c, "Некорректный идентификатор плагина")
         msg_obj = getattr(c, "message", None)
         if msg_obj is None:
-            return self.transport._alert(c, "Сообщение устарело. Откройте /hub заново.")
+            return self.transport.alert(c, "Сообщение устарело. Откройте /hub заново.")
 
         action_key = f"mutation:{plugin_name}"
         if not self.session.try_begin_action(action_key):
-            return self.transport._alert(c, "Операция над плагином уже выполняется · подождите")
+            return self.transport.alert(c, "Операция над плагином уже выполняется · подождите")
 
         version_kwargs = {"confirmed_version": confirmed_version} if confirmed_version is not None else {}
         if background:
@@ -327,7 +327,7 @@ class HubActions:
             cached_info = next((x for x in cached_list if isinstance(x, dict) and x.get("id") == plugin_name), None)
             plugin_label = str(cached_info.get("name", plugin_name)) if cached_info else plugin_name
             try:
-                self.transport._ack(c, f"Устанавливаю {plugin_label}")
+                self.transport.ack(c, f"Устанавливаю {plugin_label}")
             except Exception:
                 logger.debug("Early callback ack failed for install:%s", plugin_name, exc_info=True)
             worker = threading.Thread(
@@ -354,7 +354,7 @@ class HubActions:
             is_free = bool(plugin_info.get("is_free")) if plugin_info else False
             if (plugin_info or catalog or key) and (key or is_free):
                 try:
-                    self.transport._ack(c, f"Устанавливаю {plugin_label}")
+                    self.transport.ack(c, f"Устанавливаю {plugin_label}")
                 except Exception:
                     logger.debug("Early callback ack failed for install:%s", plugin_name, exc_info=True)
         except Exception:
@@ -367,14 +367,14 @@ class HubActions:
     def trial_request(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
         msg_obj = c.message
         if msg_obj is None:
-            return self.transport._alert(c, "Сообщение устарело. Откройте /hub заново.")
+            return self.transport.alert(c, "Сообщение устарело. Откройте /hub заново.")
         p = next((x for x in hub_api.get_plugins() if x.get("id") == plugin_name), None)
         if not p or not plugin_name:
-            return self.transport._alert(c, "Плагин не найден")
+            return self.transport.alert(c, "Плагин не найден")
         if p.get("is_free"):
-            return self.transport._alert(c, "Этот плагин бесплатный · пробный ключ не требуется")
+            return self.transport.alert(c, "Этот плагин бесплатный · пробный ключ не требуется")
         text, kb = render_trial_prompt(p, plugin_name)
-        self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb, disable_web_page_preview=True)
+        self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb, disable_web_page_preview=True)
         return None
 
     def _render_trial_error_card(
@@ -389,7 +389,7 @@ class HubActions:
     ) -> None:
         if STOP_EVENT.is_set():
             return
-        self.transport._alert(c, alert_text)
+        self.transport.alert(c, alert_text)
         if not (msg_obj and getattr(msg_obj, "chat", None) and getattr(msg_obj, "id", None)):
             return
         try:
@@ -397,7 +397,7 @@ class HubActions:
             if show_retry:
                 builder.row(Btn("🔄 Повторить", f"hub:trial_confirm:{plugin_name}"))
             kb = builder.row(Btn("◀️ К плагину", f"hub:info:{plugin_name}")).build()
-            self.transport._edit_html(err_text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+            self.transport.edit_html(err_text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         except Exception:
             logger.debug("Could not edit prompt card on trial error", exc_info=True)
 
@@ -437,7 +437,7 @@ class HubActions:
                 text, kb = render_key_activated(plugin_name, plugin_label, saved_key)
                 text += "\n\nСохранён ранее введённый ключ."
             if not STOP_EVENT.is_set():
-                self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         except Exception:
             logger.exception("Trial request failed for %s", plugin_name)
             if not STOP_EVENT.is_set():
@@ -447,7 +447,7 @@ class HubActions:
                         "Повторите попытку позже или откройте /hub."
                     )
                     kb = KeyboardBuilder(max_columns=1).row(Btn("◀️ В меню", "hub:main")).build()
-                    self.transport._edit_html(err_text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                    self.transport.edit_html(err_text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
                 except Exception:
                     logger.debug("Could not display trial error screen", exc_info=True)
         finally:
@@ -455,18 +455,18 @@ class HubActions:
 
     def trial_confirm(self, c: CallbackQuery, plugin_name: Optional[str], *, background: bool = False) -> Any:
         if not plugin_name:
-            return self.transport._alert(c, "Некорректный идентификатор плагина")
+            return self.transport.alert(c, "Некорректный идентификатор плагина")
         msg_obj = getattr(c, "message", None)
         if msg_obj is None:
-            return self.transport._alert(c, "Сообщение устарело. Откройте /hub заново.")
+            return self.transport.alert(c, "Сообщение устарело. Откройте /hub заново.")
 
         action_key = f"trial:{plugin_name}"
         if not self.session.try_begin_action(action_key):
-            return self.transport._alert(c, "Запрос пробного ключа уже выполняется · подождите")
+            return self.transport.alert(c, "Запрос пробного ключа уже выполняется · подождите")
 
         if background:
             try:
-                self.transport._ack(c, "Запрашиваю пробный ключ…")
+                self.transport.ack(c, "Запрашиваю пробный ключ…")
             except Exception:
                 logger.debug("Early callback ack failed for trial:%s", plugin_name, exc_info=True)
             worker = threading.Thread(
@@ -488,15 +488,15 @@ class HubActions:
     def delete_confirm_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
         msg_obj = c.message
         if msg_obj is None:
-            return self.transport._alert(c, "Сообщение устарело. Откройте /hub заново.")
+            return self.transport.alert(c, "Сообщение устарело. Откройте /hub заново.")
         if not plugin_name:
-            return self.transport._alert(c, "Плагин не установлен или уже удален")
+            return self.transport.alert(c, "Плагин не установлен или уже удален")
 
         data = load_data()
         raw_installed = data.get("installed")
         installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
         if plugin_name not in installed:
-            return self.transport._alert(c, "Плагин не установлен или уже удален")
+            return self.transport.alert(c, "Плагин не установлен или уже удален")
 
         p_info = next((x for x in hub_api.get_plugins() if x.get("id") == plugin_name), None) or {
             "id": plugin_name,
@@ -506,7 +506,7 @@ class HubActions:
         state = inspect_plugin_state(self.cardinal, p_info, installed, keys)
         state["install_token"] = installer.get_install_token(installed[plugin_name])
         text, kb = render_delete_confirm(state)
-        self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+        self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         return None
 
     def _refresh_stale_delete_confirm(
@@ -520,33 +520,33 @@ class HubActions:
         fresh_installed_raw = fresh_data.get("installed")
         fresh_installed: dict[str, Any] = fresh_installed_raw if isinstance(fresh_installed_raw, dict) else {}
         if target_plugin not in fresh_installed:
-            return self.transport._alert(c, "Плагин не установлен или уже удален")
+            return self.transport.alert(c, "Плагин не установлен или уже удален")
         fresh_keys = fresh_data.get("keys") if isinstance(fresh_data.get("keys"), dict) else None
         fresh_state = inspect_plugin_state(self.cardinal, p_info, fresh_installed, fresh_keys)
         fresh_state["install_token"] = installer.get_install_token(fresh_installed[target_plugin])
         text, kb = render_delete_confirm(fresh_state)
-        self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
-        return self.transport._alert(c, "Установка плагина изменилась · подтвердите удаление заново")
+        self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+        return self.transport.alert(c, "Установка плагина изменилась · подтвердите удаление заново")
 
     def delete_plugin_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
         msg_obj = c.message
         if msg_obj is None:
-            return self.transport._alert(c, "Сообщение устарело. Откройте /hub заново.")
+            return self.transport.alert(c, "Сообщение устарело. Откройте /hub заново.")
         raw_target = str(plugin_name or "")
         target_plugin, _, confirm_token = raw_target.partition(":")
         if not target_plugin:
-            return self.transport._alert(c, "Плагин не установлен или уже удален")
+            return self.transport.alert(c, "Плагин не установлен или уже удален")
 
         delete_key = f"mutation:{target_plugin}"
         if not self.session.try_begin_action(delete_key):
-            return self.transport._alert(c, "Операция над плагином уже выполняется · подождите")
+            return self.transport.alert(c, "Операция над плагином уже выполняется · подождите")
 
         try:
             data = load_data()
             raw_installed = data.get("installed")
             installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
             if target_plugin not in installed:
-                return self.transport._alert(c, "Плагин не установлен или уже удален")
+                return self.transport.alert(c, "Плагин не установлен или уже удален")
 
             p_info = next((x for x in hub_api.get_plugins() if x.get("id") == target_plugin), None) or {
                 "id": target_plugin,
@@ -559,19 +559,19 @@ class HubActions:
             if not confirm_token or confirm_token != current_token:
                 pre_state["install_token"] = current_token
                 text, kb = render_delete_confirm(pre_state)
-                self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
-                return self.transport._alert(c, "Установка плагина изменилась · подтвердите удаление заново")
+                self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                return self.transport.alert(c, "Установка плагина изменилась · подтвердите удаление заново")
 
             try:
                 result = installer.delete_plugin_files(target_plugin, expected_token=confirm_token)
             except OSError as exc:
                 logger.exception("Failed deleting plugin %s: %s", target_plugin, exc)
-                return self.transport._alert(c, "Ошибка удаления: не удалось удалить файлы плагина.")
+                return self.transport.alert(c, "Ошибка удаления: не удалось удалить файлы плагина.")
 
             if not result.get("ok"):
                 if result.get("stale"):
                     return self._refresh_stale_delete_confirm(c, msg_obj, target_plugin, p_info)
-                return self.transport._alert(c, f"Отказ: {result.get('error')}")
+                return self.transport.alert(c, f"Отказ: {result.get('error')}")
 
             _save_restart_marker(
                 action="delete",
@@ -588,14 +588,14 @@ class HubActions:
                 was_loaded_in_ram=bool(pre_state.get("loaded_uuid")),
                 had_storage_dir=bool(pre_state.get("storage_dir_exists")),
             )
-            self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+            self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
             return None
         finally:
             self.session.end_action(delete_key)
 
     def open_plugin_handler(self, c: CallbackQuery, plugin_name: Optional[str]) -> Any:
         if not plugin_name:
-            return self.transport._alert(c, "Плагин не указан")
+            return self.transport.alert(c, "Плагин не указан")
 
         p_info = next((x for x in hub_api.get_plugins() if x.get("id") == plugin_name), None) or {
             "id": plugin_name,
@@ -605,19 +605,19 @@ class HubActions:
         installed = installed_raw if isinstance(installed_raw, dict) else {}
         _uid, loaded_plugin = find_loaded_plugin(self.cardinal, p_info, installed.get(plugin_name))
         if loaded_plugin is None:
-            return self.transport._alert(c, "Плагин ещё не загружен в память Cardinal. Сначала перезапустите бота.")
+            return self.transport.alert(c, "Плагин ещё не загружен в память Cardinal. Сначала перезапустите бота.")
 
         ok, detail = invoke_plugin_command(self.cardinal, loaded_plugin, c.message, c.from_user)
         if not ok:
-            return self.transport._alert(c, detail)
+            return self.transport.alert(c, detail)
 
-        self.transport._ack(c, f"Открываю /{detail}")
+        self.transport.ack(c, f"Открываю /{detail}")
         return CB_ANSWERED
 
     def restart_cardinal_handler(self, c: CallbackQuery, arg: Optional[str]) -> Any:
         msg_obj = c.message
         if msg_obj is None:
-            return self.transport._alert(c, "Сообщение устарело. Откройте /hub заново.")
+            return self.transport.alert(c, "Сообщение устарело. Откройте /hub заново.")
         parts = (arg or "general").split(":", 1)
         action = parts[0] or "general"
         pid = parts[1] if len(parts) > 1 else ""
@@ -669,18 +669,18 @@ class HubActions:
             msg_obj.chat.id,
             msg_id,
         )
-        self.transport._edit_html(
+        self.transport.edit_html(
             render_restart_in_progress(),
             msg_obj.chat.id,
             msg_obj.id,
         )
-        self.transport._ack(c, "Перезапуск запущен")
+        self.transport.ack(c, "Перезапуск запущен")
         installer.trigger_cardinal_restart()
         return CB_ANSWERED
 
     def _run_hub_update(self, msg_obj: Any, action_key: str, *, confirmed_version: Optional[str] = None) -> None:
         try:
-            self.transport._edit_html("<i>Скачивание обновления Hub...</i>", msg_obj.chat.id, msg_obj.id)
+            self.transport.edit_html("<i>Скачивание обновления Hub...</i>", msg_obj.chat.id, msg_obj.id)
             if confirmed_version is None:
                 ok, message = installer.download_and_update_hub()
             else:
@@ -698,17 +698,17 @@ class HubActions:
                 logger.info("Downloaded Hub update v%s; saved pending_restart marker", disk_ver or "?")
                 text, kb = render_hub_update_result(str(disk_ver) if disk_ver else None)
                 if not STOP_EVENT.is_set():
-                    self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                    self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
                 return
             text, kb = render_hub_update_error(message)
             if not STOP_EVENT.is_set():
-                self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         except Exception:
             logger.exception("Async Hub update failed")
             if not STOP_EVENT.is_set():
                 try:
                     text, kb = render_hub_update_error("Неожиданная ошибка при загрузке обновления Hub.")
-                    self.transport._edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
+                    self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
                 except Exception:
                     logger.debug("Could not display Hub update error", exc_info=True)
         finally:
@@ -719,12 +719,12 @@ class HubActions:
     ) -> Any:
         msg_obj = getattr(c, "message", None)
         if msg_obj is None:
-            return self.transport._alert(c, "Сообщение устарело. Откройте /hub заново.")
+            return self.transport.alert(c, "Сообщение устарело. Откройте /hub заново.")
         action_key = "update_hub"
         if not self.session.try_begin_action(action_key):
-            return self.transport._alert(c, "Обновление Hub уже выполняется · подождите")
+            return self.transport.alert(c, "Обновление Hub уже выполняется · подождите")
         try:
-            self.transport._ack(c, "Загружаю обновление Hub")
+            self.transport.ack(c, "Загружаю обновление Hub")
         except Exception:
             logger.debug("Early callback ack failed for hub_update_handler", exc_info=True)
 
@@ -753,7 +753,7 @@ class HubActions:
         self.session.clear_step_state(self.tg, message.chat.id, self.session.step_user_id(message))
         parts = (message.text or "").strip().split(maxsplit=2)
         if len(parts) < 3 or not parts[1].strip() or not parts[2].strip():
-            self.transport._reply_html(
+            self.transport.reply_html(
                 message,
                 "Использование: <code>!hub_key [plugin] [key]</code>\nПример: <code>!hub_key autooffline TRIAL-123</code>",
             )
@@ -776,9 +776,9 @@ class HubActions:
             update_data(lambda d: d.setdefault("keys", {}).__setitem__(plugin, key))
         except OSError as exc:
             logger.exception("Failed saving manual key for %s: %s", plugin, exc)
-            self.transport._reply_html(message, "<b>Ошибка сохранения ключа:</b> не удалось записать данные на диск.")
+            self.transport.reply_html(message, "<b>Ошибка сохранения ключа:</b> не удалось записать данные на диск.")
             return
 
         plugin_label = str(p.get("name", plugin)) if p else plugin
         text, kb = render_key_activated(plugin, plugin_label, key)
-        self.transport._reply_html(message, text, reply_markup=kb)
+        self.transport.reply_html(message, text, reply_markup=kb)

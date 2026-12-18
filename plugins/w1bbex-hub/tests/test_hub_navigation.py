@@ -106,7 +106,7 @@ def test_callback_is_acknowledged_before_network_work_and_only_once(isolated_hub
 
     cardinal.telegram.bot.answer_callback_query.reset_mock()
     cb2 = callback()
-    controller.wrap_cb(lambda c: controller.transport._alert(c, "Всплывашка", show_alert=False))(cb2)
+    controller.wrap_cb(lambda c: controller.transport.alert(c, "Всплывашка", show_alert=False))(cb2)
     cardinal.telegram.bot.answer_callback_query.assert_called_once_with(cb2.id, "Всплывашка", show_alert=False)
     cardinal.telegram.bot.send_message.assert_not_called()
     assert not controller.transport._acked_callbacks
@@ -281,7 +281,7 @@ def test_background_menu_edits_release_lock_before_telegram_io(isolated_hub: Pat
     controller = handlers.HubController(cardinal)
     monkeypatch.setattr(controller.navigation, "_states", lambda **kw: ([state(name="AutoSMM", has_update=True)], {}))
 
-    orig_edit = controller.transport._edit_html
+    orig_edit = controller.transport.edit_html
     release_done = threading.Event()
     check_done = threading.Event()
     release_unlocked: list[bool] = []

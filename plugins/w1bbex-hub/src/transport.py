@@ -89,7 +89,7 @@ class TelegramTransport:
             else:
                 self._acked_callbacks.pop(cb_id, None)
 
-    def _ack(self, callback: Any, text: str | None = None) -> None:
+    def ack(self, callback: Any, text: str | None = None) -> None:
         cb_id = getattr(callback, "id", None)
         lock = self._get_acked_lock()
         with lock:
@@ -101,7 +101,7 @@ class TelegramTransport:
         setattr(callback, "_hub_acked", True)
         self._mark_acked(cb_id)
 
-    def _alert(self, callback: Any, text: str, show_alert: bool = True) -> Any:
+    def alert(self, callback: Any, text: str, show_alert: bool = True) -> Any:
         cb_id = getattr(callback, "id", None)
         lock = self._get_acked_lock()
         with lock:
@@ -109,7 +109,7 @@ class TelegramTransport:
         trimmed = (text or "")[:200]
         if is_acked:
             if show_alert and getattr(callback, "message", None):
-                self._send_html(callback.message.chat.id, html.escape(text))
+                self.send_html(callback.message.chat.id, html.escape(text))
             return CB_ANSWERED
         try:
             self.bot.answer_callback_query(callback.id, trimmed, show_alert=show_alert)
@@ -118,26 +118,26 @@ class TelegramTransport:
         except Exception:
             if show_alert and getattr(callback, "message", None):
                 try:
-                    self._send_html(callback.message.chat.id, html.escape(text))
+                    self.send_html(callback.message.chat.id, html.escape(text))
                 except Exception:
                     logger.debug("Fallback alert send_html failed", exc_info=True)
         return CB_ANSWERED
 
-    def _send_html(self, chat_id: int, text: str, **kw: Any) -> Any:
+    def send_html(self, chat_id: int, text: str, **kw: Any) -> Any:
         markup = kw.pop("reply_markup", None)
         return _call_tg_html(
             lambda t, rm: self.bot.send_message(chat_id, t, parse_mode="HTML", **kw, reply_markup=rm),
             text, markup,
         )
 
-    def _edit_html(self, text: str, chat_id: int, message_id: int, **kw: Any) -> Any:
+    def edit_html(self, text: str, chat_id: int, message_id: int, **kw: Any) -> Any:
         markup = kw.pop("reply_markup", None)
         return _call_tg_html(
             lambda t, rm: self.bot.edit_message_text(t, chat_id, message_id, parse_mode="HTML", **kw, reply_markup=rm),
             text, markup, ignore_not_modified=True,
         )
 
-    def _reply_html(self, message: Any, text: str, **kw: Any) -> Any:
+    def reply_html(self, message: Any, text: str, **kw: Any) -> Any:
         markup = kw.pop("reply_markup", None)
         return _call_tg_html(
             lambda t, rm: self.bot.reply_to(message, t, parse_mode="HTML", **kw, reply_markup=rm),

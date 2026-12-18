@@ -725,7 +725,7 @@ def test_wrap_cb_preserves_alerts_toasts_and_early_long_op_ack(
         from_user=SimpleNamespace(id=42, username="owner"),
         message=SimpleNamespace(chat=SimpleNamespace(id=777), id=10, message_id=10),
     )
-    controller.wrap_cb(lambda c: controller.transport._alert(c, "Готово", show_alert=False))(toast_cb)
+    controller.wrap_cb(lambda c: controller.transport.alert(c, "Готово", show_alert=False))(toast_cb)
     cardinal.telegram.bot.answer_callback_query.assert_called_once_with(
         "cb-toast", "Готово", show_alert=False
     )

@@ -91,7 +91,7 @@ def test_manual_check_works_with_both_settings_off_and_displays_results(isolated
     controller = handlers.HubController(cardinal)
     monkeypatch.setattr(controller.navigation, "_states", lambda **kw: ([state(name="AutoSMM", has_update=True)], {}))
     done = threading.Event()
-    original = controller.transport._edit_html
+    original = controller.transport.edit_html
     def edit(text, *args, **kwargs):
         result = original(text, *args, **kwargs)
         if "Доступны обновления плагинов" in text:

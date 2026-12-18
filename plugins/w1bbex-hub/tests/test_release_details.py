@@ -67,7 +67,7 @@ def test_release_screen_loads_in_background_and_does_not_download(isolated_hub, 
     controller = handlers.init_cardinal(cardinal)
     cb = callback()
     cb.data = "hub:update_hub"
-    original = controller.transport._edit_html
+    original = controller.transport.edit_html
     def edit(text, *args, **kwargs):
         result = original(text, *args, **kwargs)
         if "Новое описание" in text:
