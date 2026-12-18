@@ -1688,3 +1688,99 @@ def test_restore_backup_on_clean_install_does_not_import_telemetry_and_export_om
         restored_state = storage._load_autosmm_state()
         assert restored_state["custom_flag"] == "imported"
         assert not any(key.startswith("telemetry_") for key in restored_state)
+
+
+def test_db_orders_aliases_and_null_clearing_preserve_zero_values(tmp_path):
+    from src.storage import db, db_orders
+
+    db_path = str(tmp_path / "autosmm.db")
+    db.init_db(db_path)
+
+    inserted = db_orders.upsert_order_dict(
+        {
+            "order_id_funpay": "ORD-ALIAS-1",
+            "twiboost_id": 5511,
+            "date_str": "2026-01-02 10:20:30",
+            "is_refunded": True,
+            "service_number": 0,
+            "spent_rub": 0.0,
+            "fx_rate_to_rub": 0.0,
+            "status_last_error": "temp_err",
+            "custom_extra": "keep",
+        },
+        db_path=db_path,
+    )
+    assert inserted is not None
+    assert inserted["order_id"] == "ORD-ALIAS-1"
+    assert inserted["panel_order_id"] == 5511
+    assert inserted["id_zakaz"] == 5511
+    assert inserted["date"] == "2026-01-02 10:20:30"
+    assert inserted["date_str"] == "2026-01-02 10:20:30"
+    assert inserted["funpay_status"] == "refunded"
+    assert inserted["service_number"] == 0
+    assert inserted["spent_rub"] == 0.0
+    assert inserted["fx_rate_to_rub"] == 0.0
+    assert inserted["custom_extra"] == "keep"
+
+    assert db_orders.update_order_fields(
+        "ORD-ALIAS-1",
+        db_path=db_path,
+        id_zakaz=None,
+        date_str="",
+        spent_rub=None,
+        fx_rate_to_rub=None,
+        status_last_error="",
+    )
+    updated = db_orders.get_order("ORD-ALIAS-1", db_path=db_path)
+    assert updated is not None
+    assert "panel_order_id" not in updated
+    assert updated["id_zakaz"] is None
+    assert "date" not in updated
+    assert "date_str" not in updated
+    assert "spent_rub" not in updated
+    assert "fx_rate_to_rub" not in updated
+    assert "status_last_error" not in updated
+    assert updated["service_number"] == 0
+    assert updated["custom_extra"] == "keep"
+
+
+def test_db_orders_fallback_pair_transitions_and_column_sql_parity(tmp_path):
+    from src.storage import db, db_order_mapper, db_orders
+
+    db_path = str(tmp_path / "autosmm.db")
+    db.init_db(db_path)
+
+    with db._connect(db_path, read_only=True) as conn:
+        schema_cols = tuple(str(row["name"]) for row in conn.execute("PRAGMA table_info(orders)").fetchall())
+    assert schema_cols == db_order_mapper._ORDER_COLUMNS
+
+    db_orders.upsert_order_dict(
+        {"order_id": "ORD-FB-1", "fallback_used": True, "fallback_reason": "timeout"},
+        db_path=db_path,
+    )
+    row1 = db_orders.get_order("ORD-FB-1", db_path=db_path)
+    assert row1 is not None
+    assert row1["fallback_used"] is True
+    assert row1["fallback_reason"] == "timeout"
+
+    db_orders.update_order_fields(
+        "ORD-FB-1",
+        db_path=db_path,
+        fallback_used=False,
+        fallback_reason="manual",
+    )
+    row2 = db_orders.get_order("ORD-FB-1", db_path=db_path)
+    assert row2 is not None
+    assert row2["fallback_used"] is False
+    assert row2["fallback_reason"] == "manual"
+
+    db_orders.update_order_fields(
+        "ORD-FB-1",
+        db_path=db_path,
+        fallback_used=None,
+        fallback_reason="",
+    )
+    row3 = db_orders.get_order("ORD-FB-1", db_path=db_path)
+    assert row3 is not None
+    assert "fallback_used" not in row3
+    assert "fallback_reason" not in row3

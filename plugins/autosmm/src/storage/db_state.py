@@ -9,7 +9,15 @@ from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
 from .. import runtime as rt
 from .db import _connect
-from .db_orders import _UPSERT_ORDER_SQL, _prepare_order_params, _row_to_order_dict
+from .db_order_mapper import (
+    _UPSERT_ORDER_SQL,
+)
+from .db_order_mapper import (
+    prepare_order_params as _prepare_order_params,
+)
+from .db_order_mapper import (
+    row_to_order_dict as _row_to_order_dict,
+)
 
 logger = logging.getLogger("FPC.autosmm")
 
