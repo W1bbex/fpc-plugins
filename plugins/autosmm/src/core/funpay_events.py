@@ -84,10 +84,6 @@ from .event_inbox_sync import (
     serialize_critical_event as _serialize_critical_event_impl,
 )
 from .event_queue import (
-    _EVENT_WORKERS,
-    _LINGERING_WORKERS,
-    _MEMORY_INBOX_SPILL,
-    _SHARD_QUEUES,
     DEFAULT_EVENT_CRITICAL_OVERFLOW_MAXSIZE,
     DEFAULT_EVENT_ENQUEUE_TIMEOUT_SECONDS,
     DEFAULT_EVENT_SHARD_QUEUE_MAXSIZE,
@@ -144,11 +140,7 @@ __all__ = [
     "_EVENT_CRITICAL_OVERFLOW_MAXSIZE",
     "_EVENT_ENQUEUE_TIMEOUT_SECONDS",
     "_EVENT_SHARD_QUEUE_MAXSIZE",
-    "_EVENT_WORKERS",
     "_EVENT_WORKER_COUNT",
-    "_LINGERING_WORKERS",
-    "_MEMORY_INBOX_SPILL",
-    "_SHARD_QUEUES",
     "_ShardMailbox",
     "_flush_memory_inbox_spill",
     "_new_order_payload",

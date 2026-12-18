@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 import zlib
+from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from ..storage import db_inbox
@@ -19,10 +20,6 @@ DEFAULT_EVENT_SHARD_QUEUE_MAXSIZE = 512
 DEFAULT_EVENT_CRITICAL_OVERFLOW_MAXSIZE = 512
 DEFAULT_EVENT_ENQUEUE_TIMEOUT_SECONDS = 0.25
 MEMORY_INBOX_SPILL_MAX = 256
-
-_EVENT_WORKERS_LOCK = threading.RLock()
-_MEMORY_INBOX_SPILL_LOCK = threading.Lock()
-_MEMORY_INBOX_SPILL: "collections.OrderedDict[str, Tuple[str, Dict[str, Any]]]" = collections.OrderedDict()
 
 
 class _ShardMailbox:
@@ -124,32 +121,44 @@ class _ShardMailbox:
         return len(self.abort_and_drain_items())
 
 
-_SHARD_QUEUES: List[_ShardMailbox] = []
-_EVENT_WORKERS: List[threading.Thread] = []
-_LINGERING_WORKERS: List[threading.Thread] = []
+@dataclass
+class EventQueueRuntime:
+    """Cohesive owner for shard mailboxes, worker threads, and emergency spill state."""
+
+    workers_lock: threading.RLock = field(default_factory=threading.RLock)
+    spill_lock: threading.Lock = field(default_factory=threading.Lock)
+    memory_spill: "collections.OrderedDict[str, Tuple[str, Dict[str, Any]]]" = field(
+        default_factory=collections.OrderedDict
+    )
+    shard_queues: List[_ShardMailbox] = field(default_factory=list)
+    event_workers: List[threading.Thread] = field(default_factory=list)
+    lingering_workers: List[threading.Thread] = field(default_factory=list)
+
+
+_QUEUE_RUNTIME = EventQueueRuntime()
 
 
 def clear_memory_inbox_spill() -> None:
     """Clear emergency in-memory inbox spill buffer (used in isolated tests)."""
-    with _MEMORY_INBOX_SPILL_LOCK:
-        _MEMORY_INBOX_SPILL.clear()
+    with _QUEUE_RUNTIME.spill_lock:
+        _QUEUE_RUNTIME.memory_spill.clear()
 
 
 def spool_inbox_event_in_memory(event_key: str, event_type: str, payload: Dict[str, Any]) -> bool:
     """Store an event payload in bounded memory spill when SQLite persistence is unavailable."""
-    with _MEMORY_INBOX_SPILL_LOCK:
-        if event_key in _MEMORY_INBOX_SPILL:
+    with _QUEUE_RUNTIME.spill_lock:
+        if event_key in _QUEUE_RUNTIME.memory_spill:
             return True
-        if len(_MEMORY_INBOX_SPILL) >= MEMORY_INBOX_SPILL_MAX:
+        if len(_QUEUE_RUNTIME.memory_spill) >= MEMORY_INBOX_SPILL_MAX:
             return False
-        _MEMORY_INBOX_SPILL[event_key] = (event_type, dict(payload))
+        _QUEUE_RUNTIME.memory_spill[event_key] = (event_type, dict(payload))
         return True
 
 
 def flush_memory_inbox_spill() -> int:
     """Flush buffered emergency events back into durable SQLite `event_inbox`."""
-    with _MEMORY_INBOX_SPILL_LOCK:
-        snapshot = list(_MEMORY_INBOX_SPILL.items())
+    with _QUEUE_RUNTIME.spill_lock:
+        snapshot = list(_QUEUE_RUNTIME.memory_spill.items())
     if not snapshot:
         return 0
     flushed = 0
@@ -161,11 +170,11 @@ def flush_memory_inbox_spill() -> int:
             break
         except (ValueError, TypeError) as exc:
             logger.warning("Dropping malformed memory spill entry %s: %s", key, exc)
-            with _MEMORY_INBOX_SPILL_LOCK:
-                _MEMORY_INBOX_SPILL.pop(key, None)
+            with _QUEUE_RUNTIME.spill_lock:
+                _QUEUE_RUNTIME.memory_spill.pop(key, None)
             continue
-        with _MEMORY_INBOX_SPILL_LOCK:
-            _MEMORY_INBOX_SPILL.pop(key, None)
+        with _QUEUE_RUNTIME.spill_lock:
+            _QUEUE_RUNTIME.memory_spill.pop(key, None)
         flushed += 1
     return flushed
 
@@ -224,29 +233,31 @@ def ensure_event_workers_locked(
     critical_overflow: int,
     dispatch_fn: Callable[[Any, Any], None],
     record_failure_fn: Callable[[str, str], str],
+    queue_runtime: Optional[EventQueueRuntime] = None,
 ) -> None:
-    """Create or replace dead shard worker threads under `_EVENT_WORKERS_LOCK`."""
+    """Create or replace dead shard worker threads under `queue_runtime.workers_lock`."""
+    qr = queue_runtime if queue_runtime is not None else _QUEUE_RUNTIME
     count = max(1, int(worker_count))
-    if len(_SHARD_QUEUES) == count and len(_EVENT_WORKERS) == count:
-        if all(worker.is_alive() for worker in _EVENT_WORKERS):
+    if len(qr.shard_queues) == count and len(qr.event_workers) == count:
+        if all(worker.is_alive() for worker in qr.event_workers):
             return
-    if len(_SHARD_QUEUES) != count:
-        _SHARD_QUEUES[:] = [_ShardMailbox(queue_maxsize, critical_overflow) for _ in range(count)]
+    if len(qr.shard_queues) != count:
+        qr.shard_queues[:] = [_ShardMailbox(queue_maxsize, critical_overflow) for _ in range(count)]
     rebuilt_workers: List[threading.Thread] = []
     for idx in range(count):
-        existing = _EVENT_WORKERS[idx] if idx < len(_EVENT_WORKERS) else None
+        existing = qr.event_workers[idx] if idx < len(qr.event_workers) else None
         if existing is not None and existing.is_alive():
             rebuilt_workers.append(existing)
             continue
         worker = threading.Thread(
             target=_shard_worker_loop,
-            args=(_SHARD_QUEUES[idx], dispatch_fn, record_failure_fn),
+            args=(qr.shard_queues[idx], dispatch_fn, record_failure_fn),
             name=f"autosmm-event-worker-{idx}",
             daemon=True,
         )
         worker.start()
         rebuilt_workers.append(worker)
-    _EVENT_WORKERS[:] = rebuilt_workers
+    qr.event_workers[:] = rebuilt_workers
 
 
 def start_event_workers(
@@ -256,15 +267,18 @@ def start_event_workers(
     critical_overflow: int,
     dispatch_fn: Callable[[Any, Any], None],
     record_failure_fn: Callable[[str, str], str],
+    queue_runtime: Optional[EventQueueRuntime] = None,
 ) -> None:
     """Start or verify sharded background worker threads for FunPay event dispatch."""
-    with _EVENT_WORKERS_LOCK:
+    qr = queue_runtime if queue_runtime is not None else _QUEUE_RUNTIME
+    with qr.workers_lock:
         ensure_event_workers_locked(
             worker_count=worker_count,
             queue_maxsize=queue_maxsize,
             critical_overflow=critical_overflow,
             dispatch_fn=dispatch_fn,
             record_failure_fn=record_failure_fn,
+            queue_runtime=qr,
         )
 
 
@@ -280,9 +294,11 @@ def enqueue_to_shard(
     dispatch_fn: Callable[[Any, Any], None],
     record_failure_fn: Callable[[str, str], str],
     is_running_fn: Callable[[], bool],
+    queue_runtime: Optional[EventQueueRuntime] = None,
 ) -> Tuple[Optional[int], str, int]:
     """Select target shard mailbox under lock, enqueue outside lock, and return status."""
-    with _EVENT_WORKERS_LOCK:
+    qr = queue_runtime if queue_runtime is not None else _QUEUE_RUNTIME
+    with qr.workers_lock:
         if not is_running_fn():
             return None, "stopped", 0
         ensure_event_workers_locked(
@@ -291,9 +307,10 @@ def enqueue_to_shard(
             critical_overflow=critical_overflow,
             dispatch_fn=dispatch_fn,
             record_failure_fn=record_failure_fn,
+            queue_runtime=qr,
         )
-        shard_idx = zlib.crc32(shard_key.encode("utf-8")) % len(_SHARD_QUEUES)
-        target_mailbox = _SHARD_QUEUES[shard_idx]
+        shard_idx = zlib.crc32(shard_key.encode("utf-8")) % len(qr.shard_queues)
+        target_mailbox = qr.shard_queues[shard_idx]
 
     outcome = target_mailbox.enqueue(
         item,
@@ -303,10 +320,11 @@ def enqueue_to_shard(
     return shard_idx, outcome, target_mailbox.qsize()
 
 
-def flush_event_queue(timeout: float = 5.0) -> bool:
+def flush_event_queue(timeout: float = 5.0, *, queue_runtime: Optional[EventQueueRuntime] = None) -> bool:
     """Wait up to `timeout` seconds for all currently queued events to complete."""
-    with _EVENT_WORKERS_LOCK:
-        mailboxes = list(_SHARD_QUEUES)
+    qr = queue_runtime if queue_runtime is not None else _QUEUE_RUNTIME
+    with qr.workers_lock:
+        mailboxes = list(qr.shard_queues)
     deadline = time.monotonic() + max(0.0, float(timeout))
     for mailbox in mailboxes:
         if not mailbox.wait_all_done(deadline):
@@ -314,18 +332,21 @@ def flush_event_queue(timeout: float = 5.0) -> bool:
     return True
 
 
-def _detach_workers_locked() -> Tuple[List[_ShardMailbox], List[threading.Thread]]:
-    with _EVENT_WORKERS_LOCK:
-        mailboxes = list(_SHARD_QUEUES)
-        workers = list(_EVENT_WORKERS)
-        _SHARD_QUEUES.clear()
-        _EVENT_WORKERS.clear()
+def _detach_workers_locked(
+    queue_runtime: Optional[EventQueueRuntime] = None,
+) -> Tuple[List[_ShardMailbox], List[threading.Thread]]:
+    qr = queue_runtime if queue_runtime is not None else _QUEUE_RUNTIME
+    with qr.workers_lock:
+        mailboxes = list(qr.shard_queues)
+        workers = list(qr.event_workers)
+        qr.shard_queues.clear()
+        qr.event_workers.clear()
         live_lingering = [
             worker
-            for worker in _LINGERING_WORKERS
+            for worker in qr.lingering_workers
             if callable(getattr(worker, "is_alive", None)) and worker.is_alive()
         ]
-        _LINGERING_WORKERS[:] = live_lingering
+        qr.lingering_workers[:] = live_lingering
         wait_workers = workers + [w for w in live_lingering if w not in workers]
         return mailboxes, wait_workers
 
@@ -344,7 +365,11 @@ def _join_workers_until(wait_workers: List[threading.Thread], deadline: float) -
             join_fn(timeout=max(0.05, remaining))
 
 
-def _record_lingering_workers(wait_workers: List[threading.Thread]) -> bool:
+def _record_lingering_workers(
+    wait_workers: List[threading.Thread],
+    queue_runtime: Optional[EventQueueRuntime] = None,
+) -> bool:
+    qr = queue_runtime if queue_runtime is not None else _QUEUE_RUNTIME
     current = threading.current_thread()
     still_alive = [
         worker
@@ -354,10 +379,10 @@ def _record_lingering_workers(wait_workers: List[threading.Thread]) -> bool:
         and worker.is_alive()
     ]
     if still_alive:
-        with _EVENT_WORKERS_LOCK:
+        with qr.workers_lock:
             for worker in still_alive:
-                if worker not in _LINGERING_WORKERS:
-                    _LINGERING_WORKERS.append(worker)
+                if worker not in qr.lingering_workers:
+                    qr.lingering_workers.append(worker)
     return not still_alive
 
 
@@ -366,9 +391,11 @@ def stop_event_workers(
     drain: bool = True,
     timeout: float = 5.0,
     on_aborted_items: Optional[Callable[[List[Tuple[Any, Any, Optional[str]]]], None]] = None,
+    queue_runtime: Optional[EventQueueRuntime] = None,
 ) -> bool:
     """Stop all sharded event workers cleanly and persist aborted items when draining."""
-    mailboxes, wait_workers = _detach_workers_locked()
+    qr = queue_runtime if queue_runtime is not None else _QUEUE_RUNTIME
+    mailboxes, wait_workers = _detach_workers_locked(qr)
     for mailbox in mailboxes:
         if drain:
             mailbox.begin_drain()
@@ -390,4 +417,4 @@ def stop_event_workers(
             len(aborted_items),
             drain,
         )
-    return _record_lingering_workers(wait_workers)
+    return _record_lingering_workers(wait_workers, qr)
