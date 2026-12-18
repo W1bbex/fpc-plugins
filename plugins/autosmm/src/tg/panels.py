@@ -34,19 +34,19 @@ from ..storage.storage import (
     update_order_fields,
 )
 from .common import (
-    _clear_navigation_states,
-    _clear_step_handler,
-    _clear_ui_input_state,
     _edit_screen_if_revision_matches,
-    _extract_call_ids,
-    _inline_kb,
-    _repeat_ui_input_flow,
-    _safe_answer_callback,
-    _safe_edit_message_text,
-    _start_ui_input_flow,
+    clear_navigation_states,
+    clear_step_handler,
+    clear_ui_input_state,
+    extract_call_ids,
     h,
+    inline_kb,
     register_navigation_prefix,
     register_navigation_target,
+    repeat_ui_input_flow,
+    safe_answer_callback,
+    safe_edit_message_text,
+    start_ui_input_flow,
 )
 
 MAX_PANEL_SERVICE_NUMBER = 999999
@@ -249,7 +249,7 @@ def _send_or_edit_plain(chat_id: int, text_: str, kb: InlineKeyboardMarkup, mess
     if message_id is None:
         sent = rt.STATE.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb)
         return getattr(sent, "message_id", None)
-    _safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
+    safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
     return int(message_id)
 
 
@@ -336,24 +336,24 @@ def _open_api_service_card(
 
 
 def api_settings_menu(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     _open_api_menu(chat_id, message_id=message_id)
 
 
 def _panels_back_kb() -> InlineKeyboardMarkup:
-    return _inline_kb(("◀️ Назад", "asmm:api_settings"))
+    return inline_kb(("◀️ Назад", "asmm:api_settings"))
 
 
 def _parse_service_idx(call: types.CallbackQuery) -> Optional[int]:
     try:
         idx = int(str(getattr(call, "data", "") or "").rsplit("_", 1)[-1])
     except (ValueError, TypeError):
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         api_settings_menu(call)
         return None
     return idx
@@ -363,7 +363,7 @@ def _abort_if_service_missing(chat_id: int, service_idx: int) -> bool:
     cfg = load_config()
     if (cfg.get("services") or {}).get(str(service_idx)):
         return False
-    _clear_ui_input_state(chat_id)
+    clear_ui_input_state(chat_id)
     rt.STATE.bot.send_message(chat_id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
     return True
 
@@ -374,10 +374,10 @@ def process_apiurl_change(message: types.Message, service_idx: int) -> None:
     try:
         normalized_url = normalize_api_url(str(getattr(message, "text", None) or "").strip())
     except ValueError as ex:
-        _repeat_ui_input_flow(message.chat.id, f"❌ Ошибка: {h(ex)}.")
+        repeat_ui_input_flow(message.chat.id, f"❌ Ошибка: {h(ex)}.")
         return
     except Exception:
-        _repeat_ui_input_flow(message.chat.id, "❌ Ошибка: не удалось обработать ссылку.")
+        repeat_ui_input_flow(message.chat.id, "❌ Ошибка: не удалось обработать ссылку.")
         return
 
     found = True
@@ -395,12 +395,12 @@ def process_apiurl_change(message: types.Message, service_idx: int) -> None:
             save_config(cfg, state=rt.STATE)
 
     if not found:
-        _clear_ui_input_state(message.chat.id)
+        clear_ui_input_state(message.chat.id)
         rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
 
     _invalidate_balance_cache()
-    _clear_ui_input_state(message.chat.id)
+    clear_ui_input_state(message.chat.id)
     _open_api_service_card(message.chat.id, service_idx)
 
 
@@ -409,16 +409,16 @@ def process_apikey_change(message: types.Message, service_idx: int) -> None:
         return
     new_key = _normalize_api_key(getattr(message, "text", None))
     if not new_key or _is_placeholder_api_key(new_key):
-        _repeat_ui_input_flow(message.chat.id, "❌ API ключ не может быть пустым.")
+        repeat_ui_input_flow(message.chat.id, "❌ API ключ не может быть пустым.")
         return
     if len(new_key) < MIN_API_KEY_LENGTH:
-        _repeat_ui_input_flow(
+        repeat_ui_input_flow(
             message.chat.id,
             f"❌ API ключ слишком короткий ({len(new_key)} символов). Вставьте ключ из настроек API панели.",
         )
         return
     if len(new_key) > MAX_API_KEY_LENGTH:
-        _repeat_ui_input_flow(
+        repeat_ui_input_flow(
             message.chat.id,
             f"❌ API ключ слишком длинный ({len(new_key)} символов). Проверьте, что скопирован только ключ.",
         )
@@ -435,12 +435,12 @@ def process_apikey_change(message: types.Message, service_idx: int) -> None:
             save_config(cfg, state=rt.STATE)
 
     if not found:
-        _clear_ui_input_state(message.chat.id)
+        clear_ui_input_state(message.chat.id)
         rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
 
     _invalidate_balance_cache()
-    _clear_ui_input_state(message.chat.id)
+    clear_ui_input_state(message.chat.id)
     _open_api_service_card(message.chat.id, service_idx)
 
 
@@ -449,7 +449,7 @@ def process_apiname_change(message: types.Message, service_idx: int) -> None:
         return
     new_name = re.sub(r"\s+", " ", str(getattr(message, "text", None) or "").strip())
     if not new_name:
-        _repeat_ui_input_flow(message.chat.id, "❌ Название сервиса не может быть пустым.")
+        repeat_ui_input_flow(message.chat.id, "❌ Название сервиса не может быть пустым.")
         return
 
     found = True
@@ -463,11 +463,11 @@ def process_apiname_change(message: types.Message, service_idx: int) -> None:
             save_config(cfg, state=rt.STATE)
 
     if not found:
-        _clear_ui_input_state(message.chat.id)
+        clear_ui_input_state(message.chat.id)
         rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
 
-    _clear_ui_input_state(message.chat.id)
+    clear_ui_input_state(message.chat.id)
     _open_api_service_card(message.chat.id, service_idx)
 
 
@@ -477,7 +477,7 @@ def process_apinum_change(message: types.Message, service_idx: int) -> None:
         if not (1 <= new_service_idx <= MAX_PANEL_SERVICE_NUMBER):
             raise ValueError
     except ValueError:
-        _repeat_ui_input_flow(
+        repeat_ui_input_flow(
             message.chat.id,
             f"❌ Ошибка: номер сервиса должен быть числом от 1 до {MAX_PANEL_SERVICE_NUMBER}.",
         )
@@ -488,11 +488,11 @@ def process_apinum_change(message: types.Message, service_idx: int) -> None:
     old_key, new_key = str(service_idx), str(new_service_idx)
 
     if old_key not in services:
-        _clear_ui_input_state(message.chat.id)
+        clear_ui_input_state(message.chat.id)
         rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
     if new_key != old_key and new_key in services:
-        _repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{new_service_idx} уже существует.")
+        repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{new_service_idx} уже существует.")
         return
 
     service_cfg = services.get(old_key) or {}
@@ -500,24 +500,24 @@ def process_apinum_change(message: types.Message, service_idx: int) -> None:
     ok, error_text = rename_panel_service(service_idx, new_service_idx, new_name)
     if not ok:
         if error_text == "❌ Сервис не найден.":
-            _clear_ui_input_state(message.chat.id)
+            clear_ui_input_state(message.chat.id)
             rt.STATE.bot.send_message(message.chat.id, error_text, reply_markup=_panels_back_kb())
         else:
-            _repeat_ui_input_flow(message.chat.id, h(error_text))
+            repeat_ui_input_flow(message.chat.id, h(error_text))
         return
 
     _invalidate_balance_cache()
-    _clear_ui_input_state(message.chat.id)
+    clear_ui_input_state(message.chat.id)
     _open_api_service_card(message.chat.id, new_service_idx)
 
 
 def check_balance_func(call: types.CallbackQuery, service_idx: int) -> None:
-    _safe_answer_callback(call, "🔄 Обновляю баланс...")
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call, "🔄 Обновляю баланс...")
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     _open_api_service_card(
         chat_id,
         service_idx,
@@ -527,12 +527,12 @@ def check_balance_func(call: types.CallbackQuery, service_idx: int) -> None:
 
 
 def refresh_api_balances_callback(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call, "🔄 Обновляю балансы...")
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call, "🔄 Обновляю балансы...")
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     _open_api_menu(chat_id, message_id=message_id, force_refresh=True)
 
 
@@ -544,13 +544,13 @@ def api_service_callback(call: types.CallbackQuery) -> None:
     idx_ = _parse_service_idx(call)
     if idx_ is None:
         return
-    chat_id, message_id, _ = _extract_call_ids(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
-    _safe_answer_callback(call)
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    safe_answer_callback(call)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     _open_api_service_card(chat_id, idx_, message_id=message_id)
 
 
@@ -558,10 +558,10 @@ def edit_apiurl(call: types.CallbackQuery) -> None:
     idx_ = _parse_service_idx(call)
     if idx_ is None:
         return
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     service_cfg = ((load_config().get("services") or {}).get(str(idx_))) or {}
     current_url = str(service_cfg.get("api_url") or "").strip() or "не задан"
-    _start_ui_input_flow(
+    start_ui_input_flow(
         call,
         f"Введите ссылку или домен для сервиса #{idx_}:\n\nТекущий URL: {h(current_url)}",
         process_apiurl_change,
@@ -574,18 +574,18 @@ def edit_apikey(call: types.CallbackQuery) -> None:
     idx_ = _parse_service_idx(call)
     if idx_ is None:
         return
-    _safe_answer_callback(call)
-    _start_ui_input_flow(call, f"Введите новый ключ для сервиса #{idx_}:", process_apikey_change, idx_, back_target=f"asmm:api_service_{idx_}")
+    safe_answer_callback(call)
+    start_ui_input_flow(call, f"Введите новый ключ для сервиса #{idx_}:", process_apikey_change, idx_, back_target=f"asmm:api_service_{idx_}")
 
 
 def edit_apiname(call: types.CallbackQuery) -> None:
     idx_ = _parse_service_idx(call)
     if idx_ is None:
         return
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     service_cfg = ((load_config().get("services") or {}).get(str(idx_))) or {}
     current_name = build_service_display_name(idx_, service_cfg.get("api_url"), service_cfg.get("name"))
-    _start_ui_input_flow(
+    start_ui_input_flow(
         call,
         f"Введите новое название сервиса #{idx_}:\n\nТекущее название: {h(current_name)}",
         process_apiname_change,
@@ -598,8 +598,8 @@ def edit_apinum(call: types.CallbackQuery) -> None:
     idx_ = _parse_service_idx(call)
     if idx_ is None:
         return
-    _safe_answer_callback(call)
-    _start_ui_input_flow(call, f"Введите новый номер для сервиса #{idx_}:", process_apinum_change, idx_, back_target=f"asmm:api_service_{idx_}")
+    safe_answer_callback(call)
+    start_ui_input_flow(call, f"Введите новый номер для сервиса #{idx_}:", process_apinum_change, idx_, back_target=f"asmm:api_service_{idx_}")
 
 
 def check_balance(call: types.CallbackQuery) -> None:
@@ -610,13 +610,13 @@ def check_balance(call: types.CallbackQuery) -> None:
 
 
 def add_service(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    _start_ui_input_flow(call, "Введите номер нового сервиса (число):", process_add_service, back_target="asmm:api_settings")
+    safe_answer_callback(call)
+    start_ui_input_flow(call, "Введите номер нового сервиса (число):", process_add_service, back_target="asmm:api_settings")
 
 
 def delete_service(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    _start_ui_input_flow(call, "Введите номер панели для удаления:", process_delete_service, back_target="asmm:api_settings")
+    safe_answer_callback(call)
+    start_ui_input_flow(call, "Введите номер панели для удаления:", process_delete_service, back_target="asmm:api_settings")
 
 
 def process_add_service(message: types.Message) -> None:
@@ -625,7 +625,7 @@ def process_add_service(message: types.Message) -> None:
         if not (1 <= srv_num <= MAX_PANEL_SERVICE_NUMBER):
             raise ValueError
     except ValueError:
-        _repeat_ui_input_flow(
+        repeat_ui_input_flow(
             message.chat.id,
             f"❌ Ошибка: Номер сервиса должен быть числом от 1 до {MAX_PANEL_SERVICE_NUMBER}.",
         )
@@ -648,10 +648,10 @@ def process_add_service(message: types.Message) -> None:
             cfg["services"] = {k: v for k, v in sort_service_items(services)}
             save_config(cfg, state=rt.STATE)
     if duplicate:
-        _repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{srv_num} уже существует.")
+        repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{srv_num} уже существует.")
         return
     _invalidate_balance_cache()
-    _clear_ui_input_state(message.chat.id)
+    clear_ui_input_state(message.chat.id)
     _open_api_service_card(message.chat.id, srv_num)
 
 
@@ -806,7 +806,7 @@ def process_delete_service(message: types.Message) -> None:
         if srv_num <= 0:
             raise ValueError
     except ValueError:
-        _repeat_ui_input_flow(message.chat.id, "❌ Ошибка: Номер сервиса должен быть положительным числом.")
+        repeat_ui_input_flow(message.chat.id, "❌ Ошибка: Номер сервиса должен быть положительным числом.")
         return
 
     missing = False
@@ -827,11 +827,11 @@ def process_delete_service(message: types.Message) -> None:
             pending_orders, waiting_count = _collect_active_orders_for_service(srv_num, service_cfg)
             delete_token = _build_service_delete_token(service_cfg)
     if missing:
-        _repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{srv_num} не существует.")
+        repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{srv_num} не существует.")
         return
 
-    _clear_step_handler(message.chat.id)
-    _clear_ui_input_state(message.chat.id)
+    clear_step_handler(message.chat.id)
+    clear_ui_input_state(message.chat.id)
     confirm_text = _build_delete_service_confirmation_text(
         srv_num,
         service_cfg,
@@ -839,7 +839,7 @@ def process_delete_service(message: types.Message) -> None:
         pending_count=len(pending_orders),
         waiting_count=waiting_count,
     )
-    confirm_kb = _inline_kb(
+    confirm_kb = inline_kb(
         ("✅ Да, удалить", f"asmm:confirm_delete_service_{srv_num}:{delete_token}"),
         ("◀️ Отмена", "asmm:api_settings"),
     )
@@ -847,16 +847,16 @@ def process_delete_service(message: types.Message) -> None:
 
 
 def confirm_delete_service_callback(call: types.CallbackQuery) -> None:
-    chat_id, message_id, _ = _extract_call_ids(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     data = str(getattr(call, "data", "") or "")
     raw_payload = data.split("asmm:confirm_delete_service_", 1)[1] if "asmm:confirm_delete_service_" in data else ""
     if ":" not in raw_payload:
-        _safe_answer_callback(call, "⚠️ Подтверждение устарело. Откройте удаление панели заново.")
-        _clear_step_handler(chat_id)
-        _clear_navigation_states(chat_id)
+        safe_answer_callback(call, "⚠️ Подтверждение устарело. Откройте удаление панели заново.")
+        clear_step_handler(chat_id)
+        clear_navigation_states(chat_id)
         _open_api_menu(chat_id, message_id=message_id)
         return
     raw_srv, provided_token = raw_payload.split(":", 1)
@@ -866,7 +866,7 @@ def confirm_delete_service_callback(call: types.CallbackQuery) -> None:
         if srv_num <= 0 or not provided_token:
             raise ValueError
     except ValueError:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         api_settings_menu(call)
         return
 
@@ -913,19 +913,19 @@ def confirm_delete_service_callback(call: types.CallbackQuery) -> None:
 
     if outcome == "removed":
         _invalidate_balance_cache()
-        _safe_answer_callback(call, f"Панель #{srv_num} удалена")
+        safe_answer_callback(call, f"Панель #{srv_num} удалена")
     elif outcome == "stale":
-        _safe_answer_callback(call, "⚠️ Подтверждение устарело (панель изменилась). Откройте удаление заново.")
+        safe_answer_callback(call, "⚠️ Подтверждение устарело (панель изменилась). Откройте удаление заново.")
     else:
-        _safe_answer_callback(call, f"Панель #{srv_num} не найдена")
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+        safe_answer_callback(call, f"Панель #{srv_num} не найдена")
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     _open_api_menu(chat_id, message_id=message_id)
 
 
 def _nav_api_service(call: types.CallbackQuery, target: str) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     try:
@@ -937,10 +937,10 @@ def _nav_api_service(call: types.CallbackQuery, target: str) -> None:
 
 
 def _nav_api_page(call: types.CallbackQuery, target: str) -> None:
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     if str(target or "").endswith("_curr"):
         return
-    chat_id, message_id, _ = _extract_call_ids(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     try:

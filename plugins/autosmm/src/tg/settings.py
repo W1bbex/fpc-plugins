@@ -30,30 +30,30 @@ from ..storage.storage import (
 )
 from .common import (
     _build_ui_input_keyboard,
-    _clear_navigation_states,
     _clear_screen_state,
-    _clear_step_handler,
-    _clear_tg_state,
-    _clear_ui_input_state,
     _decode_callback_value,
-    _edit_html_screen,
     _edit_screen_if_revision_matches,
-    _encode_callback_value,
-    _extract_call_ids,
     _get_ui_input_state,
-    _inline_kb,
     _is_delete_confirm_grace_active,
     _register_guarded_step_handler,
-    _repeat_ui_input_flow,
-    _safe_answer_callback,
-    _safe_edit_message_text,
     _send_or_edit_text,
     _set_delete_confirm_grace,
-    _start_ui_input_flow,
     clean_tg_text,
+    clear_navigation_states,
+    clear_step_handler,
+    clear_tg_state,
+    clear_ui_input_state,
+    edit_html_screen,
+    encode_callback_value,
+    extract_call_ids,
     h,
+    inline_kb,
     register_navigation_prefix,
     register_navigation_target,
+    repeat_ui_input_flow,
+    safe_answer_callback,
+    safe_edit_message_text,
+    start_ui_input_flow,
 )
 from .telemetry import _show_telemetry_gate
 
@@ -151,9 +151,9 @@ def auto_smm_settings(message: types.Message) -> None:
     chat_id = getattr(getattr(message, "chat", None), "id", None)
     user_id = getattr(getattr(message, "from_user", None), "id", None)
     if chat_id is not None:
-        _clear_step_handler(chat_id)
-        _clear_navigation_states(chat_id)
-        _clear_tg_state(chat_id, user_id)
+        clear_step_handler(chat_id)
+        clear_navigation_states(chat_id)
+        clear_tg_state(chat_id, user_id)
     if not _telemetry_gate_allows_menu():
         if chat_id is not None:
             _show_telemetry_gate(chat_id)
@@ -164,13 +164,13 @@ def auto_smm_settings(message: types.Message) -> None:
 
 
 def misc_settings(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _clear_screen_state(call)
 
     cfg = load_config()
     fallback_enabled = bool(cfg.get("fallback_enabled", False))
     txt_ = "⚙️ <b>Настройки AutoSMM</b>\n\nВыберите раздел настроек:"
-    kb_ = _inline_kb(
+    kb_ = inline_kb(
         ("👤 Покупательский сценарий", "asmm:buyer_flow_settings"),
         ("💬 Тексты сообщений", "asmm:edit_messages"),
         ("🔔 Уведомления продавцу", "asmm:seller_notifications_settings"),
@@ -178,11 +178,11 @@ def misc_settings(call: types.CallbackQuery) -> None:
         (f"🔁 Резервная панель: {'✅' if fallback_enabled else '❌'}", "asmm:toggle_fallback"),
         ("◀️ Назад", "asmm:return_to_settings"),
     )
-    _edit_html_screen(call, txt_, kb_)
+    edit_html_screen(call, txt_, kb_)
 
 
 def buyer_flow_settings(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _clear_screen_state(call)
     cfg = load_config()
     confirm_link = bool(cfg.get("confirm_link", True))
@@ -195,17 +195,17 @@ def buyer_flow_settings(call: types.CallbackQuery) -> None:
 Отмена до запуска: {'✅' if allow_cancel else '❌'}
 
 Здесь настраивается поведение покупателя после оплаты."""
-    kb_ = _inline_kb(
+    kb_ = inline_kb(
         (f"✅ Подтверждение ссылки: {'✅' if confirm_link else '❌'}", "asmm:toggle_confirm_link"),
         (f"↩️ Автовозвраты: {'✅' if auto_refunds else '❌'}", "asmm:toggle_auto_refunds"),
         (f"⚠️ Отмена до запуска: {'✅' if allow_cancel else '❌'}", "asmm:toggle_buyer_cancel_before_panel"),
         ("◀️ Назад", "asmm:misc_settings"),
     )
-    _edit_html_screen(call, txt_, kb_)
+    edit_html_screen(call, txt_, kb_)
 
 
 def seller_notifications_settings(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _clear_screen_state(call)
     cfg = load_config()
     notif_chat_id = cfg.get("notification_chat_id")
@@ -214,14 +214,14 @@ def seller_notifications_settings(call: types.CallbackQuery) -> None:
 Чат уведомлений: {'задан' if notif_chat_id else 'не задан'}
 
 AutoSMM может отправлять продавцу уведомления о новых заказах, ошибках панели и ручной проверке."""
-    kb_ = _inline_kb(
+    kb_ = inline_kb(
         ("📌 Использовать этот чат", "asmm:use_current_chat_for_notifications"),
         ("📩 Указать другой чат", "asmm:set_notification_chat_id"),
         ("🧪 Отправить тестовое уведомление", "asmm:send_test_notification"),
         ("🔕 Отключить уведомления", "asmm:disable_notifications"),
         ("◀️ Назад", "asmm:misc_settings"),
     )
-    _edit_html_screen(call, txt_, kb_)
+    edit_html_screen(call, txt_, kb_)
 
 
 def _update_config_value(key: str, value: Any) -> Dict[str, Any]:
@@ -233,12 +233,12 @@ def _update_config_value(key: str, value: Any) -> Dict[str, Any]:
 
 
 def use_current_chat_for_notifications(call: types.CallbackQuery) -> None:
-    chat_id, _, _ = _extract_call_ids(call)
+    chat_id, _, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     _update_config_value("notification_chat_id", chat_id)
-    _safe_answer_callback(call, "Чат уведомлений установлен")
+    safe_answer_callback(call, "Чат уведомлений установлен")
     seller_notifications_settings(call)
 
 
@@ -246,21 +246,21 @@ def send_test_notification(call: types.CallbackQuery) -> None:
     cfg = load_config()
     notification_chat_id = cfg.get("notification_chat_id")
     if not notification_chat_id:
-        _safe_answer_callback(call, "Чат уведомлений не задан")
+        safe_answer_callback(call, "Чат уведомлений не задан")
         seller_notifications_settings(call)
         return
     try:
         rt.STATE.bot.send_message(notification_chat_id, "🧪 Тестовое уведомление AutoSMM")
-        _safe_answer_callback(call, "Отправлено")
+        safe_answer_callback(call, "Отправлено")
     except Exception as ex:
-        _safe_answer_callback(call, "Не удалось отправить")
+        safe_answer_callback(call, "Не удалось отправить")
         rt.logger.warning(f"Не удалось отправить тестовое уведомление AutoSMM: {ex}")
     seller_notifications_settings(call)
 
 
 def disable_notifications(call: types.CallbackQuery) -> None:
     _update_config_value("notification_chat_id", None)
-    _safe_answer_callback(call, "Отключено")
+    safe_answer_callback(call, "Отключено")
     seller_notifications_settings(call)
 
 
@@ -275,7 +275,7 @@ def _toggle_bool_setting(
         new_value = not bool(cfg.get(key, default))
         cfg[key] = new_value
         save_config(cfg, state=rt.STATE)
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     refresh_screen(call)
 
 
@@ -294,11 +294,11 @@ def _toggle_danger_setting(
     cfg = load_config()
     if bool(cfg.get(key, False)):
         _update_config_value(key, False)
-        _safe_answer_callback(call, disable_answer)
+        safe_answer_callback(call, disable_answer)
         buyer_flow_settings(call)
         return
-    _safe_answer_callback(call)
-    _edit_html_screen(call, prompt_text, _inline_kb((confirm_label, confirm_cb), ("◀️ Назад", "asmm:buyer_flow_settings")))
+    safe_answer_callback(call)
+    edit_html_screen(call, prompt_text, inline_kb((confirm_label, confirm_cb), ("◀️ Назад", "asmm:buyer_flow_settings")))
 
 
 def toggle_buyer_cancel_before_panel(call: types.CallbackQuery) -> None:
@@ -320,7 +320,7 @@ def toggle_buyer_cancel_before_panel(call: types.CallbackQuery) -> None:
 
 def enable_buyer_cancel_before_panel(call: types.CallbackQuery) -> None:
     _update_config_value("allow_buyer_cancel_before_panel_order", True)
-    _safe_answer_callback(call, "Включено")
+    safe_answer_callback(call, "Включено")
     buyer_flow_settings(call)
 
 
@@ -341,7 +341,7 @@ def toggle_auto_refunds(call: types.CallbackQuery) -> None:
 
 def enable_auto_refunds(call: types.CallbackQuery) -> None:
     _update_config_value("auto_refunds", True)
-    _safe_answer_callback(call, "Автовозвраты включены")
+    safe_answer_callback(call, "Автовозвраты включены")
     buyer_flow_settings(call)
 
 
@@ -350,12 +350,12 @@ def toggle_confirm_link(call: types.CallbackQuery) -> None:
 
 
 def links_menu(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
 
     txt_ = "📚 <b>Полезные ресурсы</b>\n\nПолезные ссылки по AutoSMM и SMM-панелям."
     kb_ = InlineKeyboardMarkup(row_width=2)
@@ -373,7 +373,7 @@ def links_menu(call: types.CallbackQuery) -> None:
     )
     kb_.add(InlineKeyboardButton("◀️ Назад", callback_data="asmm:return_to_settings"))
     if message_id is not None:
-        _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+        safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
 
 
 # =========================================================
@@ -403,41 +403,41 @@ def add_website(message: types.Message, new_site: str) -> None:
 
 
 def manage_websites(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _clear_screen_state(call)
 
     txt_ = (
         "🌐 <b>Разрешённые сайты</b>\n\n"
         "Здесь настраиваются сайты, ссылки с которых покупатели могут отправлять после оплаты."
     )
-    kb_ = _inline_kb(
+    kb_ = inline_kb(
         ("📋 Список и удаление", "asmm:show_allowed_websites_list"),
         ("➕ Добавить сайт", "asmm:add_website"),
         ("🔄 Сбросить список", "asmm:reset_valid_links_prompt"),
         ("◀️ Назад", "asmm:misc_settings"),
     )
-    _edit_html_screen(call, txt_, kb_)
+    edit_html_screen(call, txt_, kb_)
 
 
 def reset_valid_links_prompt(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
-    kb_ = _inline_kb(("✅ Сбросить", "asmm:reset_valid_links_confirm"), ("◀️ Назад", "asmm:manage_websites"))
+    kb_ = inline_kb(("✅ Сбросить", "asmm:reset_valid_links_confirm"), ("◀️ Назад", "asmm:manage_websites"))
     txt_ = """Список разрешённых сайтов будет заменён на стандартный набор AutoSMM.
 Ваши добавленные вручную домены будут удалены.
 
 Продолжить?"""
-    _safe_edit_message_text(txt_, chat_id, message_id, reply_markup=kb_)
+    safe_edit_message_text(txt_, chat_id, message_id, reply_markup=kb_)
 
 
 def reset_valid_links_confirm(call: types.CallbackQuery) -> None:
     res = reset_valid_links_to_defaults()
     if res:
-        _safe_answer_callback(call, "Список сброшен")
+        safe_answer_callback(call, "Список сброшен")
     else:
-        _safe_answer_callback(call, "Ошибка сохранения списка по умолчанию", show_alert=True)
+        safe_answer_callback(call, "Ошибка сохранения списка по умолчанию", show_alert=True)
     manage_websites(call)
 
 
@@ -447,8 +447,8 @@ def show_allowed_websites_list(
     *,
     preserve_page: bool = False,
 ) -> None:
-    _safe_answer_callback(call)
-    raw_chat_id, _, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    raw_chat_id, _, _ = extract_call_ids(call)
     if raw_chat_id is None:
         return
     _clear_screen_state(call)
@@ -474,7 +474,7 @@ def show_allowed_websites_list(
         buttons = [
             InlineKeyboardButton(
                 f"🗑 {site}",
-                callback_data=_encode_callback_value("asmm:delete_website_", site),
+                callback_data=encode_callback_value("asmm:delete_website_", site),
             )
             for site in chunk
         ]
@@ -506,12 +506,12 @@ def show_allowed_websites_list(
         InlineKeyboardButton("🔄 Сбросить список", callback_data="asmm:reset_valid_links_prompt"),
         InlineKeyboardButton("◀️ Назад", callback_data="asmm:manage_websites"),
     )
-    _edit_html_screen(call, text_, kb_)
+    edit_html_screen(call, text_, kb_)
 
 
 def allowed_websites_page_callback(call: types.CallbackQuery) -> None:
     if str(call.data or "").endswith("_curr"):
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     try:
         page = int(str(call.data or "").rsplit("_", 1)[-1])
@@ -522,9 +522,9 @@ def allowed_websites_page_callback(call: types.CallbackQuery) -> None:
 
 def _nav_sites_page(call: types.CallbackQuery, target: str) -> None:
     if str(target or "").endswith("_curr"):
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
-    chat_id, _, _ = _extract_call_ids(call)
+    chat_id, _, _ = extract_call_ids(call)
     try:
         page = int(str(target or "").rsplit("_", 1)[-1])
     except ValueError:
@@ -537,8 +537,8 @@ def _nav_sites_page(call: types.CallbackQuery, target: str) -> None:
 
 
 def add_website_prompt(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    _start_ui_input_flow(
+    safe_answer_callback(call)
+    start_ui_input_flow(
         call,
         "Введите ссылку для добавления (например, example.com):",
         process_add_website,
@@ -549,15 +549,15 @@ def add_website_prompt(call: types.CallbackQuery) -> None:
 def process_add_website(message: types.Message) -> None:
     new_site = str(getattr(message, "text", None) or "").strip()
     if not new_site:
-        _repeat_ui_input_flow(message.chat.id, "❌ Ошибка: ссылка не может быть пустой.")
+        repeat_ui_input_flow(message.chat.id, "❌ Ошибка: ссылка не может быть пустой.")
         return
     normalized_site = _normalize_allowed_domain(new_site)
     if not normalized_site or not _is_plausible_allowed_domain(normalized_site):
-        _repeat_ui_input_flow(message.chat.id, "❌ Ошибка: не удалось определить корректный домен сайта.")
+        repeat_ui_input_flow(message.chat.id, "❌ Ошибка: не удалось определить корректный домен сайта.")
         return
     add_website(message, new_site)
-    _clear_ui_input_state(message.chat.id)
-    rt.STATE.bot.send_message(message.chat.id, "Возврат к списку сайтов.", reply_markup=_inline_kb(("◀️ Назад", "asmm:manage_websites")))
+    clear_ui_input_state(message.chat.id)
+    rt.STATE.bot.send_message(message.chat.id, "Возврат к списку сайтов.", reply_markup=inline_kb(("◀️ Назад", "asmm:manage_websites")))
 
 
 def _delete_allowed_website_and_refresh(call: types.CallbackQuery, domain: str) -> None:
@@ -571,34 +571,34 @@ def _delete_allowed_website_and_refresh(call: types.CallbackQuery, domain: str) 
             saved = save_valid_links(valid_links)
             removed = True
     if not removed:
-        _safe_answer_callback(call, "Сайт уже отсутствует")
+        safe_answer_callback(call, "Сайт уже отсутствует")
     elif saved:
-        _safe_answer_callback(call, "Удалено")
+        safe_answer_callback(call, "Удалено")
     else:
-        _safe_answer_callback(call, "Ошибка сохранения изменений на диск", show_alert=True)
+        safe_answer_callback(call, "Ошибка сохранения изменений на диск", show_alert=True)
     show_allowed_websites_list(call, preserve_page=True)
 
 
 def remove_website_prompt(call: types.CallbackQuery) -> None:
-    chat_id, _, _ = _extract_call_ids(call)
+    chat_id, _, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     data = str(getattr(call, "data", "") or "")
     raw_arg = data.split("asmm:delete_website_", 1)[1] if "asmm:delete_website_" in data else ""
     site_to_remove = _normalize_allowed_domain(_decode_callback_value(raw_arg))
     if not site_to_remove:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         show_allowed_websites_list(call, preserve_page=True)
         return
     if _is_delete_confirm_grace_active(chat_id):
         _delete_allowed_website_and_refresh(call, site_to_remove)
         return
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     with rt.UI.context_lock:
         back_page = max(0, int(rt.UI.website_page_context.get(chat_id, 0) or 0))
-    kb_ = _inline_kb(
-        ("✅ Удалить", _encode_callback_value("asmm:confirm_delete_website_", site_to_remove)),
+    kb_ = inline_kb(
+        ("✅ Удалить", encode_callback_value("asmm:confirm_delete_website_", site_to_remove)),
         ("◀️ Назад", f"asmm:sites_page_{back_page}"),
     )
     txt_ = f"""⚠️ <b>Удалить сайт из разрешённых?</b>
@@ -609,13 +609,13 @@ def remove_website_prompt(call: types.CallbackQuery) -> None:
 Покупатели больше не смогут отправлять ссылки с этого домена.
 
 После подтверждения следующие удаления в течение 30 секунд будут выполняться без повторного подтверждения."""
-    _edit_html_screen(call, txt_, kb_)
+    edit_html_screen(call, txt_, kb_)
 
 
 def confirm_delete_website_callback(call: types.CallbackQuery) -> None:
-    chat_id, _, _ = _extract_call_ids(call)
+    chat_id, _, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     data = str(getattr(call, "data", "") or "")
     raw_arg = data.split("asmm:confirm_delete_website_", 1)[1] if "asmm:confirm_delete_website_" in data else ""
@@ -630,8 +630,8 @@ def confirm_delete_website_callback(call: types.CallbackQuery) -> None:
 
 
 def return_to_settings(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     with rt.UI.context_lock:
@@ -641,8 +641,8 @@ def return_to_settings(call: types.CallbackQuery) -> None:
 
 
 def set_notification_chat_id(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    _start_ui_input_flow(
+    safe_answer_callback(call)
+    start_ui_input_flow(
         call,
         "Отправьте ID Telegram-чата для уведомлений.\n\nМожно нажать «Использовать этот чат» в предыдущем меню.",
         process_notification_chat_id,
@@ -676,14 +676,14 @@ def process_notification_chat_id(message: types.Message) -> None:
         if new_chat_id == 0:
             raise ValueError("zero chat_id")
         _update_config_value("notification_chat_id", new_chat_id)
-        _clear_ui_input_state(message.chat.id)
+        clear_ui_input_state(message.chat.id)
         rt.STATE.bot.send_message(
             message.chat.id,
             f"✅ Чат уведомлений установлен: {new_chat_id}",
-            reply_markup=_inline_kb(("◀️ Назад", "asmm:seller_notifications_settings")),
+            reply_markup=inline_kb(("◀️ Назад", "asmm:seller_notifications_settings")),
         )
     except ValueError:
-        _repeat_ui_input_flow(message.chat.id, "❌ Ошибка: отправьте корректный ID чата числом (не 0).")
+        repeat_ui_input_flow(message.chat.id, "❌ Ошибка: отправьте корректный ID чата числом (не 0).")
 
 
 setattr(process_notification_chat_id, "allowed_step_commands", ("/chatid",))

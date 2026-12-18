@@ -13,26 +13,26 @@ from .. import runtime as rt
 from ..storage.storage import CONFIG_LOCK, load_config, reindex_lots, save_config
 from .common import (
     _clear_lot_input_state,
-    _clear_step_handler,
-    _clear_ui_input_state,
     _decode_callback_value,
     _dispatch_navigation_callback,
-    _encode_callback_value,
-    _extract_call_ids,
     _get_lot_card_context,
     _get_lot_input_state,
     _get_lot_page_context,
-    _inline_kb,
     _not_configured,
     _register_guarded_step_handler,
-    _repeat_ui_input_flow,
-    _safe_answer_callback,
-    _safe_edit_message_text,
     _set_lot_card_context,
     _set_lot_input_state,
     _set_lot_page_context,
-    _start_ui_input_flow,
+    clear_step_handler,
+    clear_ui_input_state,
+    encode_callback_value,
+    extract_call_ids,
     h,
+    inline_kb,
+    repeat_ui_input_flow,
+    safe_answer_callback,
+    safe_edit_message_text,
+    start_ui_input_flow,
 )
 
 
@@ -77,9 +77,9 @@ def _show_lot_card(
     if lot_key not in lot_map:
         text_ = f"❌ Лот {h(lot_key)} не найден."
         fallback_back = back_callback or _build_return_to_lots_callback(chat_id)
-        kb_missing = _inline_kb((back_label or "◀️ Назад", fallback_back))
+        kb_missing = inline_kb((back_label or "◀️ Назад", fallback_back))
         if message_id is not None:
-            _safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_missing)
+            safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_missing)
         else:
             rt.STATE.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb_missing)
         return
@@ -125,20 +125,20 @@ def _show_lot_card(
     lot_revision = lot_mapping_revision(lot_map)
     lot_action_payload = f"{lot_key}:{lot_revision}"
     buttons = [
-        InlineKeyboardButton("Изменить название", callback_data=_encode_callback_value("asmm:change_name_", lot_action_payload)),
-        InlineKeyboardButton("Изменить ID услуги", callback_data=_encode_callback_value("asmm:change_id_", lot_action_payload)),
-        InlineKeyboardButton("Изменить количество", callback_data=_encode_callback_value("asmm:change_quantity_", lot_action_payload)),
-        InlineKeyboardButton("Изменить номер панели", callback_data=_encode_callback_value("asmm:change_snum_", lot_action_payload)),
-        InlineKeyboardButton(f"🔗 Формат ссылки: {cur_fmt_label}", callback_data=_encode_callback_value("asmm:cycle_link_fmt_", lot_action_payload)),
-        InlineKeyboardButton("Изменить номер резервной панели", callback_data=_encode_callback_value("asmm:change_fallback_snum_", lot_action_payload)),
-        InlineKeyboardButton("Изменить ID резервной услуги", callback_data=_encode_callback_value("asmm:change_fallback_id_", lot_action_payload)),
+        InlineKeyboardButton("Изменить название", callback_data=encode_callback_value("asmm:change_name_", lot_action_payload)),
+        InlineKeyboardButton("Изменить ID услуги", callback_data=encode_callback_value("asmm:change_id_", lot_action_payload)),
+        InlineKeyboardButton("Изменить количество", callback_data=encode_callback_value("asmm:change_quantity_", lot_action_payload)),
+        InlineKeyboardButton("Изменить номер панели", callback_data=encode_callback_value("asmm:change_snum_", lot_action_payload)),
+        InlineKeyboardButton(f"🔗 Формат ссылки: {cur_fmt_label}", callback_data=encode_callback_value("asmm:cycle_link_fmt_", lot_action_payload)),
+        InlineKeyboardButton("Изменить номер резервной панели", callback_data=encode_callback_value("asmm:change_fallback_snum_", lot_action_payload)),
+        InlineKeyboardButton("Изменить ID резервной услуги", callback_data=encode_callback_value("asmm:change_fallback_id_", lot_action_payload)),
     ]
     if has_fallback:
-        buttons.append(InlineKeyboardButton("❌ Сбросить резервную панель", callback_data=_encode_callback_value("asmm:clear_fallback_", lot_action_payload)))
+        buttons.append(InlineKeyboardButton("❌ Сбросить резервную панель", callback_data=encode_callback_value("asmm:clear_fallback_", lot_action_payload)))
     buttons.extend([
         InlineKeyboardButton(
             "Удалить лот",
-            callback_data=_encode_callback_value("asmm:delete_one_lot_", lot_action_payload),
+            callback_data=encode_callback_value("asmm:delete_one_lot_", lot_action_payload),
         ),
         InlineKeyboardButton(back_label, callback_data=back_callback),
     ])
@@ -148,15 +148,15 @@ def _show_lot_card(
         kb_.add(btn)
 
     if message_id is not None:
-        _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+        safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
     else:
         rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
 
 
 def cycle_link_fmt_callback(call: types.CallbackQuery) -> None:
-    chat_id, message_id, _ = _extract_call_ids(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     lot_key, expected_revision = _decode_lot_key_and_revision(call, "asmm:cycle_link_fmt_")
     order_formats = ["as_is", "clean_username", "username_at", "full_url"]
@@ -185,14 +185,14 @@ def cycle_link_fmt_callback(call: types.CallbackQuery) -> None:
             stale_or_missing = "ok"
 
     if stale_or_missing == "stale":
-        _safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
+        safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
         _dispatch_navigation_callback(call, "asmm:lot_settings")
         return
     if new_fmt is None:
-        _safe_answer_callback(call, "❌ Лот не найден")
+        safe_answer_callback(call, "❌ Лот не найден")
         return
 
-    _safe_answer_callback(call, f"Формат: {format_short_names.get(new_fmt, new_fmt)}")
+    safe_answer_callback(call, f"Формат: {format_short_names.get(new_fmt, new_fmt)}")
     card_ctx = _get_lot_card_context(chat_id) or {}
     _show_lot_card(
         chat_id,
@@ -212,11 +212,11 @@ def _start_lot_edit_flow(
     *,
     expected_revision: Optional[str] = None,
 ) -> None:
-    chat_id, message_id, initiator_user_id = _extract_call_ids(call)
+    chat_id, message_id, initiator_user_id = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_ui_input_state(chat_id)
+    clear_step_handler(chat_id)
+    clear_ui_input_state(chat_id)
     _set_lot_input_state(
         chat_id,
         lot_key,
@@ -227,7 +227,7 @@ def _start_lot_edit_flow(
         lot_revision=expected_revision,
     )
     if message_id is not None:
-        msg_ = _safe_edit_message_text(
+        msg_ = safe_edit_message_text(
             prompt_text,
             chat_id,
             message_id,
@@ -249,12 +249,12 @@ def _start_lot_edit_flow(
 
 
 def lot_input_back_callback(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     state = _get_lot_input_state(chat_id)
-    _clear_step_handler(chat_id)
+    clear_step_handler(chat_id)
     _clear_lot_input_state(chat_id)
     if state and state.get("lot_key"):
         _show_lot_card(
@@ -338,7 +338,7 @@ def _apply_lot_field_update(
                 message.chat.id,
                 msg_text,
                 parse_mode="HTML",
-                reply_markup=_inline_kb(("◀️ Назад", "asmm:lot_settings")),
+                reply_markup=inline_kb(("◀️ Назад", "asmm:lot_settings")),
             )
         return
     _finish_lot_edit(message, updated_key, success_text)
@@ -423,7 +423,7 @@ def process_fallback_snum_change(message: types.Message, lot_key: str) -> None:
                 message.chat.id,
                 err_msg,
                 parse_mode="HTML",
-                reply_markup=_inline_kb(("◀️ Назад", "asmm:lot_settings")),
+                reply_markup=inline_kb(("◀️ Назад", "asmm:lot_settings")),
             )
             return
         _finish_lot_edit(message, updated_key, f"✅ Резервная панель для {h(updated_key)} отключена.")
@@ -472,7 +472,7 @@ def process_fallback_id_change(message: types.Message, lot_key: str) -> None:
                 message.chat.id,
                 err_msg,
                 parse_mode="HTML",
-                reply_markup=_inline_kb(("◀️ Назад", "asmm:lot_settings")),
+                reply_markup=inline_kb(("◀️ Назад", "asmm:lot_settings")),
             )
             return
         _finish_lot_edit(message, updated_key, f"✅ ID резервной услуги для {h(updated_key)} сброшен.")
@@ -494,14 +494,14 @@ def process_new_lot_id_step(message: types.Message) -> None:
         if lot_id <= 0:
             raise ValueError
     except ValueError:
-        _repeat_ui_input_flow(message.chat.id, "❌ Ошибка: ID лота должно быть положительным числом.")
+        repeat_ui_input_flow(message.chat.id, "❌ Ошибка: ID лота должно быть положительным числом.")
         return
 
     try:
         lot_fields = rt.STATE.cardinal_instance.account.get_lot_fields(lot_id)
         name = lot_fields.fields.get("fields[summary][ru]", "Без названия")
     except Exception as e:
-        _repeat_ui_input_flow(message.chat.id, f"❌ Не удалось получить данные лота: {h(e)}")
+        repeat_ui_input_flow(message.chat.id, f"❌ Не удалось получить данные лота: {h(e)}")
         return
 
     with CONFIG_LOCK:
@@ -530,7 +530,7 @@ def process_new_lot_id_step(message: types.Message) -> None:
         reindex_lots(cfg, state=rt.STATE)
         final_lot_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is new_lot_entry), new_lot_key)
         page_ = max(0, ((len(cfg.get("lot_mapping") or lot_map) - 1) // 10))
-    _clear_ui_input_state(message.chat.id)
+    clear_ui_input_state(message.chat.id)
     _set_lot_page_context(message.chat.id, page_)
     rt.STATE.bot.send_message(message.chat.id, f"✅ Добавлен новый лот {h(final_lot_key)} с названием: {h(name)}", parse_mode="HTML")
     _show_lot_card(
@@ -550,7 +550,7 @@ def _open_lot_edit_prompt(
 ) -> None:
     lot_key, expected_revision = _decode_lot_key_and_revision(call, prefix)
     if not lot_key or not expected_revision:
-        _safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
+        safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
         _dispatch_navigation_callback(call, "asmm:lot_settings")
         return
     is_valid = False
@@ -558,10 +558,10 @@ def _open_lot_edit_prompt(
         lot_map = load_config().get("lot_mapping", {}) or {}
         is_valid = lot_key in lot_map and lot_mapping_revision(lot_map) == expected_revision
     if not is_valid:
-        _safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
+        safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
         _dispatch_navigation_callback(call, "asmm:lot_settings")
         return
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _start_lot_edit_flow(
         call,
         lot_key,
@@ -609,9 +609,9 @@ def change_fallback_id_prompt(call: types.CallbackQuery) -> None:
 
 
 def clear_fallback_callback(call: types.CallbackQuery) -> None:
-    chat_id, message_id, _ = _extract_call_ids(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     lot_key, expected_revision = _decode_lot_key_and_revision(call, "asmm:clear_fallback_")
     if not lot_key:
@@ -637,16 +637,16 @@ def clear_fallback_callback(call: types.CallbackQuery) -> None:
             updated_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is target_lot), lot_key)
 
     if outcome == "missing":
-        _safe_answer_callback(call, "Лот не найден")
+        safe_answer_callback(call, "Лот не найден")
         _dispatch_navigation_callback(call, "asmm:lot_settings")
         return
     if outcome == "stale":
-        _safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
+        safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
         _dispatch_navigation_callback(call, "asmm:lot_settings")
         return
 
     card_ctx = _get_lot_card_context(chat_id) or {}
-    _safe_answer_callback(call, "Резервная панель сброшена")
+    safe_answer_callback(call, "Резервная панель сброшена")
     _show_lot_card(
         chat_id,
         updated_key,
@@ -657,5 +657,5 @@ def clear_fallback_callback(call: types.CallbackQuery) -> None:
 
 
 def add_new_lot(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    _start_ui_input_flow(call, "Введите ID лота для добавления:", process_new_lot_id_step, back_target="asmm:return_to_settings")
+    safe_answer_callback(call)
+    start_ui_input_flow(call, "Введите ID лота для добавления:", process_new_lot_id_step, back_target="asmm:return_to_settings")

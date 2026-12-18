@@ -155,8 +155,8 @@ class PanelBalancesCacheTests(unittest.TestCase):
         call = SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(id=1), message_id=2))
         with (
             mock.patch.object(tg_panels, "load_config", return_value=cfg),
-            mock.patch.object(tg_panels, "_safe_answer_callback"),
-            mock.patch.object(tg_panels, "_clear_step_handler"),
+            mock.patch.object(tg_panels, "safe_answer_callback"),
+            mock.patch.object(tg_panels, "clear_step_handler"),
             mock.patch.object(tg_panels, "_send_or_edit_plain", return_value=2),
             mock.patch.object(panel_balances, "schedule_panel_balances_refresh") as schedule,
         ):
@@ -250,7 +250,7 @@ class PanelBalancesCacheTests(unittest.TestCase):
                     500,
                     10,
                     rev1,
-                    lambda: ("MAIN MENU SHOULD NOT OVERWRITE", tg_common._inline_kb(("Back", "x"))),
+                    lambda: ("MAIN MENU SHOULD NOT OVERWRITE", tg_common.inline_kb(("Back", "x"))),
                 )
                 done_first.set()
 

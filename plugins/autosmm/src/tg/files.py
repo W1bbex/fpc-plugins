@@ -24,17 +24,17 @@ from ..storage.storage import (
 )
 from .common import (
     STATE_RESTORE_BACKUP,
-    _clear_navigation_states,
-    _clear_step_handler,
-    _clear_tg_state,
-    _extract_call_ids,
     _is_authorized_tg_user,
-    _safe_answer_callback,
-    _safe_edit_message_text,
-    _set_tg_state,
+    clear_navigation_states,
+    clear_step_handler,
+    clear_tg_state,
+    extract_call_ids,
     h,
     register_navigation_target,
+    safe_answer_callback,
+    safe_edit_message_text,
     send_tg_notification,
+    set_tg_state,
 )
 
 MAX_BACKUP_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -55,12 +55,12 @@ def send_dead_letter_notification(chat_id: Any, event_key: str, error_text: str)
 
 
 def _render_files_menu(call: types.CallbackQuery) -> None:
-    chat_id, message_id, user_id = _extract_call_ids(call)
+    chat_id, message_id, user_id = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
-    _clear_tg_state(chat_id, user_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
+    clear_tg_state(chat_id, user_id)
 
     try:
         dead_count = int(db_inbox.get_inbox_counts().get("dead_letter", 0))
@@ -82,13 +82,13 @@ def _render_files_menu(call: types.CallbackQuery) -> None:
         InlineKeyboardButton("◀️ Назад", callback_data="asmm:return_to_settings"),
     )
     if message_id is not None:
-        _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+        safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
     else:
         rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
 
 
 def files_menu(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _render_files_menu(call)
 
 
@@ -147,8 +147,8 @@ def auto_smm_delete(message: types.Message) -> None:
 
 
 def full_backup_prompt(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
     kb_ = InlineKeyboardMarkup(row_width=1)
@@ -162,12 +162,12 @@ def full_backup_prompt(call: types.CallbackQuery) -> None:
         "Также внутри могут быть API-ключи панелей.\n\n"
         "Не отправляйте этот файл посторонним."
     )
-    _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+    safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
 
 
 def full_backup_confirm(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, _, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, _, _ = extract_call_ids(call)
     if chat_id is None:
         return
     try:
@@ -206,14 +206,14 @@ def full_backup_confirm(call: types.CallbackQuery) -> None:
 
 
 def restore_backup_prompt(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, user_id = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, user_id = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     if user_id is not None and message_id is not None:
-        _set_tg_state(
+        set_tg_state(
             chat_id,
             message_id,
             user_id,
@@ -227,18 +227,18 @@ def restore_backup_prompt(call: types.CallbackQuery) -> None:
         "Перед загрузкой AutoSMM создаст аварийный бэкап текущих данных."
     )
     if message_id is not None:
-        _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+        safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
     else:
         rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
 
 
 def autosmm_cleanup_menu(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     txt_ = (
         "🧹 <b>Очистка AutoSMM</b>\n\n"
         "Выберите, что нужно очистить.\n\n"
@@ -249,12 +249,12 @@ def autosmm_cleanup_menu(call: types.CallbackQuery) -> None:
         InlineKeyboardButton("🧹 Очистить данные AutoSMM", callback_data="asmm:full_delete_prompt"),
         InlineKeyboardButton("◀️ Назад", callback_data="asmm:files_menu"),
     )
-    _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+    safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
 
 
 def full_autosmm_delete_prompt(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
     kb_ = InlineKeyboardMarkup(row_width=1)
@@ -272,17 +272,17 @@ def full_autosmm_delete_prompt(call: types.CallbackQuery) -> None:
         "• состояние плагина.\n\n"
         "Перед удалением AutoSMM создаст аварийный бэкап."
     )
-    _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+    safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
 
 
 def full_autosmm_delete_confirm(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     if message_id is not None:
         try:
-            _safe_edit_message_text(
+            safe_edit_message_text(
                 "⏳ <b>Выполняю очистку данных AutoSMM...</b>",
                 chat_id,
                 message_id,
@@ -337,12 +337,12 @@ def _send_log_file_async(chat_id: int, caption_prefix: str, on_empty_text: str =
 
 
 def export_errors(call: types.CallbackQuery) -> None:
-    chat_id, _, _ = _extract_call_ids(call)
+    chat_id, _, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     _send_log_file_async(chat_id, "📝 <b>Логи AutoSMM</b>", on_empty_text="Логи ошибок пока не найдены.")
-    _safe_answer_callback(call, "Логи отправляются...")
+    safe_answer_callback(call, "Логи отправляются...")
     _render_files_menu(call)
 
 
@@ -375,7 +375,7 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
         )
         return False, None
 
-    _clear_tg_state(chat_id, user_id)
+    clear_tg_state(chat_id, user_id)
 
     try:
         file_info = rt.STATE.bot.get_file(document.file_id)
@@ -425,12 +425,12 @@ def handle_backup_restore_upload(message: types.Message) -> None:
 
 
 def _render_inbox_dead_letters(call: types.CallbackQuery) -> None:
-    chat_id, message_id, user_id = _extract_call_ids(call)
+    chat_id, message_id, user_id = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
-    _clear_tg_state(chat_id, user_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
+    clear_tg_state(chat_id, user_id)
 
     try:
         counts = db_inbox.get_inbox_counts()
@@ -472,13 +472,13 @@ def _render_inbox_dead_letters(call: types.CallbackQuery) -> None:
         InlineKeyboardButton("◀️ Назад", callback_data="asmm:files_menu"),
     )
     if message_id is not None:
-        _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+        safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
     else:
         rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
 
 
 def inbox_dead_letters_menu(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _render_inbox_dead_letters(call)
 
 
@@ -502,7 +502,7 @@ def inbox_requeue_all_callback(call: types.CallbackQuery) -> None:
         rt.register_background_thread(worker)
         worker.start()
 
-    _safe_answer_callback(
+    safe_answer_callback(
         call,
         f"Возвращено в очередь: {requeued}" if requeued > 0 else "Нет событий для повтора",
     )
@@ -511,7 +511,7 @@ def inbox_requeue_all_callback(call: types.CallbackQuery) -> None:
 
 def inbox_clear_dead_callback(call: types.CallbackQuery) -> None:
     removed = db_inbox.clear_dead_letter_events()
-    _safe_answer_callback(
+    safe_answer_callback(
         call,
         f"Удалено из dead_letter: {removed}" if removed > 0 else "Очередь сбоев уже пуста",
     )

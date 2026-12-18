@@ -12,23 +12,23 @@ from .. import runtime as rt
 from ..storage.storage import CONFIG_LOCK, load_config, reindex_lots
 from .common import (
     _clear_lot_input_state,
-    _clear_navigation_states,
-    _clear_step_handler,
-    _clear_ui_input_state,
-    _encode_callback_value,
-    _extract_call_ids,
     _get_lot_page_context,
     _is_delete_confirm_grace_active,
-    _repeat_ui_input_flow,
-    _safe_answer_callback,
-    _safe_edit_message_text,
     _set_delete_confirm_grace,
     _set_lot_page_context,
-    _start_ui_input_flow,
     _truncate_button_text,
+    clear_navigation_states,
+    clear_step_handler,
+    clear_ui_input_state,
+    encode_callback_value,
+    extract_call_ids,
     h,
     register_navigation_prefix,
     register_navigation_target,
+    repeat_ui_input_flow,
+    safe_answer_callback,
+    safe_edit_message_text,
+    start_ui_input_flow,
 )
 from .lot_editor import _decode_prefixed_lot_key, _show_lot_card, lot_mapping_revision
 
@@ -36,9 +36,9 @@ from .lot_editor import _decode_prefixed_lot_key, _show_lot_card, lot_mapping_re
 def _open_lots_page(chat_id: int, message_id: int, page: int) -> None:
     page = max(0, int(page or 0))
     _set_lot_page_context(chat_id, page)
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
-    _safe_edit_message_text(
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
+    safe_edit_message_text(
         "Выберите лот:",
         chat_id,
         message_id,
@@ -108,7 +108,7 @@ def _render_search_results(
             qty_ = lot_data.get("quantity")
             snum_ = lot_data.get("service_number", 1)
             btn_text = _truncate_button_text(f"{name_} [ID={sid_}, Q={qty_}, панель={snum_}]")
-            kb.add(InlineKeyboardButton(btn_text, callback_data=_encode_callback_value("asmm:edit_lot_search_", lot_key)))
+            kb.add(InlineKeyboardButton(btn_text, callback_data=encode_callback_value("asmm:edit_lot_search_", lot_key)))
         nav_buttons = []
         if current_page > 0:
             nav_buttons.append(InlineKeyboardButton("⬅️", callback_data=f"asmm:search_page_{current_page - 1}"))
@@ -127,14 +127,14 @@ def _render_search_results(
     kb.add(InlineKeyboardButton("◀️ Назад", callback_data="asmm:lot_settings"))
 
     if message_id is not None:
-        _safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
+        safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
     else:
         rt.STATE.bot.send_message(chat_id, text_, parse_mode="HTML", reply_markup=kb)
 
 
 def search_results_back(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     with rt.UI.context_lock:
@@ -143,8 +143,8 @@ def search_results_back(call: types.CallbackQuery) -> None:
     if not ctx or not ctx.get("term"):
         lot_settings(call)
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     _render_search_results(
         chat_id,
         ctx["term"],
@@ -154,8 +154,8 @@ def search_results_back(call: types.CallbackQuery) -> None:
 
 
 def search_page_navigation(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     with rt.UI.context_lock:
@@ -168,19 +168,19 @@ def search_page_navigation(call: types.CallbackQuery) -> None:
         page = int(str(call.data or "").rsplit("_", 1)[-1])
     except ValueError:
         page = 0
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     _render_search_results(chat_id, ctx["term"], message_id, page=page)
 
 
 def edit_lot_from_search(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     lot_key = _decode_prefixed_lot_key(call, "asmm:edit_lot_search_")
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     if not lot_key:
         lot_settings(call)
         return
@@ -209,7 +209,7 @@ def generate_lots_keyboard(page: int = 0) -> InlineKeyboardMarkup:
     kb_ = InlineKeyboardMarkup(row_width=1)
     for lot_key, lot_data in chunk:
         btn_text = _truncate_button_text(lot_data.get("name", "Без названия"))
-        kb_.add(InlineKeyboardButton(btn_text, callback_data=_encode_callback_value("asmm:edit_lot_", lot_key)))
+        kb_.add(InlineKeyboardButton(btn_text, callback_data=encode_callback_value("asmm:edit_lot_", lot_key)))
 
     nav_buttons = []
     if page > 0:
@@ -224,8 +224,8 @@ def generate_lots_keyboard(page: int = 0) -> InlineKeyboardMarkup:
 
 
 def edit_lot(call: types.CallbackQuery, lot_key: str) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
     _clear_lot_input_state(chat_id)
@@ -233,9 +233,9 @@ def edit_lot(call: types.CallbackQuery, lot_key: str) -> None:
 
 
 def delete_one_lot(call: types.CallbackQuery, lot_key: str, *, expected_revision: Optional[str] = None) -> bool:
-    chat_id, message_id, _ = _extract_call_ids(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return False
     removed = False
     with CONFIG_LOCK:
@@ -254,9 +254,9 @@ def delete_one_lot(call: types.CallbackQuery, lot_key: str, *, expected_revision
         else:
             page_ = _get_lot_page_context(chat_id)
     if removed:
-        _safe_answer_callback(call, "Лот удалён")
+        safe_answer_callback(call, "Лот удалён")
         if message_id is not None:
-            _safe_edit_message_text(
+            safe_edit_message_text(
                 f"✅ Лот {h(lot_key)} удалён и лоты переиндексированы.",
                 chat_id,
                 message_id,
@@ -264,9 +264,9 @@ def delete_one_lot(call: types.CallbackQuery, lot_key: str, *, expected_revision
                 reply_markup=generate_lots_keyboard(page_),
             )
     else:
-        _safe_answer_callback(call, "Список лотов изменился. Откройте лот снова." if stale else "Лот не найден")
+        safe_answer_callback(call, "Список лотов изменился. Откройте лот снова." if stale else "Лот не найден")
         if message_id is not None:
-            _safe_edit_message_text(
+            safe_edit_message_text(
                 "Список лотов изменился. Откройте лот снова." if stale else f"Лот {h(lot_key)} не найден.",
                 chat_id,
                 message_id,
@@ -277,12 +277,12 @@ def delete_one_lot(call: types.CallbackQuery, lot_key: str, *, expected_revision
 
 
 def lot_settings(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
         return
-    _clear_step_handler(chat_id)
-    _clear_navigation_states(chat_id)
+    clear_step_handler(chat_id)
+    clear_navigation_states(chat_id)
     with rt.UI.context_lock:
         rt.UI.search_result_context.pop(int(chat_id), None)
 
@@ -293,12 +293,12 @@ def lot_settings(call: types.CallbackQuery) -> None:
         InlineKeyboardButton("◀️ Назад", callback_data="asmm:return_to_settings"),
     )
     if message_id is not None:
-        _safe_edit_message_text("Управление лотами:", chat_id, message_id, reply_markup=kb)
+        safe_edit_message_text("Управление лотами:", chat_id, message_id, reply_markup=kb)
 
 
 def show_lots_list(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
     with rt.UI.context_lock:
@@ -307,8 +307,8 @@ def show_lots_list(call: types.CallbackQuery) -> None:
 
 
 def search_lot_prompt(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    _start_ui_input_flow(
+    safe_answer_callback(call)
+    start_ui_input_flow(
         call,
         "Введите название или часть названия лота для поиска:",
         process_lot_search,
@@ -319,24 +319,24 @@ def search_lot_prompt(call: types.CallbackQuery) -> None:
 def process_lot_search(message: types.Message) -> None:
     search_term = str(getattr(message, "text", None) or "").strip()
     if not search_term:
-        _repeat_ui_input_flow(message.chat.id, "❌ Поисковый запрос не может быть пустым.")
+        repeat_ui_input_flow(message.chat.id, "❌ Поисковый запрос не может быть пустым.")
         return
-    _clear_ui_input_state(message.chat.id)
+    clear_ui_input_state(message.chat.id)
     _render_search_results(message.chat.id, search_term)
 
 
 def edit_lot_callback(call: types.CallbackQuery) -> None:
     lot_key = _decode_prefixed_lot_key(call, "asmm:edit_lot_")
     if not lot_key:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         lot_settings(call)
         return
     edit_lot(call, lot_key)
 
 
 def page_navigation(call: types.CallbackQuery) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
     try:
@@ -347,8 +347,8 @@ def page_navigation(call: types.CallbackQuery) -> None:
 
 
 def return_to_lots(call: types.CallbackQuery, target: Optional[str] = None) -> None:
-    _safe_answer_callback(call)
-    chat_id, message_id, _ = _extract_call_ids(call)
+    safe_answer_callback(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None or message_id is None:
         return
     raw = str(target or call.data or "")
@@ -360,24 +360,24 @@ def return_to_lots(call: types.CallbackQuery, target: Optional[str] = None) -> N
 
 
 def delete_one_lot_callback(call: types.CallbackQuery) -> None:
-    chat_id, message_id, _ = _extract_call_ids(call)
+    chat_id, message_id, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     target = _decode_prefixed_lot_key(call, "asmm:delete_one_lot_")
     lot_key, _, revision = target.rpartition(":")
     lot_map = load_config().get("lot_mapping", {}) or {}
     if not lot_key or lot_key not in lot_map or lot_mapping_revision(lot_map) != revision:
-        _safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
+        safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
         return
     if _is_delete_confirm_grace_active(chat_id):
         delete_one_lot(call, lot_key, expected_revision=revision)
         return
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     lot_title = str(lot_map[lot_key].get("name") or lot_key)
     kb_ = InlineKeyboardMarkup(row_width=1)
-    kb_.add(InlineKeyboardButton("Удалить", callback_data=_encode_callback_value("asmm:confirm_delete_one_lot_", target)))
-    kb_.add(InlineKeyboardButton("◀️ Назад", callback_data=_encode_callback_value("asmm:edit_lot_", lot_key)))
+    kb_.add(InlineKeyboardButton("Удалить", callback_data=encode_callback_value("asmm:confirm_delete_one_lot_", target)))
+    kb_.add(InlineKeyboardButton("◀️ Назад", callback_data=encode_callback_value("asmm:edit_lot_", lot_key)))
     txt_ = (
         f"⚠️ <b>Удалить лот?</b>\n\n"
         f"Лот:\n{h(lot_title)}\n\n"
@@ -386,18 +386,18 @@ def delete_one_lot_callback(call: types.CallbackQuery) -> None:
         f"После подтверждения следующие удаления в течение 30 секунд будут выполняться без повторного подтверждения."
     )
     if message_id is not None:
-        _safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
+        safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
 
 
 def confirm_delete_one_lot_callback(call: types.CallbackQuery) -> None:
-    chat_id, _, _ = _extract_call_ids(call)
+    chat_id, _, _ = extract_call_ids(call)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     target = _decode_prefixed_lot_key(call, "asmm:confirm_delete_one_lot_")
     lot_key, _, revision = target.rpartition(":")
     if not lot_key or not revision:
-        _safe_answer_callback(call, "Подтверждение устарело. Откройте лот снова.")
+        safe_answer_callback(call, "Подтверждение устарело. Откройте лот снова.")
         return
     if delete_one_lot(call, lot_key, expected_revision=revision):
         _set_delete_confirm_grace(chat_id, 30)

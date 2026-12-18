@@ -9,7 +9,7 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import runtime as rt
 from ..services import analytics
-from .common import _is_message_not_modified_error, _safe_answer_callback
+from .common import _is_message_not_modified_error, safe_answer_callback
 
 _ANALYTICS_PERIOD_MAP = {
     "day": "24h", "week": "7d", "month": "30d", "all": "all",
@@ -70,7 +70,7 @@ def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: Opti
     chat_id = getattr(getattr(msg, "chat", None), "id", None)
     message_id = getattr(msg, "message_id", None)
     if chat_id is None:
-        _safe_answer_callback(call)
+        safe_answer_callback(call)
         return
     period_norm = _ANALYTICS_PERIOD_MAP.get(str(period or "day").strip().lower(), "24h")
     if mode is None:
@@ -88,11 +88,11 @@ def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: Opti
     if message_id is not None:
         try:
             rt.STATE.bot.edit_message_text(txt, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
-            _safe_answer_callback(call)
+            safe_answer_callback(call)
             return
         except Exception as e:
             if _is_message_not_modified_error(e):
-                _safe_answer_callback(call)
+                safe_answer_callback(call)
                 return
             rt.logger.error(f"Ошибка при редактировании сообщения аналитики: {e}")
 
@@ -103,7 +103,7 @@ def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: Opti
     except Exception as e2:
         rt.logger.error(f"Ошибка при отправке сообщения аналитики: {e2}")
 
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
 
 
 def show_orders(call: types.CallbackQuery) -> None:

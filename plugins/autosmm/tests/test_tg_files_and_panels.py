@@ -482,7 +482,7 @@ class TgFilesAndPanelsTests(unittest.TestCase):
                             "rename_orders_service_number",
                             side_effect=sqlite3.OperationalError("simulated lock"),
                         ),
-                        mock.patch.object(panels, "_repeat_ui_input_flow") as mock_repeat,
+                        mock.patch.object(panels, "repeat_ui_input_flow") as mock_repeat,
                     ):
                         msg_back = types.SimpleNamespace(text="4", chat=types.SimpleNamespace(id=555))
                         panels.process_apinum_change(msg_back, 2)
@@ -563,7 +563,7 @@ class TgUiHardeningTests(unittest.TestCase):
         orig_bot = rt.STATE.bot
         try:
             rt.STATE.bot = fake_bot
-            res = tg_common._safe_edit_message_text("hello", 10, 20)
+            res = tg_common.safe_edit_message_text("hello", 10, 20)
             self.assertIsNone(res)
             self.assertEqual(sent, [])
 
@@ -573,7 +573,7 @@ class TgUiHardeningTests(unittest.TestCase):
                 data="asmm:stats_7d",
             )
             with (
-                mock.patch.object(tg_analytics, "_safe_answer_callback"),
+                mock.patch.object(tg_analytics, "safe_answer_callback"),
                 mock.patch.object(tg_analytics.analytics, "format_analytics", return_value="<b>0</b>"),
             ):
                 tg_analytics.analytics_period(call)
@@ -758,7 +758,7 @@ class TgUiHardeningTests(unittest.TestCase):
             )
             rendered_back = []
             with (
-                mock.patch.object(tg_lot_editor, "_safe_answer_callback"),
+                mock.patch.object(tg_lot_editor, "safe_answer_callback"),
                 mock.patch.object(tg_lot_editor, "load_config", return_value=cfg),
                 mock.patch.object(tg_lot_editor, "save_config"),
                 mock.patch.object(
@@ -776,7 +776,7 @@ class TgUiHardeningTests(unittest.TestCase):
                 data="asmm:show_allowed_websites_list",
             )
             with (
-                mock.patch.object(tg_settings, "_safe_answer_callback"),
+                mock.patch.object(tg_settings, "safe_answer_callback"),
                 mock.patch.object(tg_settings, "load_valid_links", return_value=list(cfg["allowed_websites"])),
             ):
                 tg_settings.show_allowed_websites_list(call_sites)
@@ -797,7 +797,7 @@ class TgUiHardeningTests(unittest.TestCase):
                 data=delete_cb,
             )
             with (
-                mock.patch.object(tg_settings, "_safe_answer_callback"),
+                mock.patch.object(tg_settings, "safe_answer_callback"),
                 mock.patch.object(tg_settings, "load_valid_links", return_value=list(cfg["allowed_websites"])),
             ):
                 tg_settings.remove_website_prompt(call_prompt)
@@ -817,7 +817,7 @@ class TgUiHardeningTests(unittest.TestCase):
             )
             saved_links = []
             with (
-                mock.patch.object(tg_settings, "_safe_answer_callback"),
+                mock.patch.object(tg_settings, "safe_answer_callback"),
                 mock.patch.object(tg_settings, "load_valid_links", return_value=list(cfg["allowed_websites"])),
                 mock.patch.object(
                     tg_settings,
@@ -916,7 +916,7 @@ class TgUiHardeningTests(unittest.TestCase):
                 mock.patch.object(tg_settings, "load_valid_links", return_value=[]),
                 mock.patch.object(
                     tg_settings,
-                    "_repeat_ui_input_flow",
+                    "repeat_ui_input_flow",
                     side_effect=lambda *a, **kw: repeated.append(a[1]),
                 ),
             ):
@@ -1018,7 +1018,7 @@ class TgUiHardeningTests(unittest.TestCase):
                         telegram=SimpleNamespace(authorized_users={42: {}}, set_state=lambda *a, **k: None, clear_state=lambda *a, **k: None),
                     )
                     bad_id_msg = SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="0")
-                    with mock.patch.object(tg_lot_editor, "_repeat_ui_input_flow") as repeat_mock:
+                    with mock.patch.object(tg_lot_editor, "repeat_ui_input_flow") as repeat_mock:
                         tg_lot_editor.process_new_lot_id_step(bad_id_msg)
                         repeat_mock.assert_called_once()
 
@@ -1062,7 +1062,7 @@ class TgUiHardeningTests(unittest.TestCase):
 
                     dup_lock_free = []
                     with mock.patch.object(
-                        tg_panels, "_repeat_ui_input_flow", side_effect=lambda *a, **kw: dup_lock_free.append(_is_lock_free(tg_panels.CONFIG_LOCK))
+                        tg_panels, "repeat_ui_input_flow", side_effect=lambda *a, **kw: dup_lock_free.append(_is_lock_free(tg_panels.CONFIG_LOCK))
                     ):
                         tg_panels.process_add_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="1"))
                         tg_panels.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="99"))
@@ -1209,7 +1209,7 @@ class TgUiHardeningTests(unittest.TestCase):
             self.assertEqual(len(sent_messages), sent_count_before + 1)
             self.assertIn("ID этого чата: 10", sent_messages[-1][1])
 
-            with mock.patch.object(tg_settings, "_repeat_ui_input_flow") as rep_chat:
+            with mock.patch.object(tg_settings, "repeat_ui_input_flow") as rep_chat:
                 tg_settings.process_notification_chat_id(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="0"))
                 rep_chat.assert_called_once()
             with mock.patch.object(tg_settings, "_update_config_value") as upd_chat:
@@ -1301,8 +1301,8 @@ class TgUiHardeningTests(unittest.TestCase):
             )
             cb = SimpleNamespace(id="cb-alert", message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=50), from_user=SimpleNamespace(id=42))
 
-            tg_common._safe_answer_callback(cb, "plain")
-            tg_common._safe_answer_callback(cb, "danger", show_alert=True)
+            tg_common.safe_answer_callback(cb, "plain")
+            tg_common.safe_answer_callback(cb, "danger", show_alert=True)
             with (
                 mock.patch.object(tg_settings, "reset_valid_links_to_defaults", return_value=False),
                 mock.patch.object(tg_settings, "manage_websites"),
@@ -1565,7 +1565,7 @@ class TgUiHardeningTests(unittest.TestCase):
                         common._get_ui_input_state(cid)
                         common._set_delete_confirm_grace(cid, 30)
                         common._is_delete_confirm_grace_active(cid)
-                        common._clear_navigation_states(cid)
+                        common.clear_navigation_states(cid)
                 except Exception as exc:
                     errors.append(exc)
 

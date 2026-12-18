@@ -26,12 +26,12 @@ from ..services.telemetry import (
 )
 from .common import (
     _dispatch_navigation_callback,
-    _edit_html_screen,
-    _inline_kb,
-    _safe_answer_callback,
-    _safe_edit_message_text,
     clean_tg_text,
+    edit_html_screen,
     h,
+    inline_kb,
+    safe_answer_callback,
+    safe_edit_message_text,
 )
 
 
@@ -137,12 +137,12 @@ def _show_telemetry_gate(chat_id: int, message_id: Optional[int] = None) -> None
     if message_id is None:
         rt.STATE.bot.send_message(chat_id, clean_tg_text(text_value), parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
     else:
-        _safe_edit_message_text(clean_tg_text(text_value), chat_id, message_id, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+        safe_edit_message_text(clean_tg_text(text_value), chat_id, message_id, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
 
 
 def telemetry_accept_callback(call: types.CallbackQuery) -> None:
     """Persist telemetry consent, open settings, and immediately emit an initial ping."""
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _set_telemetry_consent(True)
     _dispatch_navigation_callback(call, "asmm:return_to_settings")
     _maybe_send_telemetry_ping(rt.STATE.cardinal_instance, force=True)
@@ -150,28 +150,28 @@ def telemetry_accept_callback(call: types.CallbackQuery) -> None:
 
 def telemetry_refuse_callback(call: types.CallbackQuery) -> None:
     """Persist refusal choice and offer one-time 7-day guest mode or legacy fallback."""
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     _set_telemetry_consent(False)
-    _edit_html_screen(call, _build_telemetry_refuse_text(), _build_telemetry_refuse_keyboard(), clean=True, disable_preview=True)
+    edit_html_screen(call, _build_telemetry_refuse_text(), _build_telemetry_refuse_keyboard(), clean=True, disable_preview=True)
 
 
 def telemetry_guest_7d_callback(call: types.CallbackQuery) -> None:
     """Activate the one-time 7-day guest pass when eligible."""
-    _safe_answer_callback(call)
+    safe_answer_callback(call)
     if _telemetry_consent_accepted():
         _dispatch_navigation_callback(call, "asmm:return_to_settings")
         return
     chat_id = getattr(getattr(call, "message", None), "chat", None)
     guest_chat_id = getattr(chat_id, "id", None) if chat_id is not None else None
     if not _activate_telemetry_guest_7d(chat_id=guest_chat_id):
-        _edit_html_screen(call, _build_telemetry_refuse_text(), _build_telemetry_refuse_keyboard(), clean=True, disable_preview=True)
+        edit_html_screen(call, _build_telemetry_refuse_text(), _build_telemetry_refuse_keyboard(), clean=True, disable_preview=True)
         return
     text_value = f"""🧪 <b>Гостевой режим включён</b>
 
 AutoSMM v{h(rt.VERSION)} доступен на <b>7 дней без телеметрии</b>.
 
 Мы заранее напомним за <b>48ч</b> и за <b>12ч</b> до окончания. Через 7 дней плагин снова попросит выбрать: принять телеметрию или остаться на AutoSMM v0.0.8."""
-    _edit_html_screen(call, text_value, _inline_kb(("🚀 Открыть AutoSMM", "asmm:return_to_settings")), clean=True, disable_preview=True)
+    edit_html_screen(call, text_value, inline_kb(("🚀 Открыть AutoSMM", "asmm:return_to_settings")), clean=True, disable_preview=True)
 
 
 def build_telemetry_guest_warning_markup(security_url: str = TELEMETRY_SECURITY_URL) -> InlineKeyboardMarkup:

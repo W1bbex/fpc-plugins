@@ -46,7 +46,7 @@ class CleanupMenuBehaviorTests(unittest.TestCase):
         with (
             mock.patch.object(rt.STATE, "bot", fake_bot),
             mock.patch.object(files, "_is_authorized_tg_user", return_value=True),
-            mock.patch.object(files, "_safe_answer_callback"),
+            mock.patch.object(files, "safe_answer_callback"),
         ):
             files.autosmm_cleanup_menu(call)
 
