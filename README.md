@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🧩 W1bbex FPC Plugins
+# W1bbex FPC Plugins
 
 **Экосистема модульных плагинов и единый менеджер обновлений для FunPay Cardinal**
 
@@ -16,7 +16,7 @@
 
 ---
 
-## 📦 Состав репозитория
+## Состав репозитория
 
 | Плагин | Версия | Команды | Доступ | Назначение |
 | :--- | :---: | :--- | :---: | :--- |
@@ -25,7 +25,7 @@
 
 ---
 
-## 🚀 Быстрый старт (через W1bbex Hub)
+## Быстрый старт (через W1bbex Hub)
 
 Рекомендуемый способ — установить один раз **[`W1bbexHub.py`](./W1bbexHub.py?raw=1)** и управлять остальными плагинами прямо из Telegram:
 
@@ -40,15 +40,15 @@
 
 ---
 
-## ✨ Возможности
+## Возможности
 
-### 👨‍💻 W1bbex Hub (`v0.6.1`)
+### W1bbex Hub (`v0.6.1`)
 - **Каталог прямо в Telegram** — установка, переустановка, обновление и удаление плагинов без SSH и FTP.
 - **Уведомления об обновлениях Hub и плагинов** — фоновая проверка самого Hub и плагинов каждые 30 минут с переключателем **«Уведомления включены / выключены»**.
 - **Безопасная установка** — проверка SHA-256 и синтаксиса `.py`, автоматическая архивация legacy-дублей и генерация loader-файлов.
 - **Самообновление Hub** — загрузка новой версии в `W1bbexHub.py` и баннер-подтверждение после перезапуска Cardinal.
 
-### ⚡ AutoSMM (`v1.1.1`)
+### AutoSMM (`v1.1.1`)
 - **Привязка лотов FunPay** — гибкий маппинг товаров на услуги подключённых SMM-панелей (PerfectPanel / Peakerr / SocPanel / Vingboost API).
 - **Диалог с покупателем** — запрос ссылки или `@username`, валидация ввода, настраиваемые шаблоны сообщений и отмена заказа.
 - **Надёжное хранение** — SQLite (`autosmm.db`) и атомарная запись конфигов с резервным копированием и восстановлением из Telegram.
@@ -56,7 +56,7 @@
 
 ---
 
-## 📁 Структура репозитория
+## Структура репозитория
 
 ```text
 fpc-plugins/
@@ -82,7 +82,7 @@ fpc-plugins/
 
 ---
 
-## ⚙️ Сборка из исходников и тестирование
+## Сборка и проверка
 
 Плагины разрабатываются модульно в `src/`, а для установки в FunPay Cardinal собираются в независимые однофайловые `.py`-бандлы.
 
@@ -97,26 +97,33 @@ python plugins/autosmm/build.py
 Запуск проверок выполняется в отдельных процессах для каждого плагина (чтобы изолировать пакеты `src/`). Из корня репозитория можно прогнать оба набора одной командой:
 
 ```bash
+# Проверка линтеров, типов и синхронности бандлов
+ruff check --no-cache .
+mypy --config-file pyproject.toml plugins/autosmm/src
+mypy --config-file pyproject.toml plugins/w1bbex-hub/src
+mypy --config-file pyproject.toml scripts/verify_bundles.py
+python -u scripts/verify_bundles.py
+
 # Полный прогон обоих плагинов из корня в изолированных процессах
 python scripts/run_tests.py
 
 # Проверки W1bbex Hub
-cd plugins/w1bbex-hub && python -m pytest tests -q
+cd plugins/w1bbex-hub && python -m pytest tests -q --cov=src --cov-fail-under=82
 
 # Проверки AutoSMM
-cd plugins/autosmm && python -m pytest tests -q
+cd plugins/autosmm && python -m pytest tests -q --cov=src --cov-fail-under=78
 ```
 
 ---
 
-## 🤝 Поддержка и ссылки
+## Поддержка и ссылки
 
-- 📢 **Telegram-канал с обновлениями**: [@w1bbexplugins](https://t.me/w1bbexplugins)
-- 💬 **Связь с автором**: [@w1bbex](https://t.me/w1bbex)
-- 💻 **GitHub**: [W1bbex](https://github.com/W1bbex)
+- Telegram-канал с обновлениями: [@w1bbexplugins](https://t.me/w1bbexplugins)
+- Связь с автором: [@w1bbex](https://t.me/w1bbex)
+- GitHub: [W1bbex](https://github.com/W1bbex)
 
 ---
 
-## 📜 Лицензия
+## Лицензия
 
 Проект распространяется под лицензией [MIT](./LICENSE).
