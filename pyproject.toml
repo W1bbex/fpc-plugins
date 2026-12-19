@@ -35,6 +35,11 @@ python_files = ["test_*.py"]
 python_classes = ["Test*", "*Tests"]
 python_functions = ["test_*"]
 addopts = "-q"
+markers = [
+    "windows: tests that require Windows APIs or launchers",
+    "linux: tests that require POSIX/Linux APIs",
+    "integration: slower multi-component tests",
+]
 
 [tool.ruff]
 line-length = 120
@@ -42,21 +47,125 @@ target-version = "py310"
 extend-exclude = ["W1bbexHub.py", "plugins/autosmm/AutoSMM.py"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B"]
+select = ["E", "F", "W", "I", "B", "UP", "PIE", "T201", "C901", "PLW0603"]
 ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
 
 [tool.ruff.lint.isort]
 known-third-party = ["conftest"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/run_tests.py" = ["T201"]
+"scripts/verify_bundles.py" = ["T201"]
+"plugins/*/tests/**/*.py" = ["T201", "C901", "PIE807", "PIE810", "UP012", "UP015"]
+# Ratchet: pre-existing legacy debt (shrink-only)
+"plugins/autosmm/src/core/buyer_commands.py" = ["C901", "UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/core/buyer_delivery.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/buyer_flow.py" = ["C901", "UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/core/buyer_messages.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/buyer_recovery.py" = ["UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/core/buyer_state.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/engine.py" = ["C901", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/event_inbox_sync.py" = ["UP006", "UP012", "UP035", "UP045"]
+"plugins/autosmm/src/core/event_queue.py" = ["UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/core/funpay_events.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/funpay_sync.py" = ["UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/core/links.py" = ["C901", "PIE810", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/order_polling.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/order_retries.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/orders.py" = ["UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/core/panel_api.py" = ["UP006", "UP034", "UP035", "UP045"]
+"plugins/autosmm/src/core/panel_balances.py" = ["C901", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/panel_errors.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/panel_http.py" = ["PIE810", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/panel_status_parser.py" = ["C901", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/panel_submission.py" = ["UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/core/panel_submission_outcomes.py" = ["C901", "UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/core/panel_submission_store.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/core/refunds.py" = ["C901", "UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/models.py" = ["UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/plugin.py" = ["C901", "PIE810", "UP006", "UP035"]
+"plugins/autosmm/src/runtime.py" = ["C901", "UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/services/analytics.py" = ["C901", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/services/currency.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/services/fx_providers.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/services/fx_rates.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/services/notifications.py" = ["UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/services/telemetry.py" = ["PIE810", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/storage/backups.py" = ["C901", "UP006", "UP015", "UP035", "UP045"]
+"plugins/autosmm/src/storage/config_storage.py" = ["UP006", "UP015", "UP035", "UP045"]
+"plugins/autosmm/src/storage/db.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/storage/db_inbox.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/storage/db_order_mapper.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/storage/db_orders.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/storage/db_state.py" = ["C901", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/storage/defaults.py" = ["C901", "UP006", "UP035"]
+"plugins/autosmm/src/storage/migrations.py" = ["C901", "UP006", "UP015", "UP035", "UP045"]
+"plugins/autosmm/src/storage/order_log.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/storage/storage.py" = ["C901", "UP006", "UP035", "UP037", "UP045"]
+"plugins/autosmm/src/tg/analytics.py" = ["UP045"]
+"plugins/autosmm/src/tg/common.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/tg/files.py" = ["UP006", "UP035"]
+"plugins/autosmm/src/tg/lot_editor.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/tg/lots.py" = ["UP045"]
+"plugins/autosmm/src/tg/panels.py" = ["C901", "UP006", "UP035", "UP045"]
+"plugins/autosmm/src/tg/settings.py" = ["UP006", "UP035", "UP045"]
+"plugins/autosmm/src/tg/telemetry.py" = ["UP045"]
+"plugins/autosmm/src/tg/templates.py" = ["UP006", "UP035", "UP045"]
+"plugins/w1bbex-hub/src/core.py" = ["C901", "UP015", "UP035", "UP037", "UP045"]
+"plugins/w1bbex-hub/src/handlers.py" = ["UP035", "UP045"]
+"plugins/w1bbex-hub/src/hub_actions.py" = ["C901", "UP035", "UP045"]
+"plugins/w1bbex-hub/src/hub_api.py" = ["UP045"]
+"plugins/w1bbex-hub/src/installer.py" = ["UP045"]
+"plugins/w1bbex-hub/src/installer_loader.py" = ["UP012", "UP015", "UP035", "UP045"]
+"plugins/w1bbex-hub/src/installer_self_update.py" = ["UP035", "UP045"]
+"plugins/w1bbex-hub/src/lifecycle.py" = ["UP045"]
+"plugins/w1bbex-hub/src/menu_background.py" = ["UP035"]
+"plugins/w1bbex-hub/src/navigation.py" = ["C901", "UP035"]
+"plugins/w1bbex-hub/src/runtime.py" = ["UP045"]
+"plugins/w1bbex-hub/src/storage.py" = ["UP015", "UP035", "UP045"]
+"plugins/w1bbex-hub/src/transport.py" = ["UP035", "UP045"]
+"plugins/w1bbex-hub/src/ui/formatters.py" = ["UP045"]
+"plugins/w1bbex-hub/src/ui/kit.py" = ["UP035", "UP045"]
+"plugins/w1bbex-hub/src/ui/outcomes.py" = ["C901", "PIE810", "UP007", "UP037", "UP045"]
+"plugins/w1bbex-hub/src/ui/screens.py" = ["C901", "UP045"]
 
 [tool.mypy]
 python_version = "3.10"
 ignore_missing_imports = true
 warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
 check_untyped_defs = true
 no_implicit_optional = true
 warn_redundant_casts = true
 warn_unused_ignores = true
+strict_equality = true
 exclude = ["^W1bbexHub\\.py$", "^plugins/autosmm/AutoSMM\\.py$"]
 
+# Ratchet: pre-existing untyped modules (shrink-only)
+[[tool.mypy.overrides]]
+module = [
+    "src.core.buyer_messages",
+    "src.core.funpay_sync",
+    "src.core.links",
+    "src.core.panel_api",
+    "src.services.telemetry",
+    "src.storage.defaults",
+    "src.storage.storage",
+]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
 [tool.coverage.run]
+branch = false
 omit = ["W1bbexHub.py", "plugins/autosmm/AutoSMM.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]
