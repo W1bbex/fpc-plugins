@@ -67,7 +67,7 @@ fpc-plugins/
     ├── w1bbex-hub/               # Исходники и сборщик W1bbex Hub
     │   ├── build.py              # Генератор корневого W1bbexHub.py
     │   ├── README.md             # Документация W1bbex Hub
-    │   ├── src/                  # runtime, storage, core, ui/, handlers, plugin
+    │   ├── hub/                  # runtime, storage, core, ui/, handlers, plugin
     │   └── tests/                # Модульный и интеграционный pytest-набор Hub
     └── autosmm/                  # Исходники, сборщик и бандл AutoSMM
         ├── AutoSMM.py            # Готовый однофайловый бандл AutoSMM (v1.1.1)
@@ -84,7 +84,7 @@ fpc-plugins/
 
 ## Сборка и проверка
 
-Плагины разрабатываются модульно в `src/`, а для установки в FunPay Cardinal собираются в независимые однофайловые `.py`-бандлы.
+Плагины разрабатываются модульно в `hub/` (W1bbex Hub) и `src/` (AutoSMM), а для установки в FunPay Cardinal собираются в независимые однофайловые `.py`-бандлы.
 
 ```bash
 # Сборка W1bbexHub.py (результат — в корне репозитория)
@@ -94,24 +94,27 @@ python plugins/w1bbex-hub/build.py
 python plugins/autosmm/build.py
 ```
 
-Запуск проверок выполняется в отдельных процессах для каждого плагина (чтобы изолировать пакеты `src/`). Из корня репозитория можно прогнать оба набора одной командой:
+Полный изолированный прогон обоих наборов тестов запускается из корня репозитория через `scripts/run_tests.py`.
 
 ```bash
 # Проверка линтеров, типов и синхронности бандлов
 ruff check --no-cache .
 mypy --config-file pyproject.toml plugins/autosmm/src
-mypy --config-file pyproject.toml plugins/w1bbex-hub/src
+mypy --config-file pyproject.toml plugins/w1bbex-hub/hub
 mypy --config-file pyproject.toml scripts/verify_bundles.py
+mypy --config-file pyproject.toml scripts/run_tests.py
+mypy --config-file pyproject.toml plugins/autosmm/build.py
+mypy --config-file pyproject.toml plugins/w1bbex-hub/build.py
 python -u scripts/verify_bundles.py
 
 # Полный прогон обоих плагинов из корня в изолированных процессах
-python scripts/run_tests.py
+python scripts/run_tests.py --check-coverage
 
 # Проверки W1bbex Hub
-cd plugins/w1bbex-hub && python -m pytest tests -q --cov=src --cov-fail-under=82
+cd plugins/w1bbex-hub && python -m pytest tests -q --cov=hub --cov-fail-under=85
 
 # Проверки AutoSMM
-cd plugins/autosmm && python -m pytest tests -q --cov=src --cov-fail-under=78
+cd plugins/autosmm && python -m pytest tests -q --cov=src --cov-fail-under=85
 ```
 
 ---

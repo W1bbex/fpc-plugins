@@ -47,23 +47,27 @@ jobs:
       - name: Type-check with mypy
         run: |
           mypy --config-file pyproject.toml plugins/autosmm/src
-          mypy --config-file pyproject.toml plugins/w1bbex-hub/src
+          mypy --config-file pyproject.toml plugins/w1bbex-hub/hub
           mypy --config-file pyproject.toml scripts/verify_bundles.py
+          mypy --config-file pyproject.toml scripts/run_tests.py
+          mypy --config-file pyproject.toml plugins/autosmm/build.py
+          mypy --config-file pyproject.toml plugins/w1bbex-hub/build.py
 
       - name: Verify generated bundles match src
         run: |
           python -u scripts/verify_bundles.py
 
+      - name: Check joint plugin collection
+        run: python -m pytest --collect-only -q plugins
+
       - name: Run AutoSMM tests
-        working-directory: plugins/autosmm
         run: |
-          python -m pytest -q --cov=src --cov-report=term-missing:skip-covered --cov-fail-under=78 --junitxml=junit.xml
+          python -u scripts/run_tests.py --plugin autosmm --check-coverage -q --cov-report=term-missing:skip-covered --junitxml=junit.xml
 
       - name: Run W1bbex Hub tests
         if: ${{ !cancelled() }}
-        working-directory: plugins/w1bbex-hub
         run: |
-          python -m pytest -q --cov=src --cov-report=term-missing:skip-covered --cov-fail-under=82 --junitxml=junit.xml
+          python -u scripts/run_tests.py --plugin w1bbex-hub --check-coverage -q --cov-report=term-missing:skip-covered --junitxml=junit.xml
 
       - name: Update test badges in Gist
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'

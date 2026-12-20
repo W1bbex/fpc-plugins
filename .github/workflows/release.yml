@@ -12,11 +12,13 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -33,8 +35,11 @@ jobs:
         run: |
           ruff check --no-cache .
           mypy --config-file pyproject.toml plugins/autosmm/src
-          mypy --config-file pyproject.toml plugins/w1bbex-hub/src
+          mypy --config-file pyproject.toml plugins/w1bbex-hub/hub
           mypy --config-file pyproject.toml scripts/verify_bundles.py
+          mypy --config-file pyproject.toml scripts/run_tests.py
+          mypy --config-file pyproject.toml plugins/autosmm/build.py
+          mypy --config-file pyproject.toml plugins/w1bbex-hub/build.py
           python -u scripts/verify_bundles.py
 
       - name: Prepare release metadata
@@ -62,7 +67,7 @@ jobs:
               "w1bbex-hub-v": {
                   "name": "W1bbex Hub",
                   "dir": Path("plugins/w1bbex-hub"),
-                  "runtime": Path("plugins/w1bbex-hub/src/runtime.py"),
+                  "runtime": Path("plugins/w1bbex-hub/hub/runtime.py"),
                   "asset": Path("W1bbexHub.py"),
                   "changelog": None,
               },
