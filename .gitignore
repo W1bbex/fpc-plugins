@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+config.json
 *.db
 *.db-wal
 *.db-shm
