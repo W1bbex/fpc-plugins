@@ -57,11 +57,11 @@ def verify_target(name: str, build_path: Path) -> bool:
     if current_content != first_render:
         rel_build = build_path.relative_to(ROOT).as_posix()
         rel_out = out_file.relative_to(ROOT).as_posix()
-        print(f"FAIL {name}: {rel_out} is out of date with src/; run: python {rel_build}", file=sys.stderr)
+        print(f"FAIL {name}: {rel_out} is out of date with {mod.SRC_DIR.name}/; run: python {rel_build}", file=sys.stderr)
         return False
 
     rel_out = out_file.relative_to(ROOT).as_posix()
-    print(f"OK {name}: {rel_out} is deterministic and matches src/")
+    print(f"OK {name}: {rel_out} is deterministic and matches {mod.SRC_DIR.name}/")
     return True
 
 

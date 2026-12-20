@@ -2,9 +2,9 @@
 
 import threading
 
-from src.menu_background import MenuBackground
-from src.runtime import CACHE_TTL_SECONDS
-from src.ui.screens import render_main_menu, render_plugins_menu
+from hub.menu_background import MenuBackground
+from hub.runtime import CACHE_TTL_SECONDS
+from hub.ui.screens import render_main_menu, render_plugins_menu
 
 
 def test_background_refresh_coalesces_and_does_not_redraw_after_navigation(isolated_hub) -> None:
@@ -65,7 +65,7 @@ def test_controller_opens_main_without_waiting_for_network(isolated_hub, monkeyp
     from types import SimpleNamespace
 
     from conftest import make_fake_cardinal
-    from src import handlers, hub_api
+    from hub import handlers, hub_api
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     def slow_version(*args):
         started.set()
@@ -90,7 +90,7 @@ def test_controller_opens_main_without_waiting_for_network(isolated_hub, monkeyp
 
 
 def test_schedule_releases_lock_before_draw_and_skips_checked_on_unfresh(isolated_hub) -> None:
-    from src.menu_background import MenuBackground
+    from hub.menu_background import MenuBackground
 
     bg = MenuBackground()
     done = threading.Event()
@@ -130,7 +130,7 @@ def test_schedule_releases_lock_before_draw_and_skips_checked_on_unfresh(isolate
 
 
 def test_menu_background_recovers_when_thread_start_fails(isolated_hub, monkeypatch) -> None:
-    import src.menu_background as mb_mod
+    import hub.menu_background as mb_mod
 
     bg = MenuBackground()
     done = threading.Event()

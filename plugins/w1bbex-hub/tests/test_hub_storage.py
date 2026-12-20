@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 import pytest
-from src import runtime, storage
+from hub import runtime, storage
 
 
 def test_resolve_paths_independent_of_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

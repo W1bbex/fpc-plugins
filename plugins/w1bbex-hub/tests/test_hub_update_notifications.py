@@ -9,12 +9,12 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 from conftest import make_fake_cardinal
-from src import handlers, hub_api, hub_updates, lifecycle, runtime, storage, ui
+from hub import handlers, hub_api, hub_updates, lifecycle, runtime, storage, ui
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
 def test_plugin_reminder_applies_to_the_selected_version(isolated_hub: Path, monkeypatch) -> None:
-    from src.core import collect_pending_updates
+    from hub.core import collect_pending_updates
 
     data = {"installed": {"demo": {"version": "1.0"}}, "notified_updates": {"demo_2.0": -1}}
     storage.save_data(data)

@@ -4,8 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import make_fake_cardinal
-from src import core, hub_api, lifecycle, runtime, storage, ui
-from src.ui.kit import sanitize_telegram_html
+from hub import hub_api, lifecycle, plugin_inspector, runtime, storage, ui
+from hub.ui.kit import sanitize_telegram_html
 
 UUID = "a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8"
 
@@ -27,7 +27,7 @@ def test_description_preserves_telegram_entities_and_safe_custom_emoji() -> None
 def test_autosmm_card_uses_dynamic_header_without_forced_details(isolated_hub: Path) -> None:
     info = {"id": "autosmm", "name": "AutoSMM", "latest_version": "1.0.1", "is_free": True,
             "description": '<tg-emoji emoji-id="5188481279963715781">🚀</tg-emoji> <b>AutoSMM</b> <code>v1.0.1</code>\n\n<b>Мой текст</b>\n\n<i>Оформление</i>'}
-    state = core.inspect_plugin_state(make_fake_cardinal(), info, {}, {})
+    state = plugin_inspector.inspect_plugin_state(make_fake_cardinal(), info, {}, {})
     body, _ = ui.render_plugin_info(state)
     assert '5458489123490804864' in body
     assert body.count('<b>AutoSMM</b>') == 1
@@ -49,7 +49,7 @@ def test_legacy_autosmm_009_is_detected_and_notified_before_hub_command(isolated
     storage.save_data({"keys": {}})
     monkeypatch.setattr(hub_api, "get_plugins", lambda: [plugin])
     monkeypatch.setattr(lifecycle, "notify_hub_update", lambda *args: 0)
-    state = core.inspect_plugin_state(cardinal, plugin, {}, {})
+    state = plugin_inspector.inspect_plugin_state(cardinal, plugin, {}, {})
     assert state["status_code"] == "manual" and state["manual_version"] == "0.0.9" and state["has_update"]
     _, markup = ui.render_plugin_info(state)
     assert any(b.callback_data == "hub:upd:autosmm:1.0.1" and "Обновить" in b.text for row in markup.keyboard for b in row)

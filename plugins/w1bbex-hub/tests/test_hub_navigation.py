@@ -11,10 +11,10 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 from conftest import make_fake_cardinal
-from src import handlers, hub_api, navigation, runtime, storage, transport, ui
-from src.catalog import catalog_status
-from src.ui.icons import without_custom_emojis
-from src.ui.kit import Btn, KeyboardBuilder
+from hub import handlers, hub_api, navigation, runtime, storage, transport, ui
+from hub.catalog import catalog_status
+from hub.ui.icons import without_custom_emojis
+from hub.ui.kit import Btn, KeyboardBuilder
 
 
 def callback() -> SimpleNamespace:
@@ -37,7 +37,7 @@ def test_matching_prefix_saves_key_without_claiming_activation(isolated_hub: Pat
     cardinal = make_fake_cardinal(authorized_users={42})
     message = SimpleNamespace(text="AO-THIS-IS-NOT-A-VALID-KEY", from_user=SimpleNamespace(id=42),
                               chat=SimpleNamespace(id=777))
-    handlers.HubController(cardinal).actions._process_key_input(message, callback())
+    handlers.HubController(cardinal).actions.licenses.process_key_input(message, callback())
     text = cardinal.telegram.bot.reply_to.call_args.args[1]
     assert "Ключ сохранён" in text
     assert "не проверен" in text
@@ -171,7 +171,7 @@ def test_icon_payload_has_no_duplicate_prefix_and_falls_back_without_premium() -
         if "tg-emoji" in body:
             raise RuntimeError("Bad Request: custom emoji not allowed: Premium required")
         return "ok"
-    assert transport._call_tg_html(invoke, text, markup) == "ok"
+    assert transport.call_tg_html(invoke, text, markup) == "ok"
     assert "Перезапускаю" in attempts[-1][0]
     assert "tg-emoji" not in attempts[-1][0]
     assert "icon_custom_emoji_id" not in attempts[-1][1].keyboard[0][0].to_dict()
@@ -228,8 +228,8 @@ def test_hub_command_escapes_key_input_immediately(isolated_hub: Path, monkeypat
     cardinal.telegram.set_state(777, 1, 42, controller.navigation.STATE_AWAIT_KEY, {"callback": cb})
     message = SimpleNamespace(text="/hub", from_user=SimpleNamespace(id=42, username="owner"),
                               chat=SimpleNamespace(id=777))
-    assert controller.actions._is_hub_step_message(message) is True
-    controller.actions._handle_step_message(message)
+    assert controller.actions.is_hub_step_message(message) is True
+    controller.actions.handle_step_message(message)
     assert cardinal.telegram.get_state(777, 42) is None
     assert not cardinal.telegram.bot.clear_step_handler_by_chat_id.called
     assert cardinal.telegram.bot.send_message.call_args.args[1] == "Hub"
@@ -273,7 +273,7 @@ def _can_acquire_lock_from_other_thread(lock) -> bool:
 def test_background_menu_edits_release_lock_before_telegram_io(isolated_hub: Path, monkeypatch) -> None:
     import threading
 
-    from src import navigation
+    from hub import navigation
 
     monkeypatch.setattr(navigation, "fetch_release_notes", lambda *, force_refresh=False: ("99.0", "notes"))
     monkeypatch.setattr(navigation, "catalog_status", lambda: {"available": True})
@@ -309,7 +309,7 @@ def test_background_menu_edits_release_lock_before_telegram_io(isolated_hub: Pat
 def test_long_description_paginates_and_expand_button_tracks_actual_truncation(
     isolated_hub: Path, monkeypatch
 ) -> None:
-    from src import ui
+    from hub import ui
 
     short_state = state(description="Короткое описание.")
     short_text, short_kb = ui.render_plugin_info(short_state, expanded=False)

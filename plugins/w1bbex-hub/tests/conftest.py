@@ -14,7 +14,7 @@ REPO_ROOT = HUB_ROOT.parent.parent
 if str(HUB_ROOT) not in sys.path:
     sys.path.insert(0, str(HUB_ROOT))
 
-from src import runtime  # noqa: E402
+from hub import runtime  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -51,7 +51,7 @@ def isolated_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     runtime.PLUGINS_CACHE["last_attempt_at"] = 0.0
     runtime.PLUGINS_CACHE["checked_at"] = 0.0
     runtime.PLUGINS_CACHE["error"] = False
-    for mod_name in ("src.lifecycle", "src.handlers"):
+    for mod_name in ("hub.lifecycle", "hub.handlers"):
         loaded_mod = sys.modules.get(mod_name)
         if loaded_mod is not None and hasattr(loaded_mod, "stop_hub"):
             loaded_mod.stop_hub()

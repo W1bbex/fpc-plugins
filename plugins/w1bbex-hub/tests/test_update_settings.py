@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from conftest import make_fake_cardinal
-from src import handlers, hub_api, lifecycle, navigation, runtime, storage
+from hub import handlers, hub_api, lifecycle, navigation, runtime, storage
 from test_hub_navigation import callback, state
 
 
@@ -57,13 +57,13 @@ def test_custom_interval_validation_and_persistence(isolated_hub):
     assert not cardinal.telegram.bot.register_next_step_handler.called
 
     message = SimpleNamespace(chat=SimpleNamespace(id=777), from_user=cb.from_user, text="4")
-    controller.actions._handle_step_message(message)
+    controller.actions.handle_step_message(message)
     assert "update_check_interval_minutes" not in storage.load_data()
     assert cardinal.telegram.check_state(777, 42, controller.navigation.STATE_AWAIT_INTERVAL)
     assert not cardinal.telegram.bot.register_next_step_handler.called
 
     message.text = "75"
-    controller.actions._handle_step_message(message)
+    controller.actions.handle_step_message(message)
     assert storage.load_data()["update_check_interval_minutes"] == 75
     assert storage.load_data()["auto_check_updates"] is True
     assert cardinal.telegram.get_state(777, 42) is None
