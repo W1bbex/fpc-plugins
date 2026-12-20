@@ -10,111 +10,27 @@ PROD_TARGETS: tuple[Path, ...] = (PLUGIN_ROOT / "src",)
 INTERNAL_PACKAGES: frozenset[str] = frozenset({"src", "core", "services", "storage", "tg"})
 TESTS_ROOT = PLUGIN_ROOT / "tests"
 MAX_MODULE_LOC = 500
+MAX_FUNCTION_LOC = 80
+MAX_TEST_LOC = 800
 _SKIP_PARTS = {".venv", "venv", "__pycache__", ".git", ".cache", "build", "dist"}
 
 CLI_PRINT_ALLOWLIST: frozenset[str] = frozenset()
 ENV_READ_ALLOWLIST: frozenset[str] = frozenset()
-# Ratchet: pre-existing legacy debt (shrink-only)
-LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "src/core/event_inbox_sync.py",
-        "src/core/funpay_events.py",
-        "src/core/funpay_sync.py",
-        "src/core/orders.py",
-        "src/core/panel_balances.py",
-        "src/models.py",
-        "src/plugin.py",
-        "src/services/analytics.py",
-        "src/services/currency.py",
-        "src/services/fx_rates.py",
-        "src/services/notifications.py",
-        "src/storage/backups.py",
-        "src/storage/db_orders.py",
-        "src/storage/storage.py",
-        "src/tg/common.py",
-        "src/tg/files.py",
-        "src/tg/lot_editor.py",
-        "src/tg/panels.py",
-        "src/tg/settings.py",
-    }
-)
-LEGACY_PRIVATE_IMPORT_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "src/core/buyer_commands.py",
-        "src/core/buyer_delivery.py",
-        "src/core/buyer_flow.py",
-        "src/core/buyer_messages.py",
-        "src/core/buyer_recovery.py",
-        "src/core/buyer_state.py",
-        "src/core/event_inbox_sync.py",
-        "src/core/funpay_events.py",
-        "src/core/funpay_sync.py",
-        "src/core/order_polling.py",
-        "src/core/order_retries.py",
-        "src/core/orders.py",
-        "src/core/panel_api.py",
-        "src/core/panel_balances.py",
-        "src/core/panel_http.py",
-        "src/core/panel_status_parser.py",
-        "src/core/panel_submission.py",
-        "src/core/panel_submission_outcomes.py",
-        "src/core/refunds.py",
-        "src/plugin.py",
-        "src/services/analytics.py",
-        "src/services/fx_rates.py",
-        "src/services/notifications.py",
-        "src/services/telemetry.py",
-        "src/storage/backups.py",
-        "src/storage/config_storage.py",
-        "src/storage/db_inbox.py",
-        "src/storage/db_order_mapper.py",
-        "src/storage/db_orders.py",
-        "src/storage/db_state.py",
-        "src/storage/storage.py",
-        "src/tg/analytics.py",
-        "src/tg/files.py",
-        "src/tg/lot_editor.py",
-        "src/tg/lots.py",
-        "src/tg/panels.py",
-        "src/tg/settings.py",
-        "src/tg/telemetry.py",
-        "src/tg/templates.py",
-    }
-)
-LEGACY_UNITTEST_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "tests/test_analytics.py",
-        "tests/test_build.py",
-        "tests/test_buyer_flow.py",
-        "tests/test_buyer_messages.py",
-        "tests/test_currency.py",
-        "tests/test_defaults.py",
-        "tests/test_engine.py",
-        "tests/test_funpay_sync.py",
-        "tests/test_links.py",
-        "tests/test_lot_editor.py",
-        "tests/test_orders.py",
-        "tests/test_panel_api.py",
-        "tests/test_panel_balances_and_ui.py",
-        "tests/test_refunds_and_status.py",
-        "tests/test_removed_old_file_cleanup.py",
-        "tests/test_resilience_edge_cases.py",
-        "tests/test_storage.py",
-        "tests/test_telemetry.py",
-        "tests/test_tg_files_and_panels.py",
-    }
-)
-LEGACY_LAYER_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("src/services/notifications.py", "tg.common"),
-        ("src/services/telemetry.py", "tg.common"),
-    }
-)
-
+LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset()
+LEGACY_PRIVATE_IMPORT_ALLOWLIST: frozenset[str] = frozenset()
+LEGACY_UNITTEST_ALLOWLIST: frozenset[str] = frozenset()
 FORBIDDEN_LAYER_IMPORTS: dict[str, tuple[str, ...]] = {
     "storage": ("tg",),
     "services": ("tg",),
     "core": ("tg",),
+    "tg": (
+        "sqlite3",
+        "storage.db",
+        "storage.db_inbox",
+        "storage.db_order_mapper",
+        "storage.db_orders",
+        "storage.db_state",
+    ),
 }
 
 
@@ -211,6 +127,30 @@ def test_module_size_within_limit() -> None:
     assert not violations, f"Oversized modules: {violations}"
 
 
+def test_function_size_within_limit() -> None:
+    violations: list[str] = []
+    for path in _iter_prod_files():
+        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                end = node.end_lineno or node.lineno
+                flen = end - node.lineno + 1
+                if flen > MAX_FUNCTION_LOC:
+                    violations.append(f"{rel}:{node.lineno} {node.name} ({flen} LOC > {MAX_FUNCTION_LOC})")
+    assert not violations, f"Oversized functions: {violations}"
+
+
+def test_test_file_size_within_limit() -> None:
+    violations: list[str] = []
+    for path in sorted(TESTS_ROOT.glob("test_*.py")):
+        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        loc = len(path.read_text(encoding="utf-8").splitlines())
+        if loc > MAX_TEST_LOC:
+            violations.append(f"{rel} ({loc} LOC > {MAX_TEST_LOC})")
+    assert not violations, f"Oversized test files: {violations}"
+
+
 def test_layer_import_boundaries() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
@@ -225,11 +165,17 @@ def test_layer_import_boundaries() -> None:
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module]
+                names = [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
+            elif isinstance(node, ast.ImportFrom):
+                names = [a.name for a in node.names]
             else:
                 continue
             for name in names:
-                if any(name == bad or name.startswith(bad + ".") for bad in forbidden):
-                    if (rel, name) not in LEGACY_LAYER_ALLOWLIST:
-                        violations.append(f"{rel}:{node.lineno} imports {name}")
+                if any(
+                    name == bad
+                    or name.startswith(bad + ".")
+                    or (bad.startswith("storage.") and (name == f"src.{bad}" or name.startswith(f"src.{bad}.")))
+                    for bad in forbidden
+                ):
+                    violations.append(f"{rel}:{node.lineno} imports {name}")
     assert not violations, f"Layer boundary violations: {violations}"
