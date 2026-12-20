@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any
 
 import requests
 
@@ -51,7 +52,7 @@ def normalize_currency_code(currency: Any) -> str:
     return _CURRENCY_ALIASES.get(raw, raw)
 
 
-def _parse_nominal(raw_nominal: Any) -> Optional[Decimal]:
+def _parse_nominal(raw_nominal: Any) -> Decimal | None:
     """Parse an FX provider nominal, defaulting empty fields to 1 while rejecting invalid values."""
     if raw_nominal is None or (isinstance(raw_nominal, str) and not raw_nominal.strip()):
         return Decimal("1")
@@ -61,7 +62,7 @@ def _parse_nominal(raw_nominal: Any) -> Optional[Decimal]:
     return parsed
 
 
-def fetch_rates_cbr_json(http_get: Callable[..., Any]) -> Optional[Dict[str, Decimal]]:
+def fetch_rates_cbr_json(http_get: Callable[..., Any]) -> dict[str, Decimal] | None:
     """Fetch RUB exchange rates from CBR daily JSON endpoint."""
     resp = http_get(CBR_JSON_URL, timeout=FX_REQUEST_TIMEOUT_SECONDS)
     resp.raise_for_status()
@@ -69,7 +70,7 @@ def fetch_rates_cbr_json(http_get: Callable[..., Any]) -> Optional[Dict[str, Dec
     valutes = payload.get("Valute") if isinstance(payload, dict) else None
     if not isinstance(valutes, dict):
         return None
-    rates: Dict[str, Decimal] = {"RUB": Decimal("1")}
+    rates: dict[str, Decimal] = {"RUB": Decimal("1")}
     for code, entry in valutes.items():
         if not isinstance(entry, dict):
             continue
@@ -83,12 +84,12 @@ def fetch_rates_cbr_json(http_get: Callable[..., Any]) -> Optional[Dict[str, Dec
     return rates if len(rates) > 1 else None
 
 
-def fetch_rates_cbr_xml(http_get: Callable[..., Any]) -> Optional[Dict[str, Decimal]]:
+def fetch_rates_cbr_xml(http_get: Callable[..., Any]) -> dict[str, Decimal] | None:
     """Fetch RUB exchange rates from CBR daily XML endpoint."""
     resp = http_get(CBR_XML_URL, timeout=FX_REQUEST_TIMEOUT_SECONDS)
     resp.raise_for_status()
     root = ET.fromstring(resp.content)
-    rates: Dict[str, Decimal] = {"RUB": Decimal("1")}
+    rates: dict[str, Decimal] = {"RUB": Decimal("1")}
     for node in root.findall("Valute"):
         code_el = node.find("CharCode")
         nom_el = node.find("Nominal")
@@ -105,7 +106,7 @@ def fetch_rates_cbr_xml(http_get: Callable[..., Any]) -> Optional[Dict[str, Deci
     return rates if len(rates) > 1 else None
 
 
-def fetch_rates_open_er(http_get: Callable[..., Any]) -> Optional[Dict[str, Decimal]]:
+def fetch_rates_open_er(http_get: Callable[..., Any]) -> dict[str, Decimal] | None:
     """Fetch RUB exchange rates from Open Exchange Rates fallback API."""
     resp = http_get(OPEN_ER_RUB_URL, timeout=FX_REQUEST_TIMEOUT_SECONDS)
     resp.raise_for_status()
@@ -113,7 +114,7 @@ def fetch_rates_open_er(http_get: Callable[..., Any]) -> Optional[Dict[str, Deci
     raw_rates = payload.get("rates") if isinstance(payload, dict) else None
     if not isinstance(raw_rates, dict):
         return None
-    rates: Dict[str, Decimal] = {"RUB": Decimal("1")}
+    rates: dict[str, Decimal] = {"RUB": Decimal("1")}
     for code, per_rub in raw_rates.items():
         per_rub_dec = optional_decimal(per_rub)
         if per_rub_dec is not None and per_rub_dec > 0:
@@ -124,9 +125,9 @@ def fetch_rates_open_er(http_get: Callable[..., Any]) -> Optional[Dict[str, Deci
     return rates if len(rates) > 1 else None
 
 
-FxProvider = Tuple[str, Callable[[Callable[..., Any]], Optional[Dict[str, Decimal]]]]
+FxProvider = tuple[str, Callable[[Callable[..., Any]], dict[str, Decimal] | None]]
 
-DEFAULT_FX_PROVIDERS: Tuple[FxProvider, ...] = (
+DEFAULT_FX_PROVIDERS: tuple[FxProvider, ...] = (
     ("cbr_json", fetch_rates_cbr_json),
     ("cbr_xml", fetch_rates_cbr_xml),
     ("open_er_api", fetch_rates_open_er),
@@ -135,14 +136,14 @@ DEFAULT_FX_PROVIDERS: Tuple[FxProvider, ...] = (
 
 def fetch_rates_from_providers(
     http_get: Callable[..., Any],
-    providers: Tuple[FxProvider, ...] = DEFAULT_FX_PROVIDERS,
-) -> Tuple[Optional[str], Optional[Dict[str, Decimal]]]:
+    providers: tuple[FxProvider, ...] = DEFAULT_FX_PROVIDERS,
+) -> tuple[str | None, dict[str, Decimal] | None]:
     """Query configured FX providers in order and return the first non-empty rate table."""
     for source_name, fetcher in providers:
         try:
             rates = fetcher(http_get)
         except (requests.RequestException, ET.ParseError, ValueError, TypeError, KeyError, ArithmeticError) as exc:
-            logger.debug(f"FX провайдер {source_name} недоступен: {exc}")
+            logger.debug(f"FX provider {source_name} unavailable: {exc}")
             continue
         if rates and len(rates) > 1:
             normalized = dict(rates)

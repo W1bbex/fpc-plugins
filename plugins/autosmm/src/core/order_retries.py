@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from .. import runtime as rt
 from ..models import (
@@ -15,9 +16,14 @@ from ..models import (
 )
 from ..models import optional_float
 from ..models import safe_int as _safe_int
-from ..services.notifications import _send_completion_notification_if_needed
-from ..storage.storage import get_order_data, load_config, load_orders_data, update_order_fields
-from .buyer_delivery import _deliver_welcome_prompt
+from ..services.notifications import send_completion_notification_if_needed
+from ..storage.storage import (
+    get_order_data,
+    load_config,
+    load_orders_data,
+    update_order_fields,
+)
+from .buyer_delivery import deliver_welcome_prompt
 from .engine import BUYER_STATE_WAITING_LINK
 
 COMPLETION_NOTIFY_MAX_RETRY_ATTEMPTS = 5
@@ -26,7 +32,7 @@ COMPLETION_NOTIFY_RETRY_MAX_SECONDS = 3600.0
 
 
 def _prune_stale_retries(
-    retry_map: Dict[str, Dict[str, Any]],
+    retry_map: dict[str, dict[str, Any]],
     active_ids: set[str],
     lock: Any,
 ) -> None:
@@ -36,11 +42,11 @@ def _prune_stale_retries(
 
 
 def _check_retry_budget(
-    retry_map: Dict[str, Dict[str, Any]],
+    retry_map: dict[str, dict[str, Any]],
     order_id: str,
     now_ts: float,
     lock: Any,
-) -> Optional[int]:
+) -> int | None:
     with lock:
         retry_info = dict(retry_map.get(order_id) or {})
     prev_attempts = int(retry_info.get("attempts", 0) or 0)
@@ -52,7 +58,7 @@ def _check_retry_budget(
 
 
 def _schedule_next_retry(
-    retry_map: Dict[str, Dict[str, Any]],
+    retry_map: dict[str, dict[str, Any]],
     order_id: str,
     prev_attempts: int,
     now_ts: float,
@@ -71,7 +77,7 @@ def _schedule_next_retry(
     return attempts
 
 
-def _clear_retry_entry(retry_map: Dict[str, Dict[str, Any]], order_id: str, lock: Any) -> None:
+def _clear_retry_entry(retry_map: dict[str, dict[str, Any]], order_id: str, lock: Any) -> None:
     with lock:
         retry_map.pop(order_id, None)
 
@@ -91,7 +97,7 @@ def _is_completion_retry_candidate(order_record: Any) -> bool:
     return order_record.get("chat_id") not in (None, "")
 
 
-def _is_completion_still_pending(latest: Optional[Mapping[str, Any]]) -> bool:
+def _is_completion_still_pending(latest: Mapping[str, Any] | None) -> bool:
     if latest is None or bool(latest.get("completed_notification_sent", False)):
         return False
     if _is_order_refundedish(latest) or _get_effective_funpay_status(latest) != "open":
@@ -101,11 +107,11 @@ def _is_completion_still_pending(latest: Optional[Mapping[str, Any]]) -> bool:
 
 def _retry_single_completion(
     c: Any,
-    order_record: Dict[str, Any],
+    order_record: dict[str, Any],
     target_state: rt.AppState,
     now_ts: float,
     *,
-    send_fn: Callable[[Any, Dict[str, Any]], Any],
+    send_fn: Callable[[Any, dict[str, Any]], Any],
 ) -> bool:
     notify_state = str(order_record.get("completion_notify_state") or "").strip().lower()
     lease_until = optional_float(order_record.get("completion_notify_lease_until")) or 0.0
@@ -145,17 +151,17 @@ def _retry_single_completion(
 def retry_pending_completion_notifications(
     c: Any,
     *,
-    app_state: Optional[rt.AppState] = None,
-    now_monotonic: Optional[float] = None,
-    send_fn: Callable[[Any, Dict[str, Any]], Any] = _send_completion_notification_if_needed,
-    load_orders_fn: Callable[[], List[Dict[str, Any]]] = load_orders_data,
+    app_state: rt.AppState | None = None,
+    now_monotonic: float | None = None,
+    send_fn: Callable[[Any, dict[str, Any]], Any] = send_completion_notification_if_needed,
+    load_orders_fn: Callable[[], list[dict[str, Any]]] = load_orders_data,
 ) -> int:
     """Retry buyer completion notifications for completed open orders that failed to deliver."""
     target_state = app_state if app_state is not None else rt.STATE
     try:
         all_orders = load_orders_fn()
     except (sqlite3.Error, OSError, ValueError) as ex:
-        rt.logger.error(f"Ошибка при загрузке orders для доотправки completion-уведомлений: {ex}")
+        rt.logger.error(f"Failed to load orders for completion notification retries: {ex}")
         return 0
 
     candidates = [rec for rec in all_orders if _is_completion_retry_candidate(rec)]
@@ -184,8 +190,8 @@ def _is_legacy_missing_chat_welcome_candidate(order_record: Mapping[str, Any]) -
     )
 
 
-def _collect_welcome_candidates(all_orders: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], set[str]]:
-    candidates: List[Dict[str, Any]] = []
+def _collect_welcome_candidates(all_orders: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], set[str]]:
+    candidates: list[dict[str, Any]] = []
     candidate_ids: set[str] = set()
     for order_record in all_orders:
         if not isinstance(order_record, dict):
@@ -225,7 +231,7 @@ def _is_welcome_still_eligible(order_id: str, target_state: rt.AppState) -> bool
 def _retry_single_welcome(
     c: Any,
     order_id: str,
-    cfg: Dict[str, Any],
+    cfg: dict[str, Any],
     target_state: rt.AppState,
     now_ts: float,
     *,
@@ -252,25 +258,25 @@ def _retry_single_welcome(
             now_ts,
             target_state.context_lock,
         )
-        rt.logger.warning(f"Повторная отправка приветствия по заказу #{order_id} не удалась: {exc}")
+        rt.logger.warning(f"Welcome message retry failed for order #{order_id}: {exc}")
         return False
 
 
 def retry_pending_welcome_prompts(
     c: Any,
     *,
-    app_state: Optional[rt.AppState] = None,
-    now_monotonic: Optional[float] = None,
-    config_loader: Callable[[], Dict[str, Any]] = load_config,
-    deliver_fn: Callable[..., bool] = _deliver_welcome_prompt,
-    load_orders_fn: Callable[[], List[Dict[str, Any]]] = load_orders_data,
+    app_state: rt.AppState | None = None,
+    now_monotonic: float | None = None,
+    config_loader: Callable[[], dict[str, Any]] = load_config,
+    deliver_fn: Callable[..., bool] = deliver_welcome_prompt,
+    load_orders_fn: Callable[[], list[dict[str, Any]]] = load_orders_data,
 ) -> int:
     """Retry initial payment/link prompts for open orders awaiting a buyer link after send failure."""
     target_state = app_state if app_state is not None else rt.STATE
     try:
         all_orders = load_orders_fn()
     except (sqlite3.Error, OSError, ValueError) as ex:
-        rt.logger.error(f"Ошибка при загрузке orders для доотправки приветствий: {ex}")
+        rt.logger.error(f"Failed to load orders for welcome message retries: {ex}")
         return 0
 
     candidates, candidate_ids = _collect_welcome_candidates(all_orders)

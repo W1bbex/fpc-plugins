@@ -3,8 +3,9 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any
 
 import requests
 
@@ -12,8 +13,14 @@ if TYPE_CHECKING:
     from cardinal import Cardinal
 
 from .. import runtime as rt
-from ..storage.storage import STATE_LOCK, _load_autosmm_state, _save_autosmm_state, load_config, update_state_fields
-from ..tg.common import send_tg_notification
+from ..storage.storage import (
+    STATE_LOCK,
+    load_autosmm_state,
+    load_config,
+    save_autosmm_state,
+    update_state_fields,
+)
+from .tg_delivery import send_tg_notification
 
 # Отключить телеметрию можно одним флагом: поставь TELEMETRY_ENABLED = False
 # (в этом файле перед build.py или прямо в AutoSMM.py через Ctrl+F).
@@ -45,7 +52,7 @@ def _looks_like_funpay_username(value: Any) -> bool:
         return False
     if len(raw) > 64:
         return False
-    if raw.startswith("<") or raw.startswith("{"):
+    if raw.startswith(("<", "{")):
         return False
     return True
 
@@ -60,10 +67,10 @@ def _safe_get_identity_field(obj: Any, field_name: str) -> Any:
             return None
         return value
     except Exception as exc:
-        rt.logger.debug(f"Не удалось прочитать поле identity '{field_name}': {exc}")
+        rt.logger.debug(f"Failed to read identity field '{field_name}': {exc}")
         return None
 
-def _extract_identity_pair_from_obj(obj: Any, source_name: str) -> Optional[Dict[str, str]]:
+def _extract_identity_pair_from_obj(obj: Any, source_name: str) -> dict[str, str] | None:
     """Extract a seller FunPay identity only when username and user_id come from the same object."""
     if obj is None:
         return None
@@ -104,7 +111,7 @@ def build_anonymous_install_id(funpay_username: str, funpay_id: str) -> str:
 def _looks_like_anonymous_install_id(value: Any) -> bool:
     return bool(re.fullmatch(r"[0-9a-f]{16}", str(value or "").strip().lower()))
 
-def _parse_autosmm_dt(value: Any) -> Optional[datetime]:
+def _parse_autosmm_dt(value: Any) -> datetime | None:
     raw_value = str(value or "").strip()
     if not raw_value:
         return None
@@ -119,7 +126,7 @@ def _parse_autosmm_dt(value: Any) -> Optional[datetime]:
         return None
 
 
-def _telemetry_get_funpay_identity(c: Optional[Cardinal] = None, *, fallback) -> Tuple[str, str, str]:
+def _telemetry_get_funpay_identity(c: Cardinal | None = None, *, fallback: Any) -> tuple[str, str, str]:
     """Return stable seller FunPay identity as (username, user_id, source)."""
     account = getattr(c or fallback, "account", None)
     if account is None:
@@ -135,39 +142,39 @@ def _set_telemetry_state_fields(**updates: Any) -> None:
     update_state_fields(**updates)
 
 
-def _get_telemetry_consent_state() -> Optional[bool]:
-    state = _load_autosmm_state()
+def get_telemetry_consent_state() -> bool | None:
+    state = load_autosmm_state()
     if "telemetry_consent" not in state:
         return None
     return bool(state.get("telemetry_consent"))
 
 
-def _set_telemetry_consent(value: bool) -> None:
+def set_telemetry_consent(value: bool) -> None:
     _set_telemetry_state_fields(telemetry_consent=bool(value))
 
 
-def _telemetry_consent_accepted() -> bool:
-    return _get_telemetry_consent_state() is True
+def telemetry_consent_accepted() -> bool:
+    return get_telemetry_consent_state() is True
 
 
-def _telemetry_guest_used() -> bool:
-    state = _load_autosmm_state()
+def telemetry_guest_used() -> bool:
+    state = load_autosmm_state()
     return state.get("telemetry_guest_used") is True
 
 
-def _get_telemetry_guest_remaining_seconds(
-    state: Optional[Dict[str, Any]] = None,
-    now_dt: Optional[datetime] = None,
-) -> Optional[float]:
+def get_telemetry_guest_remaining_seconds(
+    state: dict[str, Any] | None = None,
+    now_dt: datetime | None = None,
+) -> float | None:
     if state is None:
-        state = _load_autosmm_state()
+        state = load_autosmm_state()
     guest_until = _parse_autosmm_dt(state.get("telemetry_guest_until"))
     if not guest_until:
         return None
     return (guest_until - (now_dt or datetime.now())).total_seconds()
 
 
-def _format_telemetry_guest_remaining(remaining_seconds: float) -> str:
+def format_telemetry_guest_remaining(remaining_seconds: float) -> str:
     total_minutes = max(1, int(remaining_seconds // 60))
     days, rem_minutes = divmod(total_minutes, 1440)
     hours, minutes = divmod(rem_minutes, 60)
@@ -178,7 +185,7 @@ def _format_telemetry_guest_remaining(remaining_seconds: float) -> str:
     return f"{minutes}мин"
 
 
-def _remember_telemetry_chat_id(chat_id: Optional[int]) -> None:
+def remember_telemetry_chat_id(chat_id: int | None) -> None:
     if chat_id is None:
         return
     try:
@@ -186,30 +193,30 @@ def _remember_telemetry_chat_id(chat_id: Optional[int]) -> None:
     except (TypeError, ValueError):
         return
     with STATE_LOCK:
-        state = _load_autosmm_state()
+        state = load_autosmm_state()
         if state.get("telemetry_guest_chat_id") == normalized_chat_id:
             return
         state["telemetry_guest_chat_id"] = normalized_chat_id
-        _save_autosmm_state(state)
+        save_autosmm_state(state)
 
 
-def _telemetry_guest_active() -> bool:
-    remaining = _get_telemetry_guest_remaining_seconds()
+def telemetry_guest_active() -> bool:
+    remaining = get_telemetry_guest_remaining_seconds()
     return bool(remaining is not None and remaining > 0)
 
 
-def _telemetry_gate_allows_menu() -> bool:
+def telemetry_gate_allows_menu() -> bool:
     if not TELEMETRY_ENABLED:
         return True
-    return _telemetry_consent_accepted() or _telemetry_guest_active()
+    return telemetry_consent_accepted() or telemetry_guest_active()
 
 
-def _activate_telemetry_guest_7d(
-    chat_id: Optional[int] = None,
-    now_dt: Optional[datetime] = None,
+def activate_telemetry_guest_7d(
+    chat_id: int | None = None,
+    now_dt: datetime | None = None,
 ) -> bool:
     with STATE_LOCK:
-        state = _load_autosmm_state()
+        state = load_autosmm_state()
         if state.get("telemetry_consent") is True:
             return True
         if state.get("telemetry_guest_used") is True:
@@ -226,19 +233,19 @@ def _activate_telemetry_guest_7d(
             try:
                 state["telemetry_guest_chat_id"] = int(chat_id)
             except (TypeError, ValueError):
-                pass
-        _save_autosmm_state(state)
+                rt.logger.debug("Skipping invalid telemetry guest chat_id=%r", chat_id)
+        save_autosmm_state(state)
         return True
 
 
 def _resolve_telemetry_warning_chat_id(
-    c: Optional[Cardinal],
-    state: Dict[str, Any],
+    c: Cardinal | None,
+    state: dict[str, Any],
     *,
-    app_state: Optional[rt.AppState] = None,
-) -> Optional[int]:
+    app_state: rt.AppState | None = None,
+) -> int | None:
     target_app_state = app_state if app_state is not None else rt.STATE
-    candidates: List[Any] = [state.get("telemetry_guest_chat_id")]
+    candidates: list[Any] = [state.get("telemetry_guest_chat_id")]
     try:
         cfg = load_config()
     except Exception:
@@ -260,7 +267,7 @@ def _resolve_telemetry_warning_chat_id(
 
 
 def _build_telemetry_guest_warning_text(tier: str, remaining_seconds: float) -> str:
-    remaining_label = _format_telemetry_guest_remaining(remaining_seconds)
+    remaining_label = format_telemetry_guest_remaining(remaining_seconds)
     header = (
         "🚨 <b>Гостевой режим AutoSMM заканчивается менее чем через 12 часов</b>"
         if tier == "12h"
@@ -274,33 +281,44 @@ def _build_telemetry_guest_warning_text(tier: str, remaining_seconds: float) -> 
     )
 
 
-def _maybe_notify_telemetry_guest_expiring(
-    c: Optional[Cardinal] = None,
-    now_dt: Optional[datetime] = None,
-    *,
-    warning_markup_fn: Optional[Callable[[], Any]] = None,
-) -> Optional[str]:
-    """Notify admin once at <=48h and <=12h before the 7-day telemetry guest window expires."""
-    if not TELEMETRY_ENABLED:
-        return None
-    if not _GUEST_WARN_LOCK.acquire(blocking=False):
-        return None
+def _select_guest_warning_tier(state: Mapping[str, Any], remaining: float) -> str | None:
+    if remaining <= 12 * 3600 and not state.get("telemetry_guest_warn_12h_sent_at"):
+        return "12h"
+    if 12 * 3600 < remaining <= 48 * 3600 and not state.get("telemetry_guest_warn_48h_sent_at"):
+        return "48h"
+    return None
 
+
+def _record_guest_warning_sent(tier: str, ref_dt: datetime) -> None:
+    sent_at = ref_dt.isoformat(timespec="seconds")
+    with STATE_LOCK:
+        latest_state = load_autosmm_state()
+        if not latest_state.get("telemetry_guest_warn_48h_sent_at"):
+            latest_state["telemetry_guest_warn_48h_sent_at"] = sent_at
+        if tier == "12h":
+            latest_state["telemetry_guest_warn_12h_sent_at"] = sent_at
+        save_autosmm_state(latest_state)
+
+
+def maybe_notify_telemetry_guest_expiring(
+    c: Cardinal | None = None,
+    now_dt: datetime | None = None,
+    *,
+    warning_markup_fn: Callable[[], Any] | None = None,
+) -> str | None:
+    """Notify admin once at <=48h and <=12h before the 7-day telemetry guest window expires."""
+    if not TELEMETRY_ENABLED or not _GUEST_WARN_LOCK.acquire(blocking=False):
+        return None
     try:
         ref_dt = now_dt or datetime.now()
         with STATE_LOCK:
-            state = _load_autosmm_state()
+            state = load_autosmm_state()
             if state.get("telemetry_consent") is True or state.get("telemetry_guest_used") is not True:
                 return None
-            remaining = _get_telemetry_guest_remaining_seconds(state, now_dt=ref_dt)
+            remaining = get_telemetry_guest_remaining_seconds(state, now_dt=ref_dt)
             if remaining is None or remaining <= 0:
                 return None
-
-            tier: Optional[str] = None
-            if remaining <= 12 * 3600 and not state.get("telemetry_guest_warn_12h_sent_at"):
-                tier = "12h"
-            elif 12 * 3600 < remaining <= 48 * 3600 and not state.get("telemetry_guest_warn_48h_sent_at"):
-                tier = "48h"
+            tier = _select_guest_warning_tier(state, remaining)
             if not tier:
                 return None
             state_snapshot = dict(state)
@@ -308,45 +326,35 @@ def _maybe_notify_telemetry_guest_expiring(
         target_chat_id = _resolve_telemetry_warning_chat_id(c, state_snapshot)
         if target_chat_id is None:
             return None
-
         markup = warning_markup_fn() if warning_markup_fn is not None else None
-        success = send_tg_notification(
+        if not send_tg_notification(
             target_chat_id,
             _build_telemetry_guest_warning_text(tier, remaining),
             reply_markup=markup,
             parse_mode="HTML",
             disable_web_page_preview=True,
             cardinal=c,
-        )
-        if not success:
+        ):
             rt.logger.warning(f"TELEMETRY GUEST WARNING ({tier}) FAILED")
             return None
-
-        sent_at = ref_dt.isoformat(timespec="seconds")
-        with STATE_LOCK:
-            latest_state = _load_autosmm_state()
-            if not latest_state.get("telemetry_guest_warn_48h_sent_at"):
-                latest_state["telemetry_guest_warn_48h_sent_at"] = sent_at
-            if tier == "12h":
-                latest_state["telemetry_guest_warn_12h_sent_at"] = sent_at
-            _save_autosmm_state(latest_state)
+        _record_guest_warning_sent(tier, ref_dt)
         return tier
     finally:
         _GUEST_WARN_LOCK.release()
 
 
 def _get_funpay_identity(
-    c: Optional[Cardinal] = None,
+    c: Cardinal | None = None,
     *,
-    state: Optional[rt.AppState] = None,
-) -> Tuple[str, str, str]:
+    state: rt.AppState | None = None,
+) -> tuple[str, str, str]:
     target_state = state if state is not None else rt.STATE
     return _telemetry_get_funpay_identity(c, fallback=target_state.cardinal_instance)
 
 
-def _get_anonymous_install_id(c: Optional[Cardinal] = None) -> str:
+def get_anonymous_install_id(c: Cardinal | None = None) -> str:
     with STATE_LOCK:
-        state = _load_autosmm_state()
+        state = load_autosmm_state()
         cached_hash = str(state.get("telemetry_identity_hash") or "").strip().lower()
     if cached_hash and not _looks_like_anonymous_install_id(cached_hash):
         cached_hash = ""
@@ -364,18 +372,18 @@ def _get_anonymous_install_id(c: Optional[Cardinal] = None) -> str:
     return new_hash
 
 
-def _build_telemetry_payload(c: Optional[Cardinal] = None) -> Dict[str, str]:
+def _build_telemetry_payload(c: Cardinal | None = None) -> dict[str, str]:
     return {
         "plugin_name": rt.NAME,
         "version": rt.VERSION,
-        "anonymous_install_id": _get_anonymous_install_id(c),
+        "anonymous_install_id": get_anonymous_install_id(c),
     }
 
 
 def _send_telemetry_ping_background(
-    c: Optional[Cardinal] = None,
+    c: Cardinal | None = None,
     *,
-    state: Optional[rt.AppState] = None,
+    state: rt.AppState | None = None,
 ) -> None:
     if not TELEMETRY_ENABLED:
         return
@@ -413,17 +421,17 @@ def _send_telemetry_ping_background(
         rt.logger.warning(f"TELEMETRY PING FAILED: {ex}")
 
 
-def _maybe_send_telemetry_ping(
-    c: Optional[Cardinal] = None,
+def maybe_send_telemetry_ping(
+    c: Cardinal | None = None,
     force: bool = False,
     *,
-    app_state: Optional[rt.AppState] = None,
+    app_state: rt.AppState | None = None,
 ) -> None:
     if not TELEMETRY_ENABLED:
         return
     target_app_state = app_state if app_state is not None else rt.STATE
     with STATE_LOCK:
-        state = _load_autosmm_state()
+        state = load_autosmm_state()
         if state.get("telemetry_consent") is not True:
             return
         if not force:
@@ -431,7 +439,7 @@ def _maybe_send_telemetry_ping(
             if last_attempt and (datetime.now() - last_attempt).total_seconds() < TELEMETRY_PING_INTERVAL_SECONDS:
                 return
         state["telemetry_last_ping_attempt_at"] = rt.now_str()
-        _save_autosmm_state(state)
+        save_autosmm_state(state)
 
     try:
         t = threading.Thread(

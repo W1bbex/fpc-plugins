@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from .. import runtime as rt
 from ..models import is_order_refundedish as _is_order_refundedish
 from ..models import safe_int as _safe_int
-from ..storage.storage import get_order_data, load_config, load_orders_data, update_order_fields
+from ..storage.storage import (
+    get_order_data,
+    load_config,
+    load_orders_data,
+    update_order_fields,
+)
 from .funpay_sync import FUNPAY_STATUS_SYNC_INTERVAL_SECONDS
-from .panel_status_parser import _build_status_result_from_entry
+from .panel_status_parser import build_status_result_from_entry
 
 STATUS_BATCH_SIZE = 50
 STATUS_BATCH_INTERVAL_SECONDS = 300
 
-_NON_FALLBACK_BATCH_ERRORS = frozenset({
+NON_FALLBACK_BATCH_ERRORS = frozenset({
     "invalid_api_key",
     "invalid_key",
     "missing_api_key",
@@ -37,7 +43,7 @@ def is_batch_transport_error(error_code: Any) -> bool:
     )
 
 
-def save_batch_failure_for_chunk(chunk: List[Dict[str, Any]], error_code: Any, detail: Any) -> None:
+def save_batch_failure_for_chunk(chunk: list[dict[str, Any]], error_code: Any, detail: Any) -> None:
     """Record a soft batch status check failure across all non-refunded orders in a chunk."""
     batch_error = f"batch_{str(error_code or 'unknown').strip().lower() or 'unknown'}"
     checked_at = rt.now_str()
@@ -56,18 +62,18 @@ def save_batch_failure_for_chunk(chunk: List[Dict[str, Any]], error_code: Any, d
 
 def fallback_chunk_to_single_status(
     c: Any,
-    chunk: List[Dict[str, Any]],
+    chunk: list[dict[str, Any]],
     error_code: Any,
     detail: Any,
     *,
-    app_state: Optional[rt.AppState] = None,
+    app_state: rt.AppState | None = None,
     sync_single_fn: Callable[..., None],
 ) -> None:
     """Persist batch error metadata and fall back to per-order status requests when allowed."""
     target_state = app_state if app_state is not None else rt.STATE
     save_batch_failure_for_chunk(chunk, error_code, detail)
     normalized_error = str(error_code or "").strip().lower()
-    if normalized_error in _NON_FALLBACK_BATCH_ERRORS:
+    if normalized_error in NON_FALLBACK_BATCH_ERRORS:
         return
     for order_record in chunk:
         if not target_state.running:
@@ -80,8 +86,8 @@ def fallback_chunk_to_single_status(
             )
 
 
-def _group_pending_orders_by_service(all_orders: List[Dict[str, Any]]) -> Dict[int, List[Dict[str, Any]]]:
-    grouped: Dict[int, List[Dict[str, Any]]] = {}
+def _group_pending_orders_by_service(all_orders: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+    grouped: dict[int, list[dict[str, Any]]] = {}
     for order_record in all_orders:
         if (
             str(order_record.get("status", "unknown") or "unknown").lower() == "pending"
@@ -93,14 +99,14 @@ def _group_pending_orders_by_service(all_orders: List[Dict[str, Any]]) -> Dict[i
 
 
 def _filter_group_for_panel_uid(
-    orders_group: List[Dict[str, Any]],
+    orders_group: list[dict[str, Any]],
     cfg: Any,
     service_number: int,
     *,
-    is_mismatched_fn: Callable[..., Tuple[bool, str, str]],
+    is_mismatched_fn: Callable[..., tuple[bool, str, str]],
     mark_unknown_fn: Callable[..., None],
-) -> List[Dict[str, Any]]:
-    filtered: List[Dict[str, Any]] = []
+) -> list[dict[str, Any]]:
+    filtered: list[dict[str, Any]] = []
     for candidate in orders_group:
         mismatched, order_uid, current_uid = is_mismatched_fn(candidate, cfg, service_number)
         if mismatched:
@@ -122,14 +128,14 @@ def _filter_group_for_panel_uid(
 def _fetch_batch_chunk_with_retry(
     c: Any,
     service_number: int,
-    chunk: List[Dict[str, Any]],
-    order_ids: List[int],
+    chunk: list[dict[str, Any]],
+    order_ids: list[int],
     target_state: rt.AppState,
     *,
-    next_seq_epoch_fn: Callable[[], Tuple[int, int]],
-    fetch_batch_fn: Callable[[int, List[int]], Dict[str, Any]],
+    next_seq_epoch_fn: Callable[[], tuple[int, int]],
+    fetch_batch_fn: Callable[[int, list[int]], dict[str, Any]],
     sync_single_fn: Callable[..., None],
-) -> Optional[Tuple[Dict[str, Any], int, int]]:
+) -> tuple[dict[str, Any], int, int] | None:
     batch_seq, batch_epoch = next_seq_epoch_fn()
     result = fetch_batch_fn(service_number, order_ids)
     if target_state.stop_event.is_set():
@@ -169,7 +175,7 @@ def _fetch_batch_chunk_with_retry(
 def _apply_batch_chunk_entries(
     c: Any,
     service_number: int,
-    chunk: List[Dict[str, Any]],
+    chunk: list[dict[str, Any]],
     entries: Mapping[str, Any],
     batch_seq: int,
     batch_epoch: int,
@@ -189,12 +195,12 @@ def _apply_batch_chunk_entries(
         entry = entries.get(order_key)
         if entry is None:
             rt.logger.warning(
-                f"BATCH STATUS MISSING ENTRY: service=#{service_number}, order={order_key}. Перехожу на single status."
+                f"BATCH STATUS MISSING ENTRY: service=#{service_number}, order={order_key}. Falling back to single status."
             )
             sync_single_fn(c, order_record, background_sync=True)
             continue
 
-        entry_result = _build_status_result_from_entry(entry)
+        entry_result = build_status_result_from_entry(entry)
         if entry_result.get("ok"):
             apply_status_fn(
                 c,
@@ -226,13 +232,13 @@ def _apply_batch_chunk_entries(
 def check_pending_orders_batch(
     c: Any,
     *,
-    app_state: Optional[rt.AppState] = None,
-    load_orders_fn: Callable[[], List[Dict[str, Any]]] = load_orders_data,
+    app_state: rt.AppState | None = None,
+    load_orders_fn: Callable[[], list[dict[str, Any]]] = load_orders_data,
     config_loader: Callable[[], Any] = load_config,
-    is_mismatched_fn: Callable[..., Tuple[bool, str, str]],
+    is_mismatched_fn: Callable[..., tuple[bool, str, str]],
     mark_unknown_fn: Callable[..., None],
-    next_seq_epoch_fn: Callable[[], Tuple[int, int]],
-    fetch_batch_fn: Callable[[int, List[int]], Dict[str, Any]],
+    next_seq_epoch_fn: Callable[[], tuple[int, int]],
+    fetch_batch_fn: Callable[[int, list[int]], dict[str, Any]],
     sync_single_fn: Callable[..., None],
     apply_status_fn: Callable[..., None],
     handle_error_fn: Callable[..., None],
@@ -242,7 +248,7 @@ def check_pending_orders_batch(
     try:
         all_orders = load_orders_fn()
     except (sqlite3.Error, OSError, ValueError) as ex:
-        rt.logger.error(f"Ошибка при загрузке orders для batch status: {ex}")
+        rt.logger.error(f"Failed to load orders for batch status: {ex}")
         return
 
     grouped = _group_pending_orders_by_service(all_orders)
@@ -311,8 +317,8 @@ def _run_startup_recovery(
     target_state: rt.AppState,
     *,
     run_funpay_sync_fn: Callable[..., Any],
-    replay_inbox_fn: Optional[Callable[..., Any]] = None,
-    reconcile_orders_fn: Optional[Callable[..., Any]] = None,
+    replay_inbox_fn: Callable[..., Any] | None = None,
+    reconcile_orders_fn: Callable[..., Any] | None = None,
 ) -> None:
     _run_safe_step(
         "Ошибка в recovery-check funpay status",
@@ -338,14 +344,14 @@ def _run_monitoring_iteration(
     retry_welcomes_fn: Callable[..., Any],
     check_batch_fn: Callable[..., Any],
     check_telemetry_fn: Callable[..., Any],
-    replay_inbox_fn: Optional[Callable[..., Any]] = None,
-    reconcile_orders_fn: Optional[Callable[..., Any]] = None,
+    replay_inbox_fn: Callable[..., Any] | None = None,
+    reconcile_orders_fn: Callable[..., Any] | None = None,
 ) -> float:
     def _replay_inbox() -> None:
         if replay_inbox_fn is not None:
             replay_inbox_fn(c, app_state=target_state)
 
-    ordered_steps: Tuple[Tuple[str, Callable[[], Any]], ...] = (
+    ordered_steps: tuple[tuple[str, Callable[[], Any]], ...] = (
         ("Ошибка при воспроизведении event_inbox", _replay_inbox),
         ("Ошибка при повторной отправке completion-уведомлений", lambda: retry_completions_fn(c, app_state=target_state)),
         ("Ошибка при повторной отправке приветствий покупателям", lambda: retry_welcomes_fn(c, app_state=target_state)),
@@ -376,19 +382,19 @@ def _run_monitoring_iteration(
 def run_order_checking_loop(
     c: Any,
     *,
-    app_state: Optional[rt.AppState] = None,
+    app_state: rt.AppState | None = None,
     record_start_fn: Callable[[], None],
     run_funpay_sync_fn: Callable[..., Any],
     retry_completions_fn: Callable[..., Any],
     retry_welcomes_fn: Callable[..., Any],
     check_batch_fn: Callable[..., Any],
     check_telemetry_fn: Callable[..., Any],
-    replay_inbox_fn: Optional[Callable[..., Any]] = None,
-    reconcile_orders_fn: Optional[Callable[..., Any]] = None,
+    replay_inbox_fn: Callable[..., Any] | None = None,
+    reconcile_orders_fn: Callable[..., Any] | None = None,
 ) -> None:
     """Run startup recovery sync followed by the periodic batch status polling loop."""
     target_state = app_state if app_state is not None else rt.STATE
-    rt.logger.info("Запуск batch status мониторинга pending-заказов")
+    rt.logger.info("Starting batch status monitoring for pending orders")
     record_start_fn()
     _run_startup_recovery(
         c,

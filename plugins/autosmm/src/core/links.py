@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Callable, Iterable
+from typing import Any
 from urllib.parse import urlparse
 
 from ..models import (
@@ -16,7 +17,7 @@ from ..storage.storage import load_valid_links
 logger = logging.getLogger("FPC.autosmm")
 
 
-def _extract_username_from_text(text: str) -> Optional[str]:
+def _extract_username_from_text(text: str) -> str | None:
     t = str(text or "").strip()
     if not t:
         return None
@@ -30,7 +31,7 @@ def _extract_username_from_text(text: str) -> Optional[str]:
                 if re.fullmatch(r"[A-Za-z0-9_.-]{2,64}", candidate):
                     return candidate
         except ValueError as exc:
-            logger.debug(f"Некорректный URL при извлечении юзернейма '{t[:60]}': {exc}")
+            logger.debug(f"Invalid URL while extracting username '{t[:60]}': {exc}")
     if t.startswith("@"):
         candidate = t.lstrip("@").strip()
         if re.fullmatch(r"[A-Za-z0-9_.-]{2,64}", candidate):
@@ -39,35 +40,45 @@ def _extract_username_from_text(text: str) -> Optional[str]:
         return t
     return None
 
-def _format_target_for_panel(target: str, lot_data: Optional[Dict]) -> str:
+_PLATFORM_URL_RULES: tuple[tuple[str, str], ...] = (
+    (r"\b(?:youtube|ютуб)\b", "https://www.youtube.com/@{uname}"),
+    (r"\b(?:twitch|твич)\b", "https://www.twitch.tv/{uname}"),
+    (r"\b(?:телеграм|тг|telegram)\b", "https://t.me/{uname}"),
+    (r"инст|instagram", "https://instagram.com/{uname}"),
+    (r"\b(?:тик[ -]?ток|tiktok)\b", "https://www.tiktok.com/@{uname}"),
+    (r"\b(?:вк|vk)\b", "https://vk.com/{uname}"),
+)
+
+_NON_USERNAME_TOKENS = frozenset(
+    {"!смм", "!ссылка", "!отмена", "!команды", "!помощь", "чек", "рефилл", "статус", "ок", "да", "нет"}
+)
+
+
+def _format_full_url_for_lot(target: str, lot_data: dict) -> str:
+    if not (target.startswith("@") or ("/" not in target and "://" not in target)):
+        return target
+    uname = _extract_username_from_text(target)
+    if not uname:
+        return target
+    lot_name = str(lot_data.get("name") or "").lower()
+    for pattern, template in _PLATFORM_URL_RULES:
+        if re.search(pattern, lot_name):
+            return template.format(uname=uname)
+    return target
+
+
+def format_target_for_panel(target: str, lot_data: dict | None) -> str:
+    """Convert buyer target into the link format expected by the target SMM panel lot."""
     if not isinstance(lot_data, dict):
         return target
     fmt = lot_data.get("link_format", "as_is")
     if fmt == "clean_username":
+        return _extract_username_from_text(target) or target
+    if fmt == "username_at":
         uname = _extract_username_from_text(target)
-        if uname:
-            return uname
-    elif fmt == "username_at":
-        uname = _extract_username_from_text(target)
-        if uname:
-            return f"@{uname}"
-    elif fmt == "full_url":
-        if target.startswith("@") or ("/" not in target and "://" not in target):
-            uname = _extract_username_from_text(target)
-            lot_name = str(lot_data.get("name") or "").lower()
-            if uname:
-                if re.search(r"\b(?:youtube|ютуб)\b", lot_name):
-                    return f"https://www.youtube.com/@{uname}"
-                if re.search(r"\b(?:twitch|твич)\b", lot_name):
-                    return f"https://www.twitch.tv/{uname}"
-                if re.search(r"\b(?:телеграм|тг|telegram)\b", lot_name):
-                    return f"https://t.me/{uname}"
-                if any(k in lot_name for k in ("инст", "instagram")):
-                    return f"https://instagram.com/{uname}"
-                if re.search(r"\b(?:тик[ -]?ток|tiktok)\b", lot_name):
-                    return f"https://www.tiktok.com/@{uname}"
-                if re.search(r"\b(?:вк|vk)\b", lot_name):
-                    return f"https://vk.com/{uname}"
+        return f"@{uname}" if uname else target
+    if fmt == "full_url":
+        return _format_full_url_for_lot(target, lot_data)
     return target
 
 
@@ -117,40 +128,51 @@ def _is_domain_like_bare_token(token: Any) -> bool:
     return bool(re.fullmatch(r"[a-z0-9_.-]+\.[a-z]{2,24}", cand))
 
 
-def _links_extract_buyer_target(text_value: Any, *, allowed_domains) -> Optional[str]:
+def _extract_allowed_domain_path(text: str, allowed_domains: Callable[[], Iterable[str]]) -> str | None:
+    for allowed_domain in allowed_domains():
+        domain = _normalize_allowed_domain(allowed_domain)
+        if not domain:
+            continue
+        m_dom = re.search(f"(?i)(?:^|\\s)({re.escape(domain)}/\\S+)", text)
+        if m_dom:
+            cand = m_dom.group(1).strip().rstrip(".,!?;:)\"'>")
+            return f"https://{cand}"
+    return None
+
+
+def _extract_bare_username_token(text: str) -> str | None:
+    words = text.split()
+    if len(words) != 1:
+        return None
+    token = words[0].strip().strip("\"'")
+    lowered = token.lower()
+    if lowered in BUYER_CONFIRM_YES_WORDS or lowered in BUYER_CONFIRM_NO_WORDS or lowered in _NON_USERNAME_TOKENS:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_.-]{3,64}", token) and not token.isdigit() and not _is_domain_like_bare_token(token):
+        return token
+    return None
+
+
+def _links_extract_buyer_target(text_value: Any, *, allowed_domains: Callable[[], Iterable[str]]) -> str | None:
     text = normalize_incoming_text(text_value)
     if not text:
         return None
     m_url = BUYER_LINK_RE.search(text)
     if m_url:
-        cand = m_url.group(1).strip().rstrip('.,!?;:)"\'>')
-        lower_cand = cand.lower()
-        if lower_cand.startswith('http://') or lower_cand.startswith('https://'):
-            cand = 'https://' + cand.split('://', 1)[1]
+        cand = m_url.group(1).strip().rstrip(".,!?;:)\"'>")
+        if cand.lower().startswith(("http://", "https://")):
+            cand = "https://" + cand.split("://", 1)[1]
         return cand
-    for allowed_domain in allowed_domains():
-        domain = _normalize_allowed_domain(allowed_domain)
-        if not domain:
-            continue
-        patt = f'(?i)(?:^|\\s)({re.escape(domain)}/\\S+)'
-        m_dom = re.search(patt, text)
-        if m_dom:
-            cand = m_dom.group(1).strip().rstrip('.,!?;:)"\'>')
-            return f'https://{cand}'
+    domain_path = _extract_allowed_domain_path(text, allowed_domains)
+    if domain_path:
+        return domain_path
     m_user = BUYER_USERNAME_RE.search(text)
     if m_user:
         return m_user.group(1).strip()
-    words = text.split()
-    if len(words) == 1:
-        token = words[0].strip().strip('"\'')
-        lowered = token.lower()
-        if lowered not in BUYER_CONFIRM_YES_WORDS and lowered not in BUYER_CONFIRM_NO_WORDS and (lowered not in {'!смм', '!ссылка', '!отмена', '!команды', '!помощь', 'чек', 'рефилл', 'статус', 'ок', 'да', 'нет'}):
-            if re.fullmatch('[A-Za-z0-9_.-]{3,64}', token) and (not token.isdigit()) and (not _is_domain_like_bare_token(token)):
-                return token
-    return None
+    return _extract_bare_username_token(text)
 
 
-def _links_is_valid_link(link: str, *, allowed_domains) -> Tuple[bool, str]:
+def _links_is_valid_link(link: str, *, allowed_domains: Callable[[], Iterable[str]]) -> tuple[bool, str]:
     raw_link = str(link or '').strip()
     if raw_link.lower().startswith('https://'):
         raw_link = 'https://' + raw_link[8:]
@@ -176,11 +198,11 @@ def _links_is_valid_link(link: str, *, allowed_domains) -> Tuple[bool, str]:
     return (False, INVALID_LINK_DOMAIN_TEXT)
 
 
-def _links_extract_http_link(text_value: Any, *, allowed_domains) -> Optional[str]:
+def _links_extract_http_link(text_value: Any, *, allowed_domains: Callable[[], Iterable[str]]) -> str | None:
     return _links_extract_buyer_target(text_value, allowed_domains=allowed_domains)
 
 
-def _links_looks_like_link_without_https(text_value: Any, *, allowed_domains) -> bool:
+def _links_looks_like_link_without_https(text_value: Any, *, allowed_domains: Callable[[], Iterable[str]]) -> bool:
     text = str(text_value or '').strip()
     if not text or _links_extract_buyer_target(text, allowed_domains=allowed_domains):
         return False
@@ -194,7 +216,7 @@ def _links_looks_like_link_without_https(text_value: Any, *, allowed_domains) ->
     return False
 
 
-def _links_is_valid_buyer_target(target: str, *, allowed_domains) -> Tuple[bool, str]:
+def _links_is_valid_buyer_target(target: str, *, allowed_domains: Callable[[], Iterable[str]]) -> tuple[bool, str]:
     target = str(target or '').strip()
     if not target:
         return (False, '❌ Укажите ссылку или юзернейм.')
@@ -212,22 +234,22 @@ def _links_is_valid_buyer_target(target: str, *, allowed_domains) -> Tuple[bool,
     return (False, '❌ Ссылка или юзернейм не приняты. Отправьте ссылку (https://...) или юзернейм (@channel).')
 
 
-def _default_allowed_domains() -> List[str]:
+def _default_allowed_domains() -> list[str]:
     """Load persisted allowed domains from storage."""
     return load_valid_links()
 
 
-def _extract_buyer_target(text_value: Any) -> Optional[str]:
+def extract_buyer_target(text_value: Any) -> str | None:
     return _links_extract_buyer_target(text_value, allowed_domains=_default_allowed_domains)
 
 
-def _extract_http_link(text_value: Any) -> Optional[str]:
+def extract_http_link(text_value: Any) -> str | None:
     return _links_extract_http_link(text_value, allowed_domains=_default_allowed_domains)
 
 
-def _looks_like_link_without_https(text_value: Any) -> bool:
+def looks_like_link_without_https(text_value: Any) -> bool:
     return _links_looks_like_link_without_https(text_value, allowed_domains=_default_allowed_domains)
 
 
-def is_valid_buyer_target(target: str) -> Tuple[bool, str]:
+def is_valid_buyer_target(target: str) -> tuple[bool, str]:
     return _links_is_valid_buyer_target(target, allowed_domains=_default_allowed_domains)

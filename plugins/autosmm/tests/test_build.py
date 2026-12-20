@@ -5,7 +5,6 @@ import os
 import sys
 import tempfile
 import types
-import unittest
 import uuid
 from pathlib import Path
 from unittest import mock
@@ -145,12 +144,12 @@ class _FakeCardinal:
         self.commands.append((plugin_uuid, list(commands)))
 
 
-class BuildTests(unittest.TestCase):
-    def setUp(self):
+class BuildTests:
+    def setup_method(self):
         self._tmp_build_dir = tempfile.TemporaryDirectory()
         self._bundle_target = Path(self._tmp_build_dir.name) / "AutoSMM.py"
 
-    def tearDown(self):
+    def teardown_method(self):
         self._tmp_build_dir.cleanup()
 
     def _run_build(self, out_file: Path | None = None) -> Path:
@@ -161,17 +160,14 @@ class BuildTests(unittest.TestCase):
 
     def test_build_outputs_compilable_standalone_bundle(self):
         built_path = self._run_build()
-        self.assertEqual(built_path, self._bundle_target)
-        self.assertTrue(built_path.is_file())
+        assert built_path == self._bundle_target
+        assert built_path.is_file()
 
     def test_committed_autosmm_bundle_matches_build_output(self):
         built_path = self._run_build()
         committed_path = ROOT / "AutoSMM.py"
-        self.assertTrue(committed_path.is_file())
-        self.assertEqual(
-            committed_path.read_text(encoding="utf-8").replace("\r\n", "\n"),
-            built_path.read_text(encoding="utf-8").replace("\r\n", "\n"),
-        )
+        assert committed_path.is_file()
+        assert committed_path.read_text(encoding="utf-8").replace("\r\n", "\n") == built_path.read_text(encoding="utf-8").replace("\r\n", "\n")
         source = built_path.read_text(encoding="utf-8")
         compile(source, str(built_path), "exec")
 
@@ -187,7 +183,7 @@ class BuildTests(unittest.TestCase):
                 mod = _load_bundle_in_isolated_dir(
                     built_path, plugins_dir, "autosmm_bundle_smoke"
                 )
-                self.assertEqual(set(mod._BUNDLE_SOURCES), expected_keys)
+                assert set(mod._BUNDLE_SOURCES) == expected_keys
 
     def test_bundle_loads_with_isolated_namespaces_and_cardinal_hooks(self):
         built_path = self._run_build()
@@ -196,7 +192,7 @@ class BuildTests(unittest.TestCase):
             tmp_root = Path(tmp)
             plugins_dir = tmp_root / "plugins"
             plugins_dir.mkdir()
-            self.assertFalse((tmp_root / "src").exists())
+            assert not (tmp_root / "src").exists()
 
             with _IsolatedBundleEnv():
                 mod = _load_bundle_in_isolated_dir(
@@ -205,20 +201,20 @@ class BuildTests(unittest.TestCase):
 
                 from src import runtime as rt
 
-                self.assertEqual(mod.NAME, "AutoSMM")
-                self.assertEqual(mod.VERSION, rt.VERSION)
-                self.assertEqual(str(uuid.UUID(mod.UUID)), mod.UUID)
-                self.assertIs(mod.SETTINGS_PAGE, False)
-                self.assertIs(mod.BIND_TO_DELETE, mod.stop_runtime)
-                self.assertGreaterEqual(len(mod.BIND_TO_PRE_INIT), 1)
-                self.assertGreaterEqual(len(mod.BIND_TO_POST_INIT), 1)
-                self.assertGreaterEqual(len(mod.BIND_TO_NEW_MESSAGE), 1)
-                self.assertGreaterEqual(len(mod.BIND_TO_NEW_ORDER), 1)
-                self.assertGreaterEqual(len(mod.BIND_TO_ORDER_STATUS_CHANGED), 1)
-                self.assertEqual(mod.CARDINAL_ROOT, tmp_root.resolve())
+                assert mod.NAME == "AutoSMM"
+                assert mod.VERSION == rt.VERSION
+                assert str(uuid.UUID(mod.UUID)) == mod.UUID
+                assert mod.SETTINGS_PAGE is False
+                assert mod.BIND_TO_DELETE is mod.stop_runtime
+                assert len(mod.BIND_TO_PRE_INIT) >= 1
+                assert len(mod.BIND_TO_POST_INIT) >= 1
+                assert len(mod.BIND_TO_NEW_MESSAGE) >= 1
+                assert len(mod.BIND_TO_NEW_ORDER) >= 1
+                assert len(mod.BIND_TO_ORDER_STATUS_CHANGED) >= 1
+                assert mod.CARDINAL_ROOT == tmp_root.resolve()
 
                 for top_name in ("core", "services", "storage", "tg", "analytics", "engine", "links"):
-                    self.assertNotIn(top_name, sys.modules)
+                    assert top_name not in sys.modules
 
                 for bundled_name in (
                     "storage",
@@ -244,17 +240,17 @@ class BuildTests(unittest.TestCase):
                     "services.analytics",
                     "services.telemetry",
                 ):
-                    self.assertIn(f"_autosmm_src.{bundled_name}", sys.modules)
+                    assert f"_autosmm_src.{bundled_name}" in sys.modules
 
                 pkg = sys.modules["_autosmm_src"]
                 plugin_mod = sys.modules["_autosmm_src.plugin"]
                 storage_mod = sys.modules["_autosmm_src.storage.storage"]
                 refunds_mod = sys.modules["_autosmm_src.core.refunds"]
-                self.assertEqual(pkg.__path__, [])
-                self.assertIsNot(plugin_mod, storage_mod)
-                self.assertIs(plugin_mod.load_config, storage_mod.load_config)
-                self.assertIs(refunds_mod.ORDERS_LOCK, storage_mod.ORDERS_LOCK)
-                self.assertIs(plugin_mod.CONFIG_LOCK, storage_mod.CONFIG_LOCK)
+                assert pkg.__path__ == []
+                assert plugin_mod is not storage_mod
+                assert plugin_mod.load_config is storage_mod.load_config
+                assert refunds_mod.ORDERS_LOCK is storage_mod.ORDERS_LOCK
+                assert plugin_mod.CONFIG_LOCK is storage_mod.CONFIG_LOCK
 
                 mod_reloaded = _load_bundle_in_isolated_dir(
                     built_path, plugins_dir, "autosmm_bundle_reloaded"
@@ -263,7 +259,7 @@ class BuildTests(unittest.TestCase):
                     f for f in sys.meta_path
                     if getattr(f, "_autosmm_bundle_id", None) == "_autosmm_src"
                 ]
-                self.assertEqual(len(finders), 1)
+                assert len(finders) == 1
 
                 plugin_reloaded = sys.modules["_autosmm_src.plugin"]
                 fake_cardinal = _FakeCardinal()
@@ -275,17 +271,17 @@ class BuildTests(unittest.TestCase):
 
                 with mock.patch.object(plugin_reloaded.threading, "Thread", side_effect=_fake_thread):
                     mod_reloaded.init_commands(fake_cardinal)
-                    self.assertEqual(spawned, [])
+                    assert spawned == []
                     mod_reloaded.start_runtime(fake_cardinal)
 
-                self.assertEqual(len(fake_cardinal.commands), 1)
-                self.assertEqual(fake_cardinal.commands[0][0], mod_reloaded.UUID)
+                assert len(fake_cardinal.commands) == 1
+                assert fake_cardinal.commands[0][0] == mod_reloaded.UUID
                 registered_cmds = {
                     cmd for _, _, kw in fake_cardinal.telegram.msgs for cmd in kw.get("commands", [])
                 }
-                self.assertTrue({"autosmm", "chatid", "autosmm_debug"}.issubset(registered_cmds))
+                assert {"autosmm", "chatid", "autosmm_debug"}.issubset(registered_cmds)
                 menu_cmds = {cmd for cmd, _desc, _flag in fake_cardinal.commands[0][1]}
-                self.assertEqual(menu_cmds, {"autosmm", "chatid", "autosmm_debug"})
+                assert menu_cmds == {"autosmm", "chatid", "autosmm_debug"}
 
                 # Unauthorized user must be blocked by command and callback guards in plugin.py
                 unauth_msg = types.SimpleNamespace(
@@ -313,15 +309,15 @@ class BuildTests(unittest.TestCase):
                 ):
                     cb_fn = fake_cardinal.telegram.cbqs[0][0]
                     cb_fn(unauth_cb)
-                self.assertFalse(any(kind in ("edit", "send") for kind, _ in called_cb))
-                self.assertGreaterEqual(len(fake_cardinal.telegram.cbqs), 10)
-                self.assertNotIn("autosmm:upload_lots_json", fake_cardinal.telegram.file_handlers)
-                self.assertIn("autosmm:restore_backup", fake_cardinal.telegram.file_handlers)
-                self.assertGreaterEqual(len(spawned), 1)
+                assert not any(kind in ("edit", "send") for kind, _ in called_cb)
+                assert len(fake_cardinal.telegram.cbqs) >= 10
+                assert "autosmm:upload_lots_json" not in fake_cardinal.telegram.file_handlers
+                assert "autosmm:restore_backup" in fake_cardinal.telegram.file_handlers
+                assert len(spawned) >= 1
                 rt_reloaded = sys.modules["_autosmm_src.runtime"]
-                self.assertTrue(rt_reloaded.STATE.running)
+                assert rt_reloaded.STATE.running
                 mod_reloaded.BIND_TO_DELETE(fake_cardinal)
-                self.assertFalse(rt_reloaded.STATE.running)
+                assert not rt_reloaded.STATE.running
 
     def test_bundle_resolves_cardinal_root_under_plugins_w1bbex_dir(self):
         built_path = self._run_build()
@@ -339,11 +335,8 @@ class BuildTests(unittest.TestCase):
                         built_path, plugin_slot_dir, "autosmm_bundle_hub_dir"
                     )
                     rt_mod = sys.modules["_autosmm_src.runtime"]
-                    self.assertEqual(mod.CARDINAL_ROOT, tmp_root.resolve())
-                    self.assertEqual(
-                        rt_mod.PATHS.base_storage_dir,
-                        (tmp_root / "storage" / "w1bbex" / "AutoSMM").resolve(),
-                    )
+                    assert mod.CARDINAL_ROOT == tmp_root.resolve()
+                    assert rt_mod.PATHS.base_storage_dir == (tmp_root / "storage" / "w1bbex" / "AutoSMM").resolve()
             finally:
                 os.chdir(prev_cwd)
 
@@ -359,11 +352,11 @@ class BuildTests(unittest.TestCase):
 
         from src import runtime as rt
 
-        self.assertEqual(top_level.get("NAME"), "AutoSMM")
-        self.assertEqual(top_level.get("VERSION"), rt.VERSION)
-        self.assertEqual(top_level.get("CREDITS"), "@w1bbex")
-        self.assertEqual(top_level.get("UUID"), "a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8")
-        self.assertIs(top_level.get("SETTINGS_PAGE"), False)
+        assert top_level.get("NAME") == "AutoSMM"
+        assert top_level.get("VERSION") == rt.VERSION
+        assert top_level.get("CREDITS") == "@w1bbex"
+        assert top_level.get("UUID") == "a6ccb3f1-3e7b-4984-9e4c-01d3ea7e0ad8"
+        assert top_level.get("SETTINGS_PAGE") is False
 
     def test_links_menu_includes_github_button(self):
         from src import runtime as rt
@@ -377,10 +370,10 @@ class BuildTests(unittest.TestCase):
         with mock.patch.object(rt.STATE, "bot", fake_bot):
             tg_settings.links_menu(fake_call)
 
-        self.assertTrue(fake_bot.edit_message_text.called)
+        assert fake_bot.edit_message_text.called
         kb = fake_bot.edit_message_text.call_args.kwargs["reply_markup"]
         urls = [btn.url for row in kb.keyboard for btn in row if getattr(btn, "url", None)]
-        self.assertIn("https://github.com/W1bbex", urls)
+        assert "https://github.com/W1bbex" in urls
 
     def test_init_commands_tolerates_missing_telegram(self):
         import importlib
@@ -390,11 +383,14 @@ class BuildTests(unittest.TestCase):
             _install_fake_funpay(stubs)
         orig_plugin = sys.modules.pop("src.plugin", None)
         orig_events = sys.modules.pop("src.core.funpay_events", None)
+        for key, value in stubs.items():
+            sys.modules[key] = value
         try:
-            with mock.patch.dict(sys.modules, stubs):
-                plugin_mod = importlib.import_module("src.plugin")
-                plugin_mod.init_commands(types.SimpleNamespace(telegram=None))
+            plugin_mod = importlib.import_module("src.plugin")
+            plugin_mod.init_commands(types.SimpleNamespace(telegram=None))
         finally:
+            for key in stubs:
+                sys.modules.pop(key, None)
             sys.modules.pop("src.plugin", None)
             sys.modules.pop("src.core.funpay_events", None)
             if orig_plugin is not None:
@@ -403,5 +399,3 @@ class BuildTests(unittest.TestCase):
                 sys.modules["src.core.funpay_events"] = orig_events
 
 
-if __name__ == "__main__":
-    unittest.main()

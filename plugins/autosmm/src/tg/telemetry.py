@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
@@ -14,19 +14,19 @@ from .. import runtime as rt
 from ..services.telemetry import (
     AUTOSMM_V008_NO_TELEMETRY_URL,
     TELEMETRY_SECURITY_URL,
-    _activate_telemetry_guest_7d,
-    _get_anonymous_install_id,
-    _get_telemetry_consent_state,
-    _maybe_send_telemetry_ping,
-    _remember_telemetry_chat_id,
-    _set_telemetry_consent,
-    _telemetry_consent_accepted,
-    _telemetry_guest_active,
-    _telemetry_guest_used,
+    activate_telemetry_guest_7d,
+    get_anonymous_install_id,
+    get_telemetry_consent_state,
+    maybe_send_telemetry_ping,
+    remember_telemetry_chat_id,
+    set_telemetry_consent,
+    telemetry_consent_accepted,
+    telemetry_guest_active,
+    telemetry_guest_used,
 )
 from .common import (
-    _dispatch_navigation_callback,
     clean_tg_text,
+    dispatch_navigation_callback,
     edit_html_screen,
     h,
     inline_kb,
@@ -35,9 +35,9 @@ from .common import (
 )
 
 
-def _build_telemetry_consent_text(c: Optional[Cardinal] = None) -> str:
+def _build_telemetry_consent_text(c: Cardinal | None = None) -> str:
     try:
-        anonymous_install_id = _get_anonymous_install_id(c or rt.STATE.cardinal_instance)
+        anonymous_install_id = get_anonymous_install_id(c or rt.STATE.cardinal_instance)
     except ValueError:
         anonymous_install_id = "будет сформирован после получения FunPay username и FunPay ID"
 
@@ -92,7 +92,7 @@ def _build_telemetry_consent_keyboard() -> InlineKeyboardMarkup:
 
 
 def _build_telemetry_refuse_text() -> str:
-    if _telemetry_guest_used() and not _telemetry_guest_active():
+    if telemetry_guest_used() and not telemetry_guest_active():
         return f"""⏳ <b>Гостевой режим AutoSMM завершён</b>
 
 Вы уже использовали 7 дней без телеметрии.
@@ -117,7 +117,7 @@ AutoSMM v{h(rt.VERSION)} использует минимальную техни�
 
 def _build_telemetry_refuse_keyboard() -> InlineKeyboardMarkup:
     kb = InlineKeyboardMarkup(row_width=1)
-    if not _telemetry_guest_used():
+    if not telemetry_guest_used():
         kb.add(InlineKeyboardButton("🧪 Попробовать 7 дней без телеметрии", callback_data="asmm:telemetry_guest_7d"))
     kb.add(
         InlineKeyboardButton("✅ Согласиться и продолжить", callback_data="asmm:telemetry_accept"),
@@ -127,10 +127,10 @@ def _build_telemetry_refuse_keyboard() -> InlineKeyboardMarkup:
     return kb
 
 
-def _show_telemetry_gate(chat_id: int, message_id: Optional[int] = None) -> None:
+def show_telemetry_gate(chat_id: int, message_id: int | None = None) -> None:
     """Send or update the telemetry consent/guest gate prompt for the seller chat."""
-    _remember_telemetry_chat_id(chat_id)
-    if _get_telemetry_consent_state() is False:
+    remember_telemetry_chat_id(chat_id)
+    if get_telemetry_consent_state() is False:
         text_value, kb = _build_telemetry_refuse_text(), _build_telemetry_refuse_keyboard()
     else:
         text_value, kb = _build_telemetry_consent_text(rt.STATE.cardinal_instance), _build_telemetry_consent_keyboard()
@@ -143,27 +143,27 @@ def _show_telemetry_gate(chat_id: int, message_id: Optional[int] = None) -> None
 def telemetry_accept_callback(call: types.CallbackQuery) -> None:
     """Persist telemetry consent, open settings, and immediately emit an initial ping."""
     safe_answer_callback(call)
-    _set_telemetry_consent(True)
-    _dispatch_navigation_callback(call, "asmm:return_to_settings")
-    _maybe_send_telemetry_ping(rt.STATE.cardinal_instance, force=True)
+    set_telemetry_consent(True)
+    dispatch_navigation_callback(call, "asmm:return_to_settings")
+    maybe_send_telemetry_ping(rt.STATE.cardinal_instance, force=True)
 
 
 def telemetry_refuse_callback(call: types.CallbackQuery) -> None:
     """Persist refusal choice and offer one-time 7-day guest mode or legacy fallback."""
     safe_answer_callback(call)
-    _set_telemetry_consent(False)
+    set_telemetry_consent(False)
     edit_html_screen(call, _build_telemetry_refuse_text(), _build_telemetry_refuse_keyboard(), clean=True, disable_preview=True)
 
 
 def telemetry_guest_7d_callback(call: types.CallbackQuery) -> None:
     """Activate the one-time 7-day guest pass when eligible."""
     safe_answer_callback(call)
-    if _telemetry_consent_accepted():
-        _dispatch_navigation_callback(call, "asmm:return_to_settings")
+    if telemetry_consent_accepted():
+        dispatch_navigation_callback(call, "asmm:return_to_settings")
         return
     chat_id = getattr(getattr(call, "message", None), "chat", None)
     guest_chat_id = getattr(chat_id, "id", None) if chat_id is not None else None
-    if not _activate_telemetry_guest_7d(chat_id=guest_chat_id):
+    if not activate_telemetry_guest_7d(chat_id=guest_chat_id):
         edit_html_screen(call, _build_telemetry_refuse_text(), _build_telemetry_refuse_keyboard(), clean=True, disable_preview=True)
         return
     text_value = f"""🧪 <b>Гостевой режим включён</b>

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict
+from typing import Any
 
 DEFAULT_VALID_LINKS = [
     "vk.com",
@@ -225,83 +225,71 @@ LEGACY_BUYER_COMMANDS_DEFAULTS = {
 def _normalize_template_for_compare(text_value: Any) -> str:
     return re.sub(r"\s+", " ", str(text_value or "").strip())
 
-def _ensure_config_defaults(cfg: Dict) -> bool:
+_DEFAULT_SERVICE_ENTRY: dict[str, str] = {
+    "api_url": "https://smmway.ru/api/v2",
+    "api_key": "YOUR_API_KEY",
+}
+
+_TOP_LEVEL_DEFAULTS: tuple[tuple[str, Any], ...] = (
+    ("auto_refunds", False),
+    ("fallback_enabled", False),
+    ("allow_buyer_cancel_before_panel_order", False),
+    ("try_panel_cancel_after_funpay_refund", False),
+    ("confirm_link", True),
+    ("notification_chat_id", None),
+)
+
+
+def _ensure_message_templates(messages: dict[str, Any]) -> bool:
     changed = False
+    upgrades = (
+        ("after_payment", LEGACY_AFTER_PAYMENT_DEFAULTS, DEFAULT_AFTER_PAYMENT_TEMPLATE),
+        ("after_confirmation", LEGACY_AFTER_CONFIRMATION_DEFAULTS, DEFAULT_AFTER_CONFIRMATION_TEMPLATE),
+        ("buyer_link_received_confirm", LEGACY_LINK_CONFIRM_DEFAULTS, DEFAULT_LINK_CONFIRM_TEMPLATE),
+        ("after_completed", LEGACY_AFTER_COMPLETED_DEFAULTS, DEFAULT_AFTER_COMPLETED_TEMPLATE),
+        ("buyer_commands", LEGACY_BUYER_COMMANDS_DEFAULTS, DEFAULT_BUYER_COMMANDS_TEMPLATE),
+    )
+    for key, legacy_values, default_value in upgrades:
+        current = messages.get(key)
+        legacy_norm = {_normalize_template_for_compare(item) for item in legacy_values}
+        if (not current or _normalize_template_for_compare(current) in legacy_norm) and current != default_value:
+            messages[key] = default_value
+            changed = True
+    return changed
+
+
+def ensure_config_defaults(cfg: dict) -> bool:
+    """Populate missing config keys and upgrade unmodified legacy message templates."""
     if not isinstance(cfg, dict):
         return False
-
-    def ensure_key(key: str, default_value: Any):
-        nonlocal changed
+    changed = False
+    if "services" not in cfg:
+        cfg["services"] = {"1": dict(_DEFAULT_SERVICE_ENTRY)}
+        changed = True
+    for key, default_value in _TOP_LEVEL_DEFAULTS:
         if key not in cfg:
             cfg[key] = default_value
             changed = True
-
-    ensure_key("services", {
-        "1": {
-            "api_url": "https://smmway.ru/api/v2",
-            "api_key": "YOUR_API_KEY",
-        }
-    })
-    ensure_key("auto_refunds", False)
-    ensure_key("fallback_enabled", False)
-    ensure_key("allow_buyer_cancel_before_panel_order", False)
-    ensure_key("try_panel_cancel_after_funpay_refund", False)
-    ensure_key("confirm_link", True)
-    ensure_key("notification_chat_id", None)
-    ensure_key("lot_mapping", {})
-
+    if "lot_mapping" not in cfg:
+        cfg["lot_mapping"] = {}
+        changed = True
     if not isinstance(cfg.get("services"), dict):
         cfg["services"] = {}
         changed = True
     if not isinstance(cfg.get("lot_mapping"), dict):
         cfg["lot_mapping"] = {}
         changed = True
-
     messages = cfg.get("messages")
     if not isinstance(messages, dict):
         messages = {}
         cfg["messages"] = messages
         changed = True
-
-    current_after_payment = messages.get("after_payment")
-    legacy_norm = {_normalize_template_for_compare(item) for item in LEGACY_AFTER_PAYMENT_DEFAULTS}
-    if not current_after_payment or _normalize_template_for_compare(current_after_payment) in legacy_norm:
-        if messages.get("after_payment") != DEFAULT_AFTER_PAYMENT_TEMPLATE:
-            messages["after_payment"] = DEFAULT_AFTER_PAYMENT_TEMPLATE
-            changed = True
-
-    current_after_confirmation = messages.get("after_confirmation")
-    legacy_confirmation_norm = {_normalize_template_for_compare(item) for item in LEGACY_AFTER_CONFIRMATION_DEFAULTS}
-    if not current_after_confirmation or _normalize_template_for_compare(current_after_confirmation) in legacy_confirmation_norm:
-        if messages.get("after_confirmation") != DEFAULT_AFTER_CONFIRMATION_TEMPLATE:
-            messages["after_confirmation"] = DEFAULT_AFTER_CONFIRMATION_TEMPLATE
-            changed = True
-
-    current_link_confirm = messages.get("buyer_link_received_confirm")
-    legacy_link_norm = {_normalize_template_for_compare(item) for item in LEGACY_LINK_CONFIRM_DEFAULTS}
-    if not current_link_confirm or _normalize_template_for_compare(current_link_confirm) in legacy_link_norm:
-        if messages.get("buyer_link_received_confirm") != DEFAULT_LINK_CONFIRM_TEMPLATE:
-            messages["buyer_link_received_confirm"] = DEFAULT_LINK_CONFIRM_TEMPLATE
-            changed = True
-
-    current_after_completed = messages.get("after_completed")
-    legacy_completed_norm = {_normalize_template_for_compare(item) for item in LEGACY_AFTER_COMPLETED_DEFAULTS}
-    if not current_after_completed or _normalize_template_for_compare(current_after_completed) in legacy_completed_norm:
-        if messages.get("after_completed") != DEFAULT_AFTER_COMPLETED_TEMPLATE:
-            messages["after_completed"] = DEFAULT_AFTER_COMPLETED_TEMPLATE
-            changed = True
-
-    current_buyer_commands = messages.get("buyer_commands")
-    legacy_commands_norm = {_normalize_template_for_compare(item) for item in LEGACY_BUYER_COMMANDS_DEFAULTS}
-    if not current_buyer_commands or _normalize_template_for_compare(current_buyer_commands) in legacy_commands_norm:
-        if messages.get("buyer_commands") != DEFAULT_BUYER_COMMANDS_TEMPLATE:
-            messages["buyer_commands"] = DEFAULT_BUYER_COMMANDS_TEMPLATE
-            changed = True
-
+    if _ensure_message_templates(messages):
+        changed = True
     return changed
 
-def create_default_config() -> Dict:
-    """Создает конфигурацию по умолчанию"""
+def create_default_config() -> dict:
+    """Create default AutoSMM configuration dictionary."""
     return {
         "services": {
             "1": {

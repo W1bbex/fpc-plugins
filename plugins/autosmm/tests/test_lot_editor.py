@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import sys
-import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import runtime as rt
+from src.tg import lot_card as tg_lot_card
 from src.tg import lot_editor as tg_lot_editor
 
 
@@ -30,7 +30,7 @@ def _make_fake_bot(sent_messages=None, sent_markups=None):
     )
 
 
-class LotEditorTests(unittest.TestCase):
+class LotEditorTests:
     def test_lot_editor_clears_fallback_panel_via_snum_zero_prompt(self):
         cfg = {
             "lot_mapping": {
@@ -50,12 +50,13 @@ class LotEditorTests(unittest.TestCase):
             rt.STATE.bot = _make_fake_bot(sent_messages=sent_messages)
             with (
                 mock.patch.object(tg_lot_editor, "load_config", return_value=cfg),
-                mock.patch.object(tg_lot_editor, "save_config"),
+                mock.patch.object(tg_lot_card, "load_config", return_value=cfg),
+                mock.patch.object(tg_lot_editor, "reindex_lots"),
             ):
                 msg0 = SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="0")
                 tg_lot_editor.process_fallback_snum_change(msg0, "lot_1")
-                self.assertIsNone(cfg["lot_mapping"]["lot_1"]["fallback_service_number"])
-                self.assertIsNone(cfg["lot_mapping"]["lot_1"]["fallback_service_id"])
+                assert cfg["lot_mapping"]["lot_1"]["fallback_service_number"] is None
+                assert cfg["lot_mapping"]["lot_1"]["fallback_service_id"] is None
         finally:
             rt.STATE.bot = orig_bot
 
@@ -78,11 +79,12 @@ class LotEditorTests(unittest.TestCase):
             rt.STATE.bot = _make_fake_bot(sent_messages=sent_messages)
             with (
                 mock.patch.object(tg_lot_editor, "load_config", return_value=cfg),
-                mock.patch.object(tg_lot_editor, "save_config"),
+                mock.patch.object(tg_lot_card, "load_config", return_value=cfg),
+                mock.patch.object(tg_lot_editor, "reindex_lots"),
             ):
                 msg_off = SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="отключить")
                 tg_lot_editor.process_fallback_id_change(msg_off, "lot_1")
-                self.assertIsNone(cfg["lot_mapping"]["lot_1"]["fallback_service_id"])
+                assert cfg["lot_mapping"]["lot_1"]["fallback_service_id"] is None
         finally:
             rt.STATE.bot = orig_bot
 
@@ -104,8 +106,8 @@ class LotEditorTests(unittest.TestCase):
         try:
             rt.STATE.bot = _make_fake_bot(sent_messages=sent_messages)
             with (
-                mock.patch.object(tg_lot_editor, "load_config", return_value=cfg),
-                mock.patch.object(tg_lot_editor, "save_config"),
+                mock.patch.object(tg_lot_card, "load_config", return_value=cfg),
+                mock.patch.object(tg_lot_card, "reindex_lots"),
             ):
                 rev = tg_lot_editor.lot_mapping_revision(cfg["lot_mapping"])
                 call = SimpleNamespace(
@@ -115,8 +117,8 @@ class LotEditorTests(unittest.TestCase):
                     id="cb_123",
                 )
                 tg_lot_editor.clear_fallback_callback(call)
-                self.assertIsNone(cfg["lot_mapping"]["lot_1"]["fallback_service_number"])
-                self.assertIsNone(cfg["lot_mapping"]["lot_1"]["fallback_service_id"])
+                assert cfg["lot_mapping"]["lot_1"]["fallback_service_number"] is None
+                assert cfg["lot_mapping"]["lot_1"]["fallback_service_id"] is None
         finally:
             rt.STATE.bot = orig_bot
 
@@ -144,24 +146,24 @@ class LotEditorTests(unittest.TestCase):
         orig_bot = rt.STATE.bot
         try:
             rt.STATE.bot = _make_fake_bot(sent_markups=sent)
-            with mock.patch.object(tg_lot_editor, "load_config", return_value=cfg):
-                tg_lot_editor._show_lot_card(10, "lot_1", message_id=100)
+            with mock.patch.object(tg_lot_card, "load_config", return_value=cfg):
+                tg_lot_editor.show_lot_card(10, "lot_1", message_id=100)
                 kb1 = sent[-1]
                 has_clear_btn1 = any(
                     "asmm:clear_fallback_" in getattr(btn, "callback_data", "")
                     for row in kb1.keyboard
                     for btn in row
                 )
-                self.assertTrue(has_clear_btn1)
+                assert has_clear_btn1
 
-                tg_lot_editor._show_lot_card(10, "lot_2", message_id=101)
+                tg_lot_editor.show_lot_card(10, "lot_2", message_id=101)
                 kb2 = sent[-1]
                 has_clear_btn2 = any(
                     "asmm:clear_fallback_" in getattr(btn, "callback_data", "")
                     for row in kb2.keyboard
                     for btn in row
                 )
-                self.assertFalse(has_clear_btn2)
+                assert not has_clear_btn2
         finally:
             rt.STATE.bot = orig_bot
 
@@ -172,8 +174,8 @@ class LotEditorTests(unittest.TestCase):
         call.message.message_id = 777
 
         with (
-            mock.patch("src.tg.lot_editor.load_config", return_value={"lot_mapping": {}}),
-            mock.patch("src.tg.lot_editor._dispatch_navigation_callback") as mock_dispatch,
+            mock.patch("src.tg.lot_card.load_config", return_value={"lot_mapping": {}}),
+            mock.patch("src.tg.lot_card.dispatch_navigation_callback") as mock_dispatch,
         ):
             tg_lot_editor.clear_fallback_callback(call)
             mock_dispatch.assert_called_once_with(call, "asmm:lot_settings")
@@ -199,9 +201,10 @@ class LotEditorTests(unittest.TestCase):
         try:
             rt.STATE.bot = _make_fake_bot(sent_messages=sent)
             with (
+                mock.patch.object(tg_lot_card, "load_config", return_value=shifted_cfg),
+                mock.patch.object(tg_lot_card, "save_config") as save_mock,
+                mock.patch.object(tg_lot_card, "dispatch_navigation_callback") as nav_mock,
                 mock.patch.object(tg_lot_editor, "load_config", return_value=shifted_cfg),
-                mock.patch.object(tg_lot_editor, "save_config") as save_mock,
-                mock.patch.object(tg_lot_editor, "_dispatch_navigation_callback") as nav_mock,
             ):
                 # 1. cycle_link_fmt with stale revision does not mutate shifted lot
                 fmt_call = SimpleNamespace(
@@ -222,13 +225,13 @@ class LotEditorTests(unittest.TestCase):
                     from_user=SimpleNamespace(id=42),
                 )
                 tg_lot_editor.clear_fallback_callback(clear_call)
-                self.assertEqual(shifted_cfg["lot_mapping"]["lot_1"]["fallback_service_number"], 2)
+                assert shifted_cfg["lot_mapping"]["lot_1"]["fallback_service_number"] == 2
                 save_mock.assert_not_called()
 
                 # 3. change_name initiated before concurrent change is rejected on submit
                 from src.tg import common as tg_common
 
-                tg_common._set_lot_input_state(
+                tg_common.set_lot_input_state(
                     10,
                     "lot_1",
                     "change_name",
@@ -240,12 +243,10 @@ class LotEditorTests(unittest.TestCase):
                     SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="Hijacked Name"),
                     "lot_1",
                 )
-                self.assertEqual(shifted_cfg["lot_mapping"]["lot_1"]["name"], "Lot Two")
+                assert shifted_cfg["lot_mapping"]["lot_1"]["name"] == "Lot Two"
                 save_mock.assert_not_called()
-                self.assertIn("устарела", sent[-1][1])
+                assert "устарела" in sent[-1][1]
         finally:
             rt.STATE.bot = orig_bot
 
 
-if __name__ == "__main__":
-    unittest.main()

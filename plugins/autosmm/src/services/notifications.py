@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any
 
 import requests
 
@@ -13,33 +13,33 @@ if TYPE_CHECKING:
     from cardinal import Cardinal
 
 from .. import runtime as rt
-from ..core.buyer_messages import _render_template, _send_confirmed_chunks
+from ..core.buyer_messages import render_template, send_confirmed_chunks
 from ..core.panel_balances import get_cached_service_balance
 from ..core.panel_errors import (
-    _build_transport_error_balance_note,
-    _sanitize_secret_text,
-    _validate_api_key_for_action,
+    build_transport_error_balance_note,
+    sanitize_secret_text,
+    validate_api_key_for_action,
 )
-from ..core.panel_http import _panel_api_json
+from ..core.panel_http import panel_api_json
 from ..models import get_effective_funpay_status, optional_float, safe_float, safe_int
-from ..storage import db_orders
+from ..storage import db_order_claims, db_orders
 from ..storage.defaults import DEFAULT_AFTER_COMPLETED_TEMPLATE
 from ..storage.storage import get_order_data, load_config, update_order_fields
-from ..tg.common import build_order_url_markup, send_tg_notification
 from .analytics import update_order_charge_and_net
 from .currency import compute_order_profit_rub, convert_to_rub, normalize_currency_code
+from .tg_delivery import build_order_url_markup, send_tg_notification
 
 _build_order_url_markup = build_order_url_markup
 
 logger = logging.getLogger("FPC.autosmm")
 
 
-def _send_admin_order_alert(
+def send_admin_order_alert(
     order_id_funpay: str,
     reason: str,
     action: str,
     title: str = "⚠️ Заказ требует ручной проверки",
-    bot_action: Optional[str] = None,
+    bot_action: str | None = None,
 ) -> bool:
     """Send a manual-intervention alert for an order to the configured admin chat."""
     cfg = load_config()
@@ -62,11 +62,11 @@ def _send_admin_order_alert(
     return send_tg_notification(notification_chat_id, alert_text)
 
 
-def _send_manual_check_alert_once(
-    order_record: Dict,
+def send_manual_check_alert_once(
+    order_record: dict,
     reason: str = "не удалось подтвердить состояние заказа",
     *,
-    state: Optional[rt.AppState] = None,
+    state: rt.AppState | None = None,
 ) -> None:
     """Emit at most one manual-check alert per order record."""
     if not order_record or order_record.get("manual_check_alert_sent", False):
@@ -81,13 +81,13 @@ def _send_manual_check_alert_once(
     if not order_id_funpay:
         return
 
-    claimed, snapshot = db_orders.claim_manual_check_alert(order_id_funpay)
+    claimed, snapshot = db_order_claims.claim_manual_check_alert(order_id_funpay)
     if not claimed:
         if snapshot is not None:
             order_record["manual_check_alert_sent"] = bool(snapshot.get("manual_check_alert_sent", True))
         return
 
-    sent = _send_admin_order_alert(
+    sent = send_admin_order_alert(
         order_id_funpay=order_id_funpay,
         reason=reason,
         bot_action="автоматическая обработка остановлена",
@@ -117,21 +117,21 @@ def _fetch_start_notification_charge(
     api_url: str,
     api_key: str,
     lot_price: float,
-    service_number: Optional[int],
-) -> Tuple[Optional[float], Optional[str], Optional[float], Optional[float], Optional[float]]:
+    service_number: int | None,
+) -> tuple[float | None, str | None, float | None, float | None, float | None]:
     """Query the panel status once after order start to persist charge and RUB profit."""
     if service_number is None:
         return None, None, None, None, None
     try:
-        invalid_key_payload = _validate_api_key_for_action(service_number, "status", api_key)
+        invalid_key_payload = validate_api_key_for_action(service_number, "status", api_key)
         if invalid_key_payload:
             rt.logger.warning(
-                f"{rt.LOGGER_PREFIX} Пропускаю action=status для уведомления о старте заказа "
+                f"{rt.LOGGER_PREFIX} Skipping action=status for order start notification "
                 f"#{order_id_funpay}: {invalid_key_payload['detail']}"
             )
             return None, None, None, None, None
 
-        _status_resp, status_data, _raw_text, invalid_json = _panel_api_json(
+        _status_resp, status_data, _raw_text, invalid_json = panel_api_json(
             api_url,
             {"key": api_key, "action": "status", "order": panel_order_id},
             timeout=10,
@@ -176,7 +176,7 @@ def _fetch_start_notification_charge(
                 fx_rate_to_rub=fx_info["fx_rate_to_rub"],
             )
         except (sqlite3.Error, OSError, ValueError, TypeError):
-            rt.logger.exception(f"Не удалось сохранить charge/chistota для заказа #{order_id_funpay}")
+            rt.logger.exception(f"Failed to save charge/chistota for order #{order_id_funpay}")
         return (
             fx_info["spent"],
             fx_info["currency"],
@@ -186,45 +186,69 @@ def _fetch_start_notification_charge(
         )
     except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
         rt.logger.error(
-            f"Ошибка при получении данных action=status для уведомления о начале заказа #{order_id_funpay}: "
-            f"{_sanitize_secret_text(exc, api_key)}"
+            f"Error fetching action=status data for order start notification #{order_id_funpay}: "
+            f"{sanitize_secret_text(exc, api_key)}"
         )
         return None, None, None, None, None
+
+
+def _format_money_lines(
+    *,
+    lot_price: float,
+    sale_code: str,
+    charge: float | None,
+    norm_cur: str,
+    resolved_spent_rub: float | None,
+    computed_profit: float | None,
+    revenue_rub: float | None,
+) -> list[str]:
+    sale_label = "₽" if sale_code == "RUB" else sale_code
+    lines = [f"💰 FunPay: {_format_alert_money(lot_price)} {sale_label}"]
+    if charge is None:
+        lines.append("💸 Сайт: стоимость уточняется")
+    elif norm_cur == "RUB" or resolved_spent_rub is None:
+        lines.append(f"💸 Сайт: {_format_alert_money(charge)} {norm_cur}")
+    else:
+        lines.append(f"💸 Сайт: {_format_alert_money(charge)} {norm_cur} (~{_format_alert_money(resolved_spent_rub)} ₽)")
+
+    if computed_profit is not None:
+        lines.append(f"📈 Профит: {_format_alert_money(computed_profit)} ₽")
+    elif charge is None:
+        lines.append("📈 Профит: уточняется")
+    elif revenue_rub is None:
+        lines.append(f"Профит: недоступен (нет курса выручки {sale_code})")
+    else:
+        lines.append(f"📈 Профит: недоступен (валюта панели: {norm_cur})")
+    return lines
 
 
 def _format_order_started_text(
     *,
     title: str,
-    info_title: Optional[str],
+    info_title: str | None,
     order_id_funpay: str,
     buyer_username: str,
-    reason: Optional[str],
-    action_text: Optional[str],
+    reason: str | None,
+    action_text: str | None,
     lot_price: float,
-    charge: Optional[float],
+    charge: float | None,
     currency: str,
     real_amount: int,
     order_url: str,
-    spent_rub: Optional[float] = None,
-    net_profit: Optional[float] = None,
+    spent_rub: float | None = None,
+    net_profit: float | None = None,
     sale_currency: Any = "RUB",
 ) -> str:
     norm_cur = normalize_currency_code(currency)
     resolved_spent_rub = spent_rub if charge is not None else None
     if charge is not None and resolved_spent_rub is None:
-        if norm_cur == "RUB":
-            resolved_spent_rub = round(float(charge or 0.0), 4)
-        else:
-            resolved_spent_rub, _rate = convert_to_rub(charge, norm_cur, allow_network=False)
-
+        resolved_spent_rub = round(float(charge or 0.0), 4) if norm_cur == "RUB" else convert_to_rub(charge, norm_cur, allow_network=False)[0]
     sale_code = normalize_currency_code(sale_currency)
     revenue_rub, _ = convert_to_rub(lot_price, sale_code, allow_network=False)
     computed_profit = (
-        net_profit
-        if net_profit is not None
+        net_profit if net_profit is not None
         else (round(revenue_rub - resolved_spent_rub, 2) if revenue_rub is not None and resolved_spent_rub is not None else None)
     )
-
     parts = [title, ""]
     if info_title:
         parts.extend([info_title, ""])
@@ -235,131 +259,98 @@ def _format_order_started_text(
         parts.append(f"Действие: {action_text}")
     if reason or action_text:
         parts.append("")
-    sale_label = "₽" if sale_code == "RUB" else sale_code
-    parts.append(f"💰 FunPay: {_format_alert_money(lot_price)} {sale_label}")
-    if charge is None:
-        parts.append("💸 Сайт: стоимость уточняется")
-    elif norm_cur == "RUB" or resolved_spent_rub is None:
-        parts.append(f"💸 Сайт: {_format_alert_money(charge)} {norm_cur}")
-    else:
-        parts.append(f"💸 Сайт: {_format_alert_money(charge)} {norm_cur} (~{_format_alert_money(resolved_spent_rub)} ₽)")
-
-    if computed_profit is not None:
-        parts.append(f"📈 Профит: {_format_alert_money(computed_profit)} ₽")
-    elif charge is None:
-        parts.append("📈 Профит: уточняется")
-    elif revenue_rub is None:
-        parts.append(f"Профит: недоступен (нет курса выручки {sale_code})")
-    else:
-        parts.append(f"📈 Профит: недоступен (валюта панели: {norm_cur})")
+    parts.extend(
+        _format_money_lines(
+            lot_price=lot_price, sale_code=sale_code, charge=charge, norm_cur=norm_cur,
+            resolved_spent_rub=resolved_spent_rub, computed_profit=computed_profit, revenue_rub=revenue_rub,
+        )
+    )
     parts.extend(["", f"📦 Итоговое количество: {real_amount}", f"🔗 {order_url}"])
     return "\n".join(parts)
 
 
+def _resolve_buyer_username(c: Cardinal, stored_order: dict[str, Any], order_id_funpay: str) -> str:
+    buyer_username = str(stored_order.get("buyer_username") or "").strip()
+    if buyer_username:
+        return buyer_username
+    try:
+        return getattr(c.account.get_order(order_id_funpay), "buyer_username", None) or "—"
+    except Exception as exc:
+        rt.logger.warning(f"Failed fetching buyer_username for order #{order_id_funpay}: {exc}")
+        return "—"
+
+
 def send_order_started_notification(
-    c: "Cardinal",
+    c: Cardinal,
     order_id_funpay: str,
     panel_order_id: int,
     api_url: str,
     api_key: str,
     lot_price: float,
     real_amount: int,
-    service_number: Optional[int] = None,
+    service_number: int | None = None,
     title: str = "🚀 AUTOSMM | Старт заказа",
-    info_title: Optional[str] = None,
-    reason: Optional[str] = None,
-    action_text: Optional[str] = None,
+    info_title: str | None = None,
+    reason: str | None = None,
+    action_text: str | None = None,
 ) -> None:
     """Send an order-start notification with charge and profit breakdown to admin chat."""
-    cfg = load_config()
-    notification_chat_id = cfg.get("notification_chat_id")
+    notification_chat_id = load_config().get("notification_chat_id")
     if not notification_chat_id:
-        rt.logger.warning("Notification chat_id не задан в конфигурации.")
+        rt.logger.warning("notification_chat_id is not configured.")
         return
-
     try:
         charge, currency, spent_rub, _fx_rate, net_profit = _fetch_start_notification_charge(
-            order_id_funpay,
-            panel_order_id,
-            api_url,
-            api_key,
-            lot_price,
-            service_number,
+            order_id_funpay, panel_order_id, api_url, api_key, lot_price, service_number,
         )
     except Exception as fetch_ex:
-        rt.logger.warning(
-            f"Не удалось получить стоимость старта заказа #{order_id_funpay}: {fetch_ex}"
-        )
-        charge, currency, spent_rub, _fx_rate, net_profit = None, None, None, None, None
+        rt.logger.warning(f"Failed fetching start charge for order #{order_id_funpay}: {fetch_ex}")
+        charge, currency, spent_rub, net_profit = None, None, None, None
 
     try:
         stored_order = get_order_data(order_id_funpay) or {}
         stored_spent = stored_order.get("spent")
-        if charge is not None:
-            resolved_charge: Optional[float] = charge
-        elif stored_spent not in (None, "") and safe_float(stored_spent, 0.0) > 0:
-            resolved_charge = safe_float(stored_spent, 0.0)
-        else:
-            resolved_charge = None
-        resolved_currency = normalize_currency_code(currency or stored_order.get("currency", "RUB"))
-        resolved_spent_rub = spent_rub if spent_rub is not None else (stored_order.get("spent_rub") if resolved_charge is not None else None)
-
-        buyer_username = str(stored_order.get("buyer_username") or "").strip()
-        if not buyer_username:
-            try:
-                order_data = c.account.get_order(order_id_funpay)
-                buyer_username = getattr(order_data, "buyer_username", None) or "—"
-            except Exception as exc:
-                rt.logger.warning(f"Не удалось получить buyer_username для заказа #{order_id_funpay}: {exc}")
-                buyer_username = "—"
-
+        resolved_charge = charge if charge is not None else (
+            safe_float(stored_spent, 0.0) if stored_spent not in (None, "") and safe_float(stored_spent, 0.0) > 0 else None
+        )
         order_url = f"https://funpay.com/orders/{order_id_funpay}/"
         notification_text = _format_order_started_text(
-            title=title,
-            info_title=info_title,
-            order_id_funpay=order_id_funpay,
+            title=title, info_title=info_title, order_id_funpay=order_id_funpay,
             sale_currency=stored_order.get("sale_currency"),
-            buyer_username=buyer_username,
-            reason=reason,
-            action_text=action_text,
-            lot_price=lot_price,
-            charge=resolved_charge,
-            currency=resolved_currency,
-            real_amount=real_amount,
-            order_url=order_url,
-            spent_rub=resolved_spent_rub,
+            buyer_username=_resolve_buyer_username(c, stored_order, order_id_funpay),
+            reason=reason, action_text=action_text, lot_price=lot_price, charge=resolved_charge,
+            currency=normalize_currency_code(currency or stored_order.get("currency", "RUB")),
+            real_amount=real_amount, order_url=order_url,
+            spent_rub=spent_rub if spent_rub is not None else (stored_order.get("spent_rub") if resolved_charge is not None else None),
             net_profit=net_profit,
         )
         send_tg_notification(
-            notification_chat_id,
-            notification_text,
-            reply_markup=_build_order_url_markup(order_url),
-            cardinal=c,
+            notification_chat_id, notification_text, reply_markup=_build_order_url_markup(order_url), cardinal=c,
         )
     except Exception as exc:
-        rt.logger.error(f"Ошибка при отправке уведомления о начале заказа: {exc}")
+        rt.logger.error(f"Failed sending order-started notification: {exc}")
 
 
-def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -> bool:
-    """Notify buyer in FunPay chat once a completed order awaits confirmation."""
-    if not order_record:
-        return False
-    if str(order_record.get("status", "") or "").lower() != "completed":
-        return False
+def _completion_notify_eligible(order_record: dict) -> str | None:
+    if not order_record or str(order_record.get("status", "") or "").lower() != "completed":
+        return None
     if bool(order_record.get("completed_notification_sent", False)):
-        return False
-    order_id_funpay = str(order_record.get("order_id") or "").strip()
+        return None
+    return str(order_record.get("order_id") or "").strip() or None
+
+
+def send_completion_notification_if_needed(c: Cardinal, order_record: dict) -> bool:
+    """Notify buyer in FunPay chat once a completed order awaits confirmation."""
+    order_id_funpay = _completion_notify_eligible(order_record)
     if not order_id_funpay:
         return False
 
-    claimed, latest_snapshot = db_orders.claim_completion_notification(order_id_funpay)
+    claimed, latest_snapshot = db_order_claims.claim_completion_notification(order_id_funpay)
     if not claimed:
         if latest_snapshot is not None:
-            order_record["completed_notification_sent"] = bool(
-                latest_snapshot.get("completed_notification_sent", False)
-            )
+            order_record["completed_notification_sent"] = bool(latest_snapshot.get("completed_notification_sent", False))
             rt.logger.info(
-                f"Completion-уведомление пропущено для заказа #{order_id_funpay}: "
+                f"Completion notice skipped for #{order_id_funpay}: "
                 f"funpay_status={get_effective_funpay_status(latest_snapshot)}, "
                 f"sent={order_record['completed_notification_sent']}, "
                 f"notify_state={latest_snapshot.get('completion_notify_state')}"
@@ -370,15 +361,13 @@ def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -
     claim_token = active_record.get("completion_notify_token")
     buyer_chat_id = active_record.get("chat_id")
     if buyer_chat_id in (None, ""):
-        db_orders.release_completion_notification_claim(order_id_funpay, claim_token=claim_token)
+        db_order_claims.release_completion_notification_claim(order_id_funpay, claim_token=claim_token)
         return False
     panel_order_id = active_record.get("id_zakaz")
     try:
-        cfg = load_config()
-        template_text = (cfg.get("messages") or {}).get("after_completed") or DEFAULT_AFTER_COMPLETED_TEMPLATE
-        message = active_record.get("completion_notify_text") or _render_template(
-            template_text,
-            active_record,
+        template_text = (load_config().get("messages") or {}).get("after_completed") or DEFAULT_AFTER_COMPLETED_TEMPLATE
+        message = active_record.get("completion_notify_text") or render_template(
+            template_text, active_record,
             {
                 "order_id_funpay": order_id_funpay,
                 "panel_order_id": panel_order_id,
@@ -387,44 +376,38 @@ def _send_completion_notification_if_needed(c: "Cardinal", order_record: Dict) -
             },
         )
         token_field = "completion_notify_token"
-        if not db_orders.update_claimed_order_fields(order_id_funpay, token_field, claim_token, completion_notify_text=message):
+        if not db_order_claims.update_claimed_order_fields(order_id_funpay, token_field, claim_token, completion_notify_text=message):
             return False
-        _send_confirmed_chunks(
+        send_confirmed_chunks(
             c, buyer_chat_id, message, safe_int(active_record.get("completion_notify_chunks_sent")) or 0,
-            lambda count: db_orders.update_claimed_order_fields(
+            lambda count: db_order_claims.update_claimed_order_fields(
                 order_id_funpay, token_field, claim_token, completion_notify_chunks_sent=count,
                 completion_notify_lease_until=time.time() + db_orders.COMPLETION_NOTIFY_LEASE_SECONDS,
             ),
         )
-        if not db_orders.mark_completion_notification_sent(order_id_funpay, claim_token=claim_token):
+        if not db_order_claims.mark_completion_notification_sent(order_id_funpay, claim_token=claim_token):
             return False
         order_record["completed_notification_sent"] = True
         order_record["completion_notify_state"] = "sent"
-        rt.logger.info(
-            f"Уведомление о завершении отправлено покупателю {buyer_chat_id} (заказ #{panel_order_id})."
-        )
+        rt.logger.info(f"Completion notice sent to buyer {buyer_chat_id} (order #{panel_order_id}).")
         return True
     except Exception as exc:
         try:
-            db_orders.release_completion_notification_claim(order_id_funpay, claim_token=claim_token)
+            db_order_claims.release_completion_notification_claim(order_id_funpay, claim_token=claim_token)
         except Exception as rel_exc:
-            rt.logger.warning(
-                f"Не удалось освободить lease completion-уведомления #{order_id_funpay}: {rel_exc}"
-            )
+            rt.logger.warning(f"Failed releasing completion notice lease #{order_id_funpay}: {rel_exc}")
         order_record["completed_notification_sent"] = False
         order_record["completion_notify_state"] = "pending"
-        rt.logger.error(
-            f"Не удалось отправить уведомление о завершении для заказа #{order_id_funpay}: {exc}"
-        )
+        rt.logger.error(f"Failed sending completion notice for order #{order_id_funpay}: {exc}")
         return False
 
 
-def _send_lot_match_manual_alert(
+def send_lot_match_manual_alert(
     order_id_funpay: Any,
     description: Any,
-    resolve_result: Dict[str, Any],
+    resolve_result: dict[str, Any],
     *,
-    state: Optional[rt.AppState] = None,
+    state: rt.AppState | None = None,
 ) -> bool:
     """Alert admin chat when incoming order description matches zero or multiple lots."""
     target_state = state if state is not None else rt.STATE
@@ -471,7 +454,7 @@ def _send_lot_match_manual_alert(
     return bool(send_tg_notification(notification_chat_id, "\n".join(lines)))
 
 
-def _send_transport_error_after_add_alert(
+def send_transport_error_after_add_alert(
     order_id_funpay: Any,
     service_number: Any,
     service_id: Any,
@@ -479,8 +462,8 @@ def _send_transport_error_after_add_alert(
     link_: str,
     primary_error: Any,
     primary_detail: Any,
-    balance_before: Optional[Dict[str, Any]] = None,
-    balance_after: Optional[Dict[str, Any]] = None,
+    balance_before: dict[str, Any] | None = None,
+    balance_after: dict[str, Any] | None = None,
 ) -> bool:
     """Alert admin chat after a transport error during panel order submission."""
     cfg = load_config()
@@ -488,7 +471,7 @@ def _send_transport_error_after_add_alert(
     if not notification_chat_id:
         return False
 
-    balance_note, _risk_code = _build_transport_error_balance_note(balance_before, balance_after)
+    balance_note, _risk_code = build_transport_error_balance_note(balance_before, balance_after)
     text_ = (
         "⚠️ Заказ требует ручной проверки\n\n"
         f"Заказ FunPay: #{order_id_funpay}\n"

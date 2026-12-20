@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 from .. import runtime as rt
 from ..models import is_order_refundedish as _is_order_refundedish
@@ -23,10 +23,22 @@ from ..storage.storage import (
 from .engine import BUYER_STATE_FAILED, BUYER_STATE_PANEL_CREATED, BUYER_STATE_REFUNDED
 
 
+def submission_is_active(order_id: str) -> bool:
+    """Revalidate the exclusive submission claim after external calls."""
+    order = get_order_data(order_id)
+    return bool(
+        order
+        and order.get("panel_add_submitted")
+        and order.get("status_stop_reason") == "panel_add_in_flight"
+        and order.get("panel_order_id") is None
+        and not _is_order_refundedish(order)
+    )
+
+
 def store_fallback_decision(
     order_id_funpay: str,
-    fallback_used: Optional[bool] = None,
-    fallback_reason: Optional[str] = None,
+    fallback_used: bool | None = None,
+    fallback_reason: str | None = None,
 ) -> None:
     """Persist fallback usage decision when an order record already exists."""
     if not get_order_data(order_id_funpay):
@@ -40,7 +52,7 @@ def store_fallback_decision(
 def mark_fallback_blocked_state(
     order_id_funpay: str,
     primary_error: Any,
-    fallback_reason: Optional[str],
+    fallback_reason: str | None,
 ) -> None:
     """Persist fallback block reason and stop reason before initiating refund/manual flow."""
     if fallback_reason is not None:
@@ -56,7 +68,7 @@ def mark_fallback_blocked_state(
 def record_fallback_attempt(
     order_id_funpay: str,
     fallback_service_number: int,
-    fallback_reason: Optional[str],
+    fallback_reason: str | None,
 ) -> None:
     """Persist metadata before submitting an order to the fallback panel."""
     update_order_fields(
@@ -69,7 +81,7 @@ def record_fallback_attempt(
 
 def mark_fallback_rejected_state(
     order_id_funpay: str,
-    fallback_reason: Optional[str],
+    fallback_reason: str | None,
 ) -> None:
     """Persist fallback rejection status after the fallback panel also declined the order."""
     store_fallback_decision(order_id_funpay, fallback_used=False, fallback_reason=fallback_reason)
@@ -81,7 +93,7 @@ def mark_fallback_rejected_state(
     )
 
 
-def _resolve_target_panel_binding(service_number: Any, panel_uid: Optional[str]) -> Tuple[int, Optional[str], bool]:
+def _resolve_target_panel_binding(service_number: Any, panel_uid: str | None) -> tuple[int, str | None, bool]:
     clean_uid = str(panel_uid or "").strip() or None
     parsed_num = _safe_int(service_number)
     fallback_num = parsed_num if parsed_num is not None and parsed_num > 0 else 1
@@ -102,8 +114,8 @@ def persist_created_order_records(
     service_number: int,
     lot_price: float,
     fallback_used: bool,
-    fallback_reason: Optional[str],
-    panel_uid: Optional[str] = None,
+    fallback_reason: str | None,
+    panel_uid: str | None = None,
 ) -> None:
     """Atomically store a newly created panel order while preserving existing refund status."""
     with CONFIG_LOCK, ORDERS_LOCK, order_transaction() as conn:
@@ -127,7 +139,7 @@ def persist_created_order_records(
             resolved_flow_state = BUYER_STATE_PANEL_CREATED
             resolved_stop_reason = None
 
-        extra_upsert: Dict[str, Any] = {}
+        extra_upsert: dict[str, Any] = {}
         if clean_panel_uid:
             extra_upsert["panel_uid"] = clean_panel_uid
         upsert_order_data(
@@ -145,7 +157,7 @@ def persist_created_order_records(
             conn=conn,
             **extra_upsert,
         )
-        update_kwargs: Dict[str, Any] = {
+        update_kwargs: dict[str, Any] = {
             "buyer_flow_state": resolved_flow_state,
             "panel_order_id": panel_order_id,
             "panel_status": resolved_panel_status,
@@ -172,8 +184,8 @@ def mark_persist_failure_state(
     link_: str,
     exc: Exception,
     *,
-    panel_uid: Optional[str] = None,
-    app_state: Optional[rt.AppState] = None,
+    panel_uid: str | None = None,
+    app_state: rt.AppState | None = None,
 ) -> None:
     """Clear in-memory waiting state and lock the order into manual_check after DB persist failure."""
     target_state = app_state if app_state is not None else rt.STATE
@@ -182,7 +194,7 @@ def mark_persist_failure_state(
     try:
         with CONFIG_LOCK, ORDERS_LOCK:
             resolved_service_number, clean_panel_uid, _ = _resolve_target_panel_binding(service_number, panel_uid)
-            update_kwargs: Dict[str, Any] = {
+            update_kwargs: dict[str, Any] = {
                 "service_number": int(resolved_service_number or 1),
                 "status": "unknown",
                 "buyer_flow_state": BUYER_STATE_FAILED,
@@ -196,9 +208,12 @@ def mark_persist_failure_state(
             }
             if clean_panel_uid:
                 update_kwargs["panel_uid"] = clean_panel_uid
+            current = get_order_data(order_id_str)
+            if current and _is_order_refundedish(current):
+                update_kwargs = {"candidate_panel_order_id": panel_order_id, "updated_at": rt.now_str()}
             update_order_fields(order_id_str, **update_kwargs)
     except Exception as inner_ex:
-        rt.logger.error(f"Не удалось обновить статус persist_failed_after_add для #{order_id_str}: {inner_ex}")
+        rt.logger.error(f"Failed to update persist_failed_after_add status for #{order_id_str}: {inner_ex}")
 
 
 def mark_transport_error_state(
@@ -211,19 +226,21 @@ def mark_transport_error_state(
     primary_error: Any,
     lot_price: Any = 0,
     lot_title: str = "",
-    fallback_reason: Optional[str] = None,
+    fallback_reason: str | None = None,
     *,
-    panel_uid: Optional[str] = None,
-    app_state: Optional[rt.AppState] = None,
+    panel_uid: str | None = None,
+    app_state: rt.AppState | None = None,
 ) -> None:
     """Ensure an order record exists and mark it manual_check after an ambiguous add error."""
     target_state = app_state if app_state is not None else rt.STATE
     with CONFIG_LOCK, ORDERS_LOCK:
         resolved_service_number, clean_panel_uid, _ = _resolve_target_panel_binding(service_number, panel_uid)
         order_record = get_order_data(order_id_str)
+        if order_record and _is_order_refundedish(order_record):
+            return
         if not order_record:
             try:
-                seed_fields: Dict[str, Any] = {
+                seed_fields: dict[str, Any] = {
                     "chat_id": _normalize_chat_id(buyer_chat_id),
                     "lot_title": lot_title or "—",
                     "service_id": int(service_id or 0),
@@ -239,9 +256,9 @@ def mark_transport_error_state(
                     seed_fields=seed_fields,
                 )
             except Exception as ex:
-                rt.logger.warning(f"Не удалось создать минимальную запись manual-check для заказа #{order_id_str}: {ex}")
+                rt.logger.warning(f"Failed to create minimal manual-check record for order #{order_id_str}: {ex}")
 
-        update_kwargs: Dict[str, Any] = {
+        update_kwargs: dict[str, Any] = {
             "service_number": int(resolved_service_number or 1),
             "status": "unknown",
             "buyer_flow_state": BUYER_STATE_FAILED,

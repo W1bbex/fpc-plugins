@@ -4,18 +4,40 @@ from __future__ import annotations
 
 import logging
 import math
-import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
 from decimal import Decimal
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
+from typing import Any
 
 import requests
 
 from .. import runtime as rt
-from ..models import optional_decimal, safe_float
-from ..storage.storage import STATE_LOCK, _load_autosmm_state, load_config, update_state_fields
+from ..models import safe_float
+from ..storage.storage import (
+    load_config,
+)
+from .fx_cache import (
+    FX_STATE_KEY as FX_STATE_KEY,
+)
+from .fx_cache import (
+    FxRateQuote as FxRateQuote,
+)
+from .fx_cache import (
+    InFlightRefresh as _InFlightRefresh,
+)
+from .fx_cache import (
+    load_manual_overrides as _load_manual_overrides,
+)
+from .fx_cache import (
+    load_persisted_fx_cache as _load_persisted_fx_cache,
+)
+from .fx_cache import (
+    parse_persisted_rates as _parse_persisted_rates,
+)
+from .fx_cache import (
+    save_persisted_fx_cache as _save_persisted_fx_cache,
+)
 from .fx_providers import (
     DEFAULT_FX_PROVIDERS,
     FxProvider,
@@ -25,96 +47,10 @@ from .fx_providers import (
 
 logger = logging.getLogger("FPC.autosmm")
 
-FX_STATE_KEY = "fx_rates_cache_v1"
 DEFAULT_FX_CACHE_TTL_SECONDS = 12 * 3600
 DEFAULT_FX_MAX_STALE_SECONDS = 7 * 24 * 3600
 FX_REFRESH_WAIT_TIMEOUT_SECONDS = 5.0
 FX_NEGATIVE_CACHE_TTL_SECONDS = 60.0
-
-
-@dataclass(frozen=True, slots=True)
-class FxRateQuote:
-    """Resolved FX quote to RUB along with freshness metadata."""
-
-    rate: Decimal
-    is_stale: bool = False
-    fetched_at: Optional[float] = None
-    source: str = ""
-
-
-class _InFlightRefresh:
-    """Singleflight coordination token for a concurrent FX rate refresh."""
-
-    def __init__(self, generation: int) -> None:
-        self.generation = generation
-        self.done = threading.Event()
-        self.rates: Optional[Dict[str, Decimal]] = None
-        self.fetched_at: Optional[float] = None
-        self.source: str = ""
-
-
-def _load_persisted_fx_cache() -> Dict[str, Any]:
-    try:
-        state = _load_autosmm_state()
-        entry = state.get(FX_STATE_KEY)
-        if isinstance(entry, dict) and isinstance(entry.get("rates"), dict):
-            return entry
-    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
-        logger.debug(f"Не удалось прочитать кэш курсов из kv_state: {exc}")
-    return {}
-
-
-def _save_persisted_fx_cache(
-    fetched_at: float,
-    source: str,
-    rates: Mapping[str, Decimal],
-    *,
-    db_path: Optional[str] = None,
-) -> None:
-    serialized_rates: Dict[str, str] = {}
-    for code, rate_val in rates.items():
-        parsed = optional_decimal(rate_val)
-        if parsed is not None and parsed > 0:
-            serialized_rates[str(code)] = str(parsed)
-    payload = {
-        "fetched_at": float(fetched_at),
-        "source": str(source),
-        "rates": serialized_rates,
-    }
-    try:
-        updates: Dict[str, Any] = {FX_STATE_KEY: payload}
-        with STATE_LOCK:
-            update_state_fields(db_path=db_path, **updates)
-    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
-        logger.debug(f"Не удалось сохранить кэш курсов в kv_state: {exc}")
-
-
-def _parse_persisted_rates(raw_rates_obj: Any) -> Dict[str, Decimal]:
-    raw_disk_rates: Dict[str, Any] = raw_rates_obj if isinstance(raw_rates_obj, dict) else {}
-    parsed_rates: Dict[str, Decimal] = {}
-    for code, raw_val in raw_disk_rates.items():
-        parsed = optional_decimal(raw_val)
-        if parsed is not None and parsed > 0:
-            parsed_rates[normalize_currency_code(code)] = parsed
-    parsed_rates["RUB"] = Decimal("1")
-    return parsed_rates
-
-
-def _load_manual_overrides(config_loader: Callable[[], Mapping[str, Any]]) -> Dict[str, Decimal]:
-    try:
-        cfg = config_loader() or {}
-    except (OSError, ValueError, TypeError) as exc:
-        logger.debug(f"Не удалось прочитать fx_rates из конфига: {exc}")
-        return {}
-    fx_map = cfg.get("fx_rates") if isinstance(cfg, Mapping) else None
-    if not isinstance(fx_map, Mapping):
-        return {}
-    overrides: Dict[str, Decimal] = {}
-    for raw_key, raw_val in fx_map.items():
-        parsed = optional_decimal(raw_val)
-        if parsed is not None and parsed > 0:
-            overrides[normalize_currency_code(raw_key)] = parsed
-    return overrides
 
 
 class FxRateService:
@@ -124,14 +60,14 @@ class FxRateService:
         self,
         *,
         ttl_seconds: int = DEFAULT_FX_CACHE_TTL_SECONDS,
-        max_stale_seconds: Optional[int] = DEFAULT_FX_MAX_STALE_SECONDS,
+        max_stale_seconds: int | None = DEFAULT_FX_MAX_STALE_SECONDS,
         negative_cache_ttl: float = FX_NEGATIVE_CACHE_TTL_SECONDS,
         wait_timeout: float = FX_REFRESH_WAIT_TIMEOUT_SECONDS,
         wall_clock: Callable[[], float] = time.time,
         mono_clock: Callable[[], float] = time.monotonic,
-        persisted_loader: Callable[[], Dict[str, Any]] = _load_persisted_fx_cache,
+        persisted_loader: Callable[[], dict[str, Any]] = _load_persisted_fx_cache,
         persisted_saver: Callable[..., None] = _save_persisted_fx_cache,
-        providers: Tuple[FxProvider, ...] = DEFAULT_FX_PROVIDERS,
+        providers: tuple[FxProvider, ...] = DEFAULT_FX_PROVIDERS,
     ) -> None:
         self._ttl_seconds = int(ttl_seconds)
         self._max_stale_seconds = int(max_stale_seconds) if max_stale_seconds is not None else None
@@ -145,10 +81,10 @@ class FxRateService:
 
         self._memory_lock = threading.RLock()
         self._refresh_lock = threading.RLock()
-        self._last_refresh_failed_mono: Optional[float] = None
-        self._in_flight_refresh: Optional[_InFlightRefresh] = None
+        self._last_refresh_failed_mono: float | None = None
+        self._in_flight_refresh: _InFlightRefresh | None = None
         self._cache_generation: int = 0
-        self._memory_cache: Dict[str, Any] = {
+        self._memory_cache: dict[str, Any] = {
             "fetched_at": 0.0,
             "cached_mono": None,
             "source": "",
@@ -158,9 +94,9 @@ class FxRateService:
     def _resolve_clocks(
         self,
         *,
-        now_ts: Optional[float],
-        mono_now: Optional[float],
-    ) -> Tuple[float, float, bool]:
+        now_ts: float | None,
+        mono_now: float | None,
+    ) -> tuple[float, float, bool]:
         """Return `(wall_ts, mono_ts, use_explicit_wall_for_memory)`."""
         if now_ts is not None:
             wall_ts = float(now_ts)
@@ -172,17 +108,17 @@ class FxRateService:
 
     @staticmethod
     def _evaluate_snapshot(
-        rates: Dict[str, Decimal],
+        rates: dict[str, Decimal],
         fetched_at: float,
-        cached_mono: Optional[float],
+        cached_mono: float | None,
         source: str,
         *,
         wall_ts: float,
         mono_ts: float,
         use_explicit_wall: bool,
         ttl: int,
-        max_stale: Optional[int],
-    ) -> Tuple[Dict[str, Decimal], bool, Optional[float], str]:
+        max_stale: int | None,
+    ) -> tuple[dict[str, Decimal], bool, float | None, str]:
         if fetched_at <= 0.0 or not math.isfinite(fetched_at) or len(rates) <= 1:
             return {"RUB": Decimal("1")}, False, None, ""
         if not use_explicit_wall and cached_mono is not None:
@@ -203,9 +139,9 @@ class FxRateService:
         wall_ts: float,
         mono_ts: float,
         use_explicit_wall: bool,
-        ttl_seconds: Optional[int] = None,
-        max_stale_seconds: Optional[int] = None,
-    ) -> Tuple[Dict[str, Decimal], bool, Optional[float], str]:
+        ttl_seconds: int | None = None,
+        max_stale_seconds: int | None = None,
+    ) -> tuple[dict[str, Decimal], bool, float | None, str]:
         ttl = self._ttl_seconds if ttl_seconds is None else int(ttl_seconds)
         max_stale = self._max_stale_seconds if max_stale_seconds is None else int(max_stale_seconds)
 
@@ -263,7 +199,7 @@ class FxRateService:
                 max_stale=max_stale,
             )
 
-    def _claim_or_join_refresh(self, mono_ts: float) -> Tuple[Optional[_InFlightRefresh], bool]:
+    def _claim_or_join_refresh(self, mono_ts: float) -> tuple[_InFlightRefresh | None, bool]:
         with self._refresh_lock:
             if self._in_flight_refresh is not None:
                 return self._in_flight_refresh, False
@@ -280,8 +216,8 @@ class FxRateService:
         flight: _InFlightRefresh,
         wall_ts: float,
         mono_ts: float,
-        source_name: Optional[str],
-        rates: Optional[Dict[str, Decimal]],
+        source_name: str | None,
+        rates: dict[str, Decimal] | None,
     ) -> None:
         with self._refresh_lock:
             if flight.generation == self._cache_generation:
@@ -310,10 +246,10 @@ class FxRateService:
         wall_ts: float,
         mono_ts: float,
         getter: Callable[..., Any],
-        db_path: Optional[str],
-    ) -> Optional[Dict[str, Decimal]]:
-        source_name: Optional[str] = None
-        rates: Optional[Dict[str, Decimal]] = None
+        db_path: str | None,
+    ) -> dict[str, Decimal] | None:
+        source_name: str | None = None
+        rates: dict[str, Decimal] | None = None
         try:
             source_name, rates = fetch_rates_from_providers(getter, providers=self._providers)
             if rates is not None and source_name is not None:
@@ -321,7 +257,7 @@ class FxRateService:
                     is_current = flight.generation == self._cache_generation
                 if is_current:
                     self._persisted_saver(wall_ts, source_name, rates, db_path=db_path)
-                logger.debug(f"FX курсы обновлены из {source_name}: валют={len(rates)}")
+                logger.debug(f"FX rates updated from {source_name}: currencies={len(rates)}")
         finally:
             self._finalize_refresh(flight, wall_ts, mono_ts, source_name, rates)
         return dict(flight.rates) if flight.rates else None
@@ -331,8 +267,8 @@ class FxRateService:
         wall_ts: float,
         mono_ts: float,
         getter: Callable[..., Any],
-        db_path: Optional[str],
-    ) -> Optional[_InFlightRefresh]:
+        db_path: str | None,
+    ) -> _InFlightRefresh | None:
         flight, is_leader = self._claim_or_join_refresh(mono_ts)
         if flight is None or not is_leader:
             return flight
@@ -347,7 +283,7 @@ class FxRateService:
             thread.start()
         except (RuntimeError, OSError) as exc:
             self._finalize_refresh(flight, wall_ts, mono_ts, None, None)
-            logger.warning(f"Не удалось запустить поток обновления FX курсов: {exc}")
+            logger.warning(f"Failed to start FX rate refresh thread: {exc}")
             return None
         except BaseException:
             self._finalize_refresh(flight, wall_ts, mono_ts, None, None)
@@ -357,11 +293,11 @@ class FxRateService:
     def refresh_rates(
         self,
         *,
-        now_ts: Optional[float] = None,
-        mono_now: Optional[float] = None,
-        http_get: Optional[Callable[..., Any]] = None,
-        wait_timeout: Optional[float] = None,
-    ) -> Optional[Dict[str, Decimal]]:
+        now_ts: float | None = None,
+        mono_now: float | None = None,
+        http_get: Callable[..., Any] | None = None,
+        wait_timeout: float | None = None,
+    ) -> dict[str, Decimal] | None:
         """Synchronously fetch fresh RUB exchange rates (joining any active singleflight)."""
         getter = http_get or requests.get
         wall_ts, mono_ts, _ = self._resolve_clocks(now_ts=now_ts, mono_now=mono_now)
@@ -393,12 +329,12 @@ class FxRateService:
 
     @staticmethod
     def _fill_quotes(
-        quotes: Dict[str, Optional[FxRateQuote]],
+        quotes: dict[str, FxRateQuote | None],
         codes: Iterable[str],
         rates: Mapping[str, Decimal],
         *,
         is_stale: bool,
-        fetched_at: Optional[float],
+        fetched_at: float | None,
         source: str,
     ) -> None:
         for code in codes:
@@ -417,17 +353,17 @@ class FxRateService:
         currencies: Iterable[Any],
         *,
         allow_network: bool = True,
-        now_ts: Optional[float] = None,
-        mono_now: Optional[float] = None,
-        ttl_seconds: Optional[int] = None,
-        max_stale_seconds: Optional[int] = None,
-        http_get: Optional[Callable[..., Any]] = None,
+        now_ts: float | None = None,
+        mono_now: float | None = None,
+        ttl_seconds: int | None = None,
+        max_stale_seconds: int | None = None,
+        http_get: Callable[..., Any] | None = None,
         config_loader: Callable[[], Mapping[str, Any]] = load_config,
-        wait_timeout: Optional[float] = None,
-    ) -> Dict[str, Optional[FxRateQuote]]:
+        wait_timeout: float | None = None,
+    ) -> dict[str, FxRateQuote | None]:
         """Resolve quotes for all requested currencies from a single consistent FX snapshot."""
         codes = {normalize_currency_code(item) for item in currencies}
-        quotes: Dict[str, Optional[FxRateQuote]] = {}
+        quotes: dict[str, FxRateQuote | None] = {}
         if "RUB" in codes:
             quotes["RUB"] = FxRateQuote(rate=Decimal("1"), is_stale=False, fetched_at=None, source="identity")
 
@@ -488,14 +424,14 @@ class FxRateService:
         currency: Any,
         *,
         allow_network: bool = True,
-        now_ts: Optional[float] = None,
-        mono_now: Optional[float] = None,
-        ttl_seconds: Optional[int] = None,
-        max_stale_seconds: Optional[int] = None,
-        http_get: Optional[Callable[..., Any]] = None,
+        now_ts: float | None = None,
+        mono_now: float | None = None,
+        ttl_seconds: int | None = None,
+        max_stale_seconds: int | None = None,
+        http_get: Callable[..., Any] | None = None,
         config_loader: Callable[[], Mapping[str, Any]] = load_config,
-        wait_timeout: Optional[float] = None,
-    ) -> Optional[FxRateQuote]:
+        wait_timeout: float | None = None,
+    ) -> FxRateQuote | None:
         """Resolve a single currency quote to RUB."""
         code = normalize_currency_code(currency)
         quotes = self.resolve_quotes(

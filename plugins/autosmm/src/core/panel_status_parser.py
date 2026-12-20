@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from ..models import safe_int as _safe_int
-from .panel_errors import _map_panel_status_from_text, _stringify_for_matching
+from .panel_errors import map_panel_status_from_text, stringify_for_matching
 
 
-def _extract_order_id_from_obj(obj: Any) -> Optional[int]:
+def extract_order_id_from_obj(obj: Any) -> int | None:
     if isinstance(obj, dict):
         for key in ("order", "id", "order_id"):
             order_id = _safe_int(obj.get(key))
@@ -17,7 +17,7 @@ def _extract_order_id_from_obj(obj: Any) -> Optional[int]:
     return None
 
 
-def _normalize_runtime_status(status_value: Any) -> str:
+def normalize_runtime_status(status_value: Any) -> str:
     haystack = str(status_value or "").strip().lower()
     if not haystack:
         return "unknown"
@@ -34,7 +34,7 @@ def _normalize_runtime_status(status_value: Any) -> str:
     return "unknown"
 
 
-def _is_incorrect_order_id_text(value: Any) -> bool:
+def is_incorrect_order_id_text(value: Any) -> bool:
     haystack = str(value or "").strip().lower()
     if not haystack:
         return False
@@ -48,58 +48,52 @@ def _is_incorrect_order_id_text(value: Any) -> bool:
     ])
 
 
-def _build_status_result_from_entry(entry: Any) -> Dict:
-    text_ = _stringify_for_matching(entry).strip()
+_PANEL_KNOWN_ERROR_CODES = (
+    "rate_limited",
+    "unsupported_action",
+    "service_inactive",
+    "insufficient_funds",
+    "user_inactive",
+)
 
-    if _is_incorrect_order_id_text(text_):
-        return {
-            "ok": False,
-            "error": "incorrect_order_id",
-            "detail": text_ or "Incorrect order ID",
-            "raw": entry,
-        }
+_TRANSIENT_ENTRY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("timeout", ("timeout", "timed out")),
+    ("network_error", ("network_error", "connection", "temporarily unavailable")),
+    ("http_error", ("http_error", "bad gateway", "service unavailable", "gateway timeout")),
+    ("invalid_json", ("invalid_json",)),
+)
 
-    mapped_error = _map_panel_status_from_text(text_)
-    if mapped_error in (
-        "rate_limited",
-        "unsupported_action",
-        "service_inactive",
-        "insufficient_funds",
-        "user_inactive",
-    ):
-        return {
-            "ok": False,
-            "error": mapped_error,
-            "detail": text_ or mapped_error,
-            "raw": entry,
-        }
 
-    if isinstance(entry, dict) and entry.get("status") is None and entry.get("error") is not None:
-        err_haystack = _stringify_for_matching(entry.get("error")).strip().lower()
-        transient_error: Optional[str] = None
-        if any(tok in err_haystack for tok in ("timeout", "timed out")):
-            transient_error = "timeout"
-        elif any(tok in err_haystack for tok in ("network_error", "connection", "temporarily unavailable")):
-            transient_error = "network_error"
-        elif any(tok in err_haystack for tok in ("http_error", "bad gateway", "service unavailable", "gateway timeout")):
-            transient_error = "http_error"
-        elif "invalid_json" in err_haystack:
-            transient_error = "invalid_json"
-        if transient_error is not None:
-            return {
-                "ok": False,
-                "error": transient_error,
-                "detail": text_ or transient_error,
-                "raw": entry,
-            }
+def _classify_transient_entry_error(entry: dict[str, Any]) -> str | None:
+    if entry.get("status") is not None or entry.get("error") is None:
+        return None
+    err_haystack = stringify_for_matching(entry.get("error")).strip().lower()
+    for error_code, tokens in _TRANSIENT_ENTRY_RULES:
+        if any(tok in err_haystack for tok in tokens):
+            return error_code
+    return None
+
+
+def build_status_result_from_entry(entry: Any) -> dict:
+    """Normalize a single panel status response entry into a canonical status result dict."""
+    text_ = stringify_for_matching(entry).strip()
+    if is_incorrect_order_id_text(text_):
+        return {"ok": False, "error": "incorrect_order_id", "detail": text_ or "Incorrect order ID", "raw": entry}
+
+    mapped_error = map_panel_status_from_text(text_)
+    if mapped_error in _PANEL_KNOWN_ERROR_CODES:
+        return {"ok": False, "error": mapped_error, "detail": text_ or mapped_error, "raw": entry}
 
     if isinstance(entry, dict):
+        transient = _classify_transient_entry_error(entry)
+        if transient is not None:
+            return {"ok": False, "error": transient, "detail": text_ or transient, "raw": entry}
         status_value = entry.get("status")
         if status_value is not None:
             raw_charge = entry.get("charge")
             return {
                 "ok": True,
-                "status": _normalize_runtime_status(status_value),
+                "status": normalize_runtime_status(status_value),
                 "charge": None if raw_charge in (None, "") else raw_charge,
                 "currency": entry.get("currency"),
                 "remains": entry.get("remains"),
@@ -108,52 +102,32 @@ def _build_status_result_from_entry(entry: Any) -> Dict:
             }
 
     if isinstance(entry, str):
-        norm_status = _normalize_runtime_status(entry)
+        norm_status = normalize_runtime_status(entry)
         if norm_status != "unknown":
-            return {
-                "ok": True,
-                "status": norm_status,
-                "charge": None,
-                "currency": None,
-                "raw": entry,
-            }
+            return {"ok": True, "status": norm_status, "charge": None, "currency": None, "raw": entry}
 
-    return {
-        "ok": False,
-        "error": "unknown",
-        "detail": text_ or "Не удалось подтвердить состояние заказа.",
-        "raw": entry,
-    }
+    return {"ok": False, "error": "unknown", "detail": text_ or "Не удалось подтвердить состояние заказа.", "raw": entry}
 
 
-def _extract_batch_status_entries(payload: Any, order_ids: List[int]) -> Dict[str, Any]:
+def _collect_entries_by_order_id(items: Any, expected_ids: set[str]) -> dict[str, Any]:
+    mapped: dict[str, Any] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        order_id = extract_order_id_from_obj(item)
+        if order_id is not None and str(order_id) in expected_ids:
+            mapped[str(order_id)] = item
+    return mapped
+
+
+def extract_batch_status_entries(payload: Any, order_ids: list[int]) -> dict[str, Any]:
+    """Index a batch status response by expected panel order IDs."""
     expected_ids = {str(order_id) for order_id in order_ids}
-
     if isinstance(payload, dict):
         nested = payload.get("orders")
-        if isinstance(nested, dict):
-            payload = nested
-
-        direct = {str(k): v for k, v in payload.items() if str(k) in expected_ids}
-        if direct:
-            return direct
-
-        mapped: Dict[str, Any] = {}
-        for value in payload.values():
-            if isinstance(value, dict):
-                order_id = _extract_order_id_from_obj(value)
-                if order_id is not None and str(order_id) in expected_ids:
-                    mapped[str(order_id)] = value
-        return mapped
-
+        target = nested if isinstance(nested, dict) else payload
+        direct = {str(k): v for k, v in target.items() if str(k) in expected_ids}
+        return direct or _collect_entries_by_order_id(target.values(), expected_ids)
     if isinstance(payload, list):
-        mapped = {}
-        for item in payload:
-            if not isinstance(item, dict):
-                continue
-            order_id = _extract_order_id_from_obj(item)
-            if order_id is not None and str(order_id) in expected_ids:
-                mapped[str(order_id)] = item
-        return mapped
-
+        return _collect_entries_by_order_id(payload, expected_ids)
     return {}

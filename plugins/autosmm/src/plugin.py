@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, List, Tuple
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
 from telebot import types
 
 from . import runtime as rt
-from .core.buyer_recovery import _recover_buyer_flow_runtime
+from .core.buyer_recovery import recover_buyer_flow_runtime
 from .core.funpay_events import (
     auto_smm_handler,
     reconcile_missed_funpay_orders,
@@ -25,13 +26,12 @@ from .core.funpay_events import (
 from .core.orders import start_order_checking, sync_status_seq_floor
 from .services.telemetry import (
     TELEMETRY_SECURITY_URL,
-    _maybe_notify_telemetry_guest_expiring,
-    _telemetry_gate_allows_menu,
+    maybe_notify_telemetry_guest_expiring,
 )
+from .storage.migrations import migrate_autosmm_files_from_legacy_if_needed
 from .storage.storage import (
     CONFIG_LOCK,
     load_config,
-    migrate_autosmm_files_from_legacy_if_needed,
 )
 from .tg.analytics import (
     analytics_less,
@@ -41,13 +41,12 @@ from .tg.analytics import (
 )
 from .tg.common import (
     STATE_RESTORE_BACKUP,
-    _is_authorized_tg_user,
     h,
+    is_authorized_tg_user,
     ui_input_back_callback,
     ui_input_cancel_callback,
 )
 from .tg.files import (
-    _send_log_file_async,
     autosmm_cleanup_menu,
     export_errors,
     files_menu_callback,
@@ -61,6 +60,7 @@ from .tg.files import (
     inbox_requeue_all_callback,
     restore_backup_prompt,
     send_dead_letter_notification,
+    send_log_file_async,
 )
 from .tg.lot_editor import (
     add_new_lot,
@@ -101,6 +101,7 @@ from .tg.panels import (
     edit_apiurl,
     refresh_api_balances_callback,
 )
+from .tg.routes import register_telegram_routes
 from .tg.settings import (
     add_website_prompt,
     allowed_websites_page_callback,
@@ -128,7 +129,6 @@ from .tg.settings import (
     use_current_chat_for_notifications,
 )
 from .tg.telemetry import (
-    _show_telemetry_gate,
     build_telemetry_guest_warning_markup,
     telemetry_accept_callback,
     telemetry_guest_7d_callback,
@@ -209,7 +209,7 @@ def _start_background_threads(c_: Cardinal) -> None:
         )
 
     def _check_telemetry(c: Any) -> Any:
-        return _maybe_notify_telemetry_guest_expiring(
+        return maybe_notify_telemetry_guest_expiring(
             c,
             warning_markup_fn=lambda: build_telemetry_guest_warning_markup(TELEMETRY_SECURITY_URL),
         )
@@ -229,7 +229,7 @@ def _start_background_threads(c_: Cardinal) -> None:
     start_event_workers(dead_letter_notify_fn=send_dead_letter_notification)
 
 
-_EXACT_CALLBACK_ROUTES: List[Tuple[str, Callable[[types.CallbackQuery], Any]]] = [
+_EXACT_CALLBACK_ROUTES: list[tuple[str, Callable[[types.CallbackQuery], Any]]] = [
     ("asmm:manage_websites", manage_websites),
     ("asmm:show_allowed_websites_list", show_allowed_websites_list),
     ("asmm:add_website", add_website_prompt),
@@ -286,7 +286,7 @@ _EXACT_CALLBACK_ROUTES: List[Tuple[str, Callable[[types.CallbackQuery], Any]]] =
     ("asmm:reset_message_texts_confirm", reset_message_texts_confirm),
 ]
 
-_PREFIX_CALLBACK_ROUTES: List[Tuple[str, Callable[[types.CallbackQuery], Any]]] = [
+_PREFIX_CALLBACK_ROUTES: list[tuple[str, Callable[[types.CallbackQuery], Any]]] = [
     ("asmm:clear_fallback_", clear_fallback_callback),
     ("asmm:change_fallback_snum_", change_fallback_snum_prompt),
     ("asmm:change_fallback_id_", change_fallback_id_prompt),
@@ -327,107 +327,34 @@ _TELEMETRY_ALLOWED_CALLBACKS = {
 }
 
 
-def _make_exact_cb_filter(target: str) -> Callable[[types.CallbackQuery], bool]:
-    def _matches(call: types.CallbackQuery) -> bool:
-        data = getattr(call, "data", None)
-        return isinstance(data, str) and data == target
-
-    return _matches
-
-
-def _make_prefix_cb_filter(prefix: str) -> Callable[[types.CallbackQuery], bool]:
-    def _matches(call: types.CallbackQuery) -> bool:
-        data = getattr(call, "data", None)
-        return isinstance(data, str) and data.startswith(prefix)
-
-    return _matches
-
-
-def _make_authorized_msg_handler(fn: Callable[[types.Message], Any]) -> Callable[[types.Message], None]:
-    def _guarded_msg(message: types.Message) -> None:
-        user_id = getattr(getattr(message, "from_user", None), "id", None)
-        if not _is_authorized_tg_user(user_id):
-            logger.warning(f"[TG CMD BLOCKED] unauthorized user={user_id} handler={fn.__name__}")
-            return
-        fn(message)
-
-    return _guarded_msg
-
-
 def _register_telegram_callbacks(c_: Cardinal) -> None:
-    def _add_cb(_fn: Callable[..., Any], *, func: Callable[[types.CallbackQuery], bool], **kwargs: Any) -> None:
-        def _guarded_callback(call: types.CallbackQuery) -> Any:
-            user = getattr(call, "from_user", None)
-            user_id = getattr(user, "id", None)
-            username = getattr(user, "username", "") or ""
-            data = str(getattr(call, "data", "") or "")
-            fn_name = getattr(_fn, "__name__", str(_fn))
-            if not _is_authorized_tg_user(user_id):
-                logger.warning(f"[TG CALLBACK BLOCKED] unauthorized user={user_id} (@{username}) data='{data}' func={fn_name}")
-                try:
-                    rt.STATE.bot.answer_callback_query(call.id)
-                except Exception as ans_exc:
-                    logger.debug(f"answer_callback_query failed: {ans_exc}")
-                return None
-            logger.debug(f"[TG CALLBACK] user={user_id} (@{username}) data='{data}' func={fn_name}")
-            msg_obj = getattr(call, "message", None)
-            msg_chat_id = getattr(getattr(msg_obj, "chat", None), "id", None)
-            msg_id = getattr(msg_obj, "message_id", None)
-            rt.bump_screen_revision(msg_chat_id, msg_id)
-            if data not in _TELEMETRY_ALLOWED_CALLBACKS and not _telemetry_gate_allows_menu():
-                try:
-                    rt.STATE.bot.answer_callback_query(call.id)
-                except Exception as ans_exc:
-                    logger.debug(f"answer_callback_query failed: {ans_exc}")
-                if msg_chat_id is not None and msg_id is not None:
-                    _show_telemetry_gate(msg_chat_id, message_id=msg_id)
-                return None
-            return _fn(call)
-
-        c_.telegram.cbq_handler(_guarded_callback, func=func, **kwargs)
-
     def autosmm_debug_handler(message: types.Message) -> None:
         user = getattr(message, "from_user", None)
         user_id = getattr(user, "id", None)
         username = getattr(user, "username", "") or ""
-        if not _is_authorized_tg_user(user_id):
+        if not is_authorized_tg_user(user_id):
             logger.warning(f"[TG CMD BLOCKED] unauthorized user={user_id} (@{username}) cmd=/autosmm_debug")
             return
         logger.debug(f"[TG CMD] /autosmm_debug from user={user_id} (@{username})")
-        _send_log_file_async(
+        send_log_file_async(
             message.chat.id,
             f"📄 <b>AutoSMM Debug Log</b>\n📦 Версия: {VERSION}",
             on_empty_text="⚠️ Файл логов AutoSMM пуст или ещё не создан.",
         )
 
-    c_.telegram.file_handler(STATE_RESTORE_BACKUP, handle_backup_restore_upload)
-
-    for route_name, handler in _EXACT_CALLBACK_ROUTES:
-        _add_cb(handler, func=_make_exact_cb_filter(route_name))
-
-    for prefix, handler in _PREFIX_CALLBACK_ROUTES:
-        _add_cb(handler, func=_make_prefix_cb_filter(prefix))
-
-    def _is_edit_lot_cb(call: types.CallbackQuery) -> bool:
-        data = call.data
-        return (
-            isinstance(data, str)
-            and data.startswith("asmm:edit_lot_")
-            and not data.startswith("asmm:edit_lot_search_")
-        )
-
-    def _is_page_nav_cb(call: types.CallbackQuery) -> bool:
-        data = call.data
-        return isinstance(data, str) and (
-            data.startswith("asmm:prev_page_") or data.startswith("asmm:next_page_")
-        )
-
-    _add_cb(edit_lot_callback, func=_is_edit_lot_cb)
-    _add_cb(page_navigation, func=_is_page_nav_cb)
-
-    c_.telegram.msg_handler(_make_authorized_msg_handler(auto_smm_settings), commands=["autosmm"])
-    c_.telegram.msg_handler(_make_authorized_msg_handler(send_chat_id), commands=["chatid"])
-    c_.telegram.msg_handler(autosmm_debug_handler, commands=["autosmm_debug"])
+    register_telegram_routes(
+        c_,
+        exact_routes=_EXACT_CALLBACK_ROUTES,
+        prefix_routes=_PREFIX_CALLBACK_ROUTES,
+        allowed_without_telemetry=frozenset(_TELEMETRY_ALLOWED_CALLBACKS),
+        edit_lot_cb=edit_lot_callback,
+        page_nav_cb=page_navigation,
+        restore_state=STATE_RESTORE_BACKUP,
+        restore_upload_handler=handle_backup_restore_upload,
+        settings_cmd=auto_smm_settings,
+        chatid_cmd=send_chat_id,
+        debug_cmd=autosmm_debug_handler,
+    )
 
 
 def init_commands(c_: Cardinal) -> None:
@@ -471,7 +398,7 @@ def start_runtime(c_: Cardinal) -> None:
     rt.STATE.bot = bot
     rt.STATE.stop_event.clear()
     rt.STATE.running = True
-    _recover_buyer_flow_runtime(c_)
+    recover_buyer_flow_runtime(c_)
     _start_background_threads(c_)
 
 

@@ -8,8 +8,9 @@ import os
 import shutil
 import sqlite3
 import time
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any
 
 from .. import runtime as rt
 from ..models import get_effective_funpay_status, safe_float
@@ -18,20 +19,20 @@ from . import db, db_state
 logger = logging.getLogger("FPC.autosmm")
 
 
-def _load_json_safe(path: Optional[str], default: Any) -> Any:
+def _load_json_safe(path: str | None, default: Any) -> Any:
     if not path or not os.path.exists(path):
         return default
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     except (OSError, ValueError) as exc:
-        logger.warning(f"MIGRATION: не удалось прочитать {path}: {exc}")
+        logger.warning(f"MIGRATION: failed to read {path}: {exc}")
         return default
 
 
 def _merge_single_log_entry(
-    by_id: Dict[str, Dict[str, Any]],
-    ordered_ids: List[str],
+    by_id: dict[str, dict[str, Any]],
+    ordered_ids: list[str],
     log_rec: Mapping[str, Any],
 ) -> None:
     oid = str(log_rec.get("order_id") or log_rec.get("order_id_funpay") or "").strip()
@@ -67,16 +68,9 @@ def _merge_single_log_entry(
     }
 
 
-def merge_legacy_sources(
-    *,
-    raw_orders: List[Mapping[str, Any]],
-    runtime_map: Dict[str, Any],
-    log_entries: List[Mapping[str, Any]],
-) -> List[Dict[str, Any]]:
-    """Combine legacy orders_data, orders_runtime, and auto_smm_orders into normalized dicts."""
-    by_id: Dict[str, Dict[str, Any]] = {}
-    ordered_ids: List[str] = []
-
+def _merge_raw_orders(raw_orders: list[Mapping[str, Any]]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    ordered_ids: list[str] = []
     for rec in raw_orders:
         if not isinstance(rec, Mapping):
             continue
@@ -88,27 +82,40 @@ def merge_legacy_sources(
         if oid not in by_id:
             ordered_ids.append(oid)
         by_id[oid] = item
+    return by_id, ordered_ids
 
+
+def _overlay_runtime_map(by_id: dict[str, dict[str, Any]], runtime_map: dict[str, Any]) -> None:
     for oid_raw, rt_fields in (runtime_map or {}).items():
         if not isinstance(rt_fields, Mapping):
             continue
         oid = str(oid_raw or "").strip()
-        if oid and oid in by_id:
-            for key, value in rt_fields.items():
-                if value not in (None, "") or key not in by_id[oid]:
-                    by_id[oid][key] = value
+        target = by_id.get(oid) if oid else None
+        if target is None:
+            continue
+        for key, value in rt_fields.items():
+            if value not in (None, "") or key not in target:
+                target[key] = value
 
+
+def merge_legacy_sources(
+    *,
+    raw_orders: list[Mapping[str, Any]],
+    runtime_map: dict[str, Any],
+    log_entries: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Combine legacy orders_data, orders_runtime, and auto_smm_orders into normalized dicts."""
+    by_id, ordered_ids = _merge_raw_orders(raw_orders)
+    _overlay_runtime_map(by_id, runtime_map)
     for log_rec in log_entries:
         if isinstance(log_rec, Mapping):
             _merge_single_log_entry(by_id, ordered_ids, log_rec)
-
     for oid in ordered_ids:
         entry = by_id[oid]
         effective_fp = get_effective_funpay_status(entry)
         if effective_fp:
             entry["funpay_status"] = effective_fp
         entry.pop("is_refunded", None)
-
     return [by_id[oid] for oid in ordered_ids]
 
 
@@ -121,17 +128,17 @@ def _archive_migrated_file(path: str) -> None:
     try:
         os.replace(path, target)
     except OSError as exc:
-        logger.warning(f"MIGRATION: не удалось переместить {path} в {target}: {exc}")
+        logger.warning(f"MIGRATION: failed to move {path} to {target}: {exc}")
 
 
 def migrate_legacy_json_to_sqlite(
     *,
-    db_path: Optional[str] = None,
-    orders_data_path: Optional[str] = None,
-    orders_runtime_path: Optional[str] = None,
-    orders_log_path: Optional[str] = None,
-    state_path: Optional[str] = None,
-    paths: Optional[rt.AutoSMMPaths] = None,
+    db_path: str | None = None,
+    orders_data_path: str | None = None,
+    orders_runtime_path: str | None = None,
+    orders_log_path: str | None = None,
+    state_path: str | None = None,
+    paths: rt.AutoSMMPaths | None = None,
 ) -> bool:
     """Import legacy JSON order/runtime/state files into SQLite once and archive originals."""
     target_paths = paths if paths is not None else rt.PATHS
@@ -176,7 +183,7 @@ def migrate_legacy_json_to_sqlite(
         _archive_migrated_file(src_path)
 
     logger.info(
-        f"AUTO SMM SQLITE MIGRATION: импортировано заказов={inserted}, ключей состояния={len(legacy_state)}."
+        f"AUTO SMM SQLITE MIGRATION: imported orders={inserted}, state_keys={len(legacy_state)}."
     )
     return True
 
@@ -188,7 +195,7 @@ def _path_has_content(path_value: str) -> bool:
         return os.path.exists(path_value)
 
 
-def _copy_storage_file_if_needed(new_path: str, old_path: str, copied: List[str], source_label: str) -> None:
+def _copy_storage_file_if_needed(new_path: str, old_path: str, copied: list[str], source_label: str) -> None:
     try:
         if _path_has_content(new_path) or not os.path.exists(old_path):
             return
@@ -198,10 +205,10 @@ def _copy_storage_file_if_needed(new_path: str, old_path: str, copied: List[str]
         shutil.copy2(old_path, new_path)
         copied.append(f"{os.path.basename(old_path)} -> {os.path.basename(new_path)} ({source_label})")
     except OSError as exc:
-        logger.warning(f"AUTO SMM STORAGE MIGRATION: не удалось скопировать {old_path} -> {new_path}: {exc}")
+        logger.warning(f"AUTO SMM STORAGE MIGRATION: failed to copy {old_path} -> {new_path}: {exc}")
 
 
-def _nested_storage_file_map(paths: Optional[rt.AutoSMMPaths] = None) -> Dict[str, str]:
+def _nested_storage_file_map(paths: rt.AutoSMMPaths | None = None) -> dict[str, str]:
     target_paths = paths if paths is not None else rt.PATHS
     base = target_paths.base_storage_dir
     return {
@@ -214,7 +221,7 @@ def _nested_storage_file_map(paths: Optional[rt.AutoSMMPaths] = None) -> Dict[st
     }
 
 
-def _legacy_storage_file_map(paths: Optional[rt.AutoSMMPaths] = None) -> Dict[str, str]:
+def _legacy_storage_file_map(paths: rt.AutoSMMPaths | None = None) -> dict[str, str]:
     target_paths = paths if paths is not None else rt.PATHS
     return {
         target_paths.config_path: target_paths.legacy_config_path,
@@ -226,7 +233,7 @@ def _legacy_storage_file_map(paths: Optional[rt.AutoSMMPaths] = None) -> Dict[st
     }
 
 
-def _sqlite_order_file_targets(paths: Optional[rt.AutoSMMPaths] = None) -> set[str]:
+def _sqlite_order_file_targets(paths: rt.AutoSMMPaths | None = None) -> set[str]:
     target_paths = paths if paths is not None else rt.PATHS
     return {
         os.path.normcase(os.path.abspath(str(path)))
@@ -240,7 +247,7 @@ def _sqlite_order_file_targets(paths: Optional[rt.AutoSMMPaths] = None) -> set[s
     }
 
 
-def _legacy_config_file_targets(paths: Optional[rt.AutoSMMPaths] = None) -> set[str]:
+def _legacy_config_file_targets(paths: rt.AutoSMMPaths | None = None) -> set[str]:
     target_paths = paths if paths is not None else rt.PATHS
     return {
         os.path.normcase(os.path.abspath(str(path)))
@@ -260,10 +267,10 @@ def _migrate_file_map(
     config_targets: set[str],
     already_migrated: bool,
     already_files_migrated: bool,
-) -> tuple[List[str], List[str], List[str]]:
-    copied: List[str] = []
-    sqlite_sources: List[str] = []
-    config_sources: List[str] = []
+) -> tuple[list[str], list[str], list[str]]:
+    copied: list[str] = []
+    sqlite_sources: list[str] = []
+    config_sources: list[str] = []
     for new_path, src_path in file_map.items():
         norm_new = os.path.normcase(os.path.abspath(str(new_path)))
         is_sqlite_src = norm_new in sqlite_targets
@@ -282,7 +289,7 @@ def _migrate_file_map(
     return copied, sqlite_sources, config_sources
 
 
-def migrate_autosmm_files_from_legacy_if_needed(*, paths: Optional[rt.AutoSMMPaths] = None) -> None:
+def migrate_autosmm_files_from_legacy_if_needed(*, paths: rt.AutoSMMPaths | None = None) -> None:
     """Migrate legacy file layouts and import JSON orders/state into SQLite once."""
     target_paths = paths if paths is not None else rt.PATHS
     try:
@@ -329,6 +336,6 @@ def migrate_autosmm_files_from_legacy_if_needed(*, paths: Optional[rt.AutoSMMPat
                 legacy_files_migrated_from="storage/cache" if (legacy_copied or legacy_config_sources) else "nested",
             )
             if legacy_copied:
-                logger.debug(f"AUTO SMM LEGACY MIGRATION: скопированы файлы: {', '.join(legacy_copied)}")
+                logger.debug(f"AUTO SMM LEGACY MIGRATION: copied files: {', '.join(legacy_copied)}")
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
         logger.exception(f"AUTO SMM LEGACY MIGRATION FAILED: {exc}")

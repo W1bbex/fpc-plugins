@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import math
-import re
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional
-from urllib.parse import urlparse, urlsplit
+from typing import Any
+
+from .model_validators import (
+    extract_progress_values as extract_progress_values,
+)
+from .model_validators import (
+    is_plausible_allowed_domain as is_plausible_allowed_domain,
+)
+from .model_validators import (
+    normalize_allowed_domain as normalize_allowed_domain,
+)
+from .model_validators import (
+    normalize_api_url as normalize_api_url,
+)
 
 
 class BuyerFlowState(str, Enum):
@@ -50,7 +62,7 @@ _FUNPAY_STATUS_ALIASES = {
 }
 
 
-def safe_int(value: Any) -> Optional[int]:
+def safe_int(value: Any) -> int | None:
     """Parse an integer while rejecting booleans and malformed values."""
     if value is None or isinstance(value, bool):
         return None
@@ -97,7 +109,7 @@ def safe_float(value: Any, default: float = 0.0) -> float:
     return parsed if math.isfinite(parsed) else default
 
 
-def optional_float(value: Any) -> Optional[float]:
+def optional_float(value: Any) -> float | None:
     """Parse an optional non-NaN finite float returning None for empty or invalid values."""
     if value is None or value == "" or isinstance(value, bool):
         return None
@@ -108,7 +120,7 @@ def optional_float(value: Any) -> Optional[float]:
     return parsed if math.isfinite(parsed) else None
 
 
-def optional_decimal(value: Any) -> Optional[Decimal]:
+def optional_decimal(value: Any) -> Decimal | None:
     """Parse a finite Decimal strictly without converting Decimal inputs via float."""
     if value is None or isinstance(value, bool):
         return None
@@ -128,7 +140,7 @@ def optional_decimal(value: Any) -> Optional[Decimal]:
     return parsed if parsed.is_finite() else None
 
 
-def normalize_funpay_status(value: Any) -> Optional[str]:
+def normalize_funpay_status(value: Any) -> str | None:
     """Normalize raw FunPay order statuses into canonical enum values."""
     raw_value = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
     normalized = _FUNPAY_STATUS_ALIASES.get(
@@ -146,7 +158,7 @@ def is_refunded_funpay_status(funpay_status: Any) -> bool:
     )
 
 
-def get_effective_funpay_status(order_record: Optional[Mapping[str, Any]]) -> Optional[str]:
+def get_effective_funpay_status(order_record: Mapping[str, Any] | None) -> str | None:
     """Resolve canonical FunPay status from an order mapping or legacy is_refunded flag."""
     if not isinstance(order_record, Mapping):
         return None
@@ -158,12 +170,12 @@ def get_effective_funpay_status(order_record: Optional[Mapping[str, Any]]) -> Op
     return None
 
 
-def is_order_refundedish(order_record: Optional[Mapping[str, Any]]) -> bool:
+def is_order_refundedish(order_record: Mapping[str, Any] | None) -> bool:
     """Return True when an order record indicates any FunPay refund state."""
     return is_refunded_funpay_status(get_effective_funpay_status(order_record))
 
 
-def resolve_panel_order_id(order_record: Optional[Mapping[str, Any]]) -> Optional[int]:
+def resolve_panel_order_id(order_record: Mapping[str, Any] | None) -> int | None:
     """Extract canonical numeric panel order ID across current and legacy key aliases."""
     if not isinstance(order_record, Mapping):
         return None
@@ -172,160 +184,6 @@ def resolve_panel_order_id(order_record: Optional[Mapping[str, Any]]) -> Optiona
         if value is not None:
             return value
     return None
-
-
-def normalize_allowed_domain(domain_value: Any) -> str:
-    """Normalize a user-supplied domain or URL string into a lowercase host."""
-    raw_value = str(domain_value or "").strip().lower()
-    if not raw_value:
-        return ""
-    raw_value = raw_value.replace("\\", "/")
-    if "://" in raw_value:
-        try:
-            parsed = urlparse(raw_value)
-        except ValueError:
-            return ""
-        raw_value = parsed.hostname or ""
-    else:
-        raw_value = raw_value.split("/", 1)[0]
-        raw_value = raw_value.split("?", 1)[0]
-        raw_value = raw_value.split("#", 1)[0]
-    raw_value = raw_value.split(":", 1)[0].strip().strip(".")
-    if raw_value.startswith("www."):
-        raw_value = raw_value[4:]
-    return raw_value
-
-
-def _sanitize_raw_url_string(raw_url: Any) -> str:
-    """Strip whitespace/markdown wrapper and prepend https scheme if missing."""
-    raw_value = str(raw_url or "").strip()
-    if not raw_value:
-        raise ValueError("ссылка или домен не должны быть пустыми")
-
-    markdown_match = re.match(r"^\[[^\]]+\]\(([^)]+)\)$", raw_value)
-    if markdown_match:
-        raw_value = markdown_match.group(1).strip()
-
-    raw_value = raw_value.replace("\\", "/").strip()
-    if raw_value.startswith("//"):
-        raw_value = f"https:{raw_value}"
-
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://", raw_value):
-        raw_value = f"https://{raw_value.lstrip('/')}"
-    return raw_value
-
-
-def _extract_and_validate_port(parts: Any, authority: str) -> Optional[int]:
-    """Validate port syntax and bounds in authority."""
-    if authority.startswith("["):
-        if "]:" in authority:
-            port_str = authority.split("]:", 1)[1]
-            if not port_str.isdigit():
-                raise ValueError("некорректный порт")
-    elif ":" in authority:
-        _, port_str = authority.split(":", 1)
-        if not port_str.isdigit():
-            raise ValueError("некорректный порт")
-
-    try:
-        port = parts.port
-    except ValueError as ex:
-        raise ValueError("некорректный порт") from ex
-    if port is not None and not (1 <= port <= 65535):
-        raise ValueError("некорректный порт")
-    return port
-
-
-def _extract_and_validate_hostname(parts: Any) -> str:
-    """Extract the hostname. urlsplit already validates bracketed IPv6 addresses."""
-    hostname = str(getattr(parts, "hostname", None) or "").strip().strip(".").lower()
-    if hostname.startswith("www."):
-        hostname = hostname[4:]
-    if not hostname:
-        raise ValueError("не удалось распознать домен")
-    if ":" not in hostname and (not re.fullmatch(r"[a-z0-9.-]+", hostname) or ".." in hostname):
-        raise ValueError("некорректный домен")
-    return hostname
-
-
-def _parse_and_validate_url_parts(raw_url: Any) -> tuple[str, Optional[int]]:
-    """Parse raw URL string, strip markdown/slashes, enforce HTTP/HTTPS, and extract hostname and port."""
-    raw_value = _sanitize_raw_url_string(raw_url)
-    parts = urlsplit(raw_value)
-    if str(parts.scheme or "").lower() not in ("http", "https"):
-        raise ValueError("поддерживаются только HTTP/HTTPS ссылки")
-
-    if not parts.netloc and parts.path:
-        parts = urlsplit(f"https://{str(parts.path).lstrip('/')}")
-
-    raw_netloc = str(parts.netloc or "").strip()
-    if "@" in raw_netloc:
-        raise ValueError("некорректный домен")
-
-    port = _extract_and_validate_port(parts, raw_netloc)
-    hostname = _extract_and_validate_hostname(parts)
-    return hostname, port
-
-
-def normalize_api_url(raw_url: Any) -> str:
-    """Validate the URL syntax and normalize it to an HTTPS panel API endpoint."""
-    hostname, port = _parse_and_validate_url_parts(raw_url)
-    if hostname == "vingboost.ru" and port in (None, 443):
-        # The legacy host redirects with 301, which drops the POST form body.
-        hostname, port = "vingboost.com", None
-    canonical_host = f"[{hostname}]" if ":" in hostname else hostname
-    if port is not None:
-        canonical_host = f"{canonical_host}:{port}"
-    return f"https://{canonical_host}/api/v2"
-
-
-def is_plausible_allowed_domain(domain_value: Any) -> bool:
-    """Validate that a normalized domain string is a syntactically valid hostname."""
-    domain = str(domain_value or "").strip().lower()
-    if not domain or " " in domain or ".." in domain:
-        return False
-    if len(domain) > 253 or "." not in domain:
-        return False
-    for label in domain.split("."):
-        if not label or len(label) > 63:
-            return False
-        if label.startswith("-") or label.endswith("-"):
-            return False
-        if not re.fullmatch(r"[a-z0-9-]+", label):
-            return False
-    return True
-
-
-def extract_progress_values(order_record: Optional[Mapping[str, Any]]) -> Dict[str, int]:
-    """Compute consistent total/done/left/progress_percent counters for an order."""
-    rec = order_record or {}
-    total: Optional[int] = None
-    for key in ("total_quantity", "quantity", "real_amount", "order_amount"):
-        parsed = safe_int(rec.get(key))
-        if parsed is not None:
-            total = parsed
-            break
-    if total is None:
-        total = 0
-    done = safe_int(rec.get("done_quantity"))
-    left = safe_int(rec.get("left_quantity"))
-    if left is None:
-        left = safe_int(rec.get("remains"))
-    if done is None and total > 0 and left is not None:
-        done = max(0, total - max(0, left))
-    if left is None and total > 0 and done is not None:
-        left = max(0, total - max(0, done))
-    if done is None:
-        done = 0
-    if left is None:
-        left = max(0, total - done) if total > 0 else 0
-    progress_percent = int(max(0, min(100, round((done / total) * 100)))) if total > 0 else 0
-    return {
-        "total_quantity": total,
-        "done_quantity": done,
-        "left_quantity": left,
-        "progress_percent": progress_percent,
-    }
 
 
 @dataclass
@@ -338,15 +196,15 @@ class OrderRecord:
     buyer_username: str = ""
     lot_title: str = ""
     service_name: str = ""
-    service_id: Optional[int] = None
+    service_id: int | None = None
     service_number: int = 1
-    panel_order_id: Optional[int] = None
+    panel_order_id: int | None = None
     status: str = "pending"
-    panel_status: Optional[str] = None
-    funpay_status: Optional[str] = FunPayStatus.OPEN.value
-    buyer_flow_state: Optional[str] = BuyerFlowState.WAITING_LINK.value
+    panel_status: str | None = None
+    funpay_status: str | None = FunPayStatus.OPEN.value
+    buyer_flow_state: str | None = BuyerFlowState.WAITING_LINK.value
     customer_url: str = ""
-    saved_link: Optional[str] = None
+    saved_link: str | None = None
     quantity: int = 0
     total_quantity: int = 0
     done_quantity: int = 0
@@ -356,30 +214,30 @@ class OrderRecord:
     order_price: Any = None
     summa: float = 0.0
     spent: float = 0.0
-    spent_rub: Optional[float] = None
-    fx_rate_to_rub: Optional[float] = None
+    spent_rub: float | None = None
+    fx_rate_to_rub: float | None = None
     chistota: float = 0.0
     currency: str = "RUB"
-    fallback_used: Optional[bool] = None
-    fallback_reason: Optional[str] = None
+    fallback_used: bool | None = None
+    fallback_reason: str | None = None
     completed_notification_sent: bool = False
-    status_last_checked_at: Optional[str] = None
-    status_last_error: Optional[str] = None
+    status_last_checked_at: str | None = None
+    status_last_error: str | None = None
     incorrect_order_id_attempts: int = 0
-    status_stop_reason: Optional[str] = None
+    status_stop_reason: str | None = None
     manual_check_alert_sent: bool = False
-    funpay_status_checked_at: Optional[str] = None
-    refund_detected_at: Optional[str] = None
-    refund_source: Optional[str] = None
-    panel_refund_cancel_attempted_at: Optional[str] = None
-    panel_refund_cancel_result: Optional[str] = None
-    last_prompt_ts: Optional[str] = None
+    funpay_status_checked_at: str | None = None
+    refund_detected_at: str | None = None
+    refund_source: str | None = None
+    panel_refund_cancel_attempted_at: str | None = None
+    panel_refund_cancel_result: str | None = None
+    last_prompt_ts: str | None = None
     created_at: int = 0
-    updated_at: Optional[str] = None
-    date: Optional[str] = None
+    updated_at: str | None = None
+    date: str | None = None
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> "OrderRecord":
+    def from_dict(cls, raw: Mapping[str, Any]) -> OrderRecord:
         """Build a normalized OrderRecord from a raw dict or legacy JSON record."""
         panel_oid = resolve_panel_order_id(raw)
         funpay_status = get_effective_funpay_status(raw)
@@ -440,7 +298,7 @@ class OrderRecord:
             date=raw.get("date") or raw.get("date_str"),
         )
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize to a clean dictionary compatible with legacy callers and templates."""
         data = asdict(self)
         data["id_zakaz"] = self.panel_order_id
@@ -467,7 +325,7 @@ class PanelServiceConfig:
     panel_uid: str = ""
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> "PanelServiceConfig":
+    def from_dict(cls, raw: Mapping[str, Any]) -> PanelServiceConfig:
         return cls(
             api_url=str(raw.get("api_url") or "").strip(),
             api_key=str(raw.get("api_key") or "").strip(),
@@ -476,8 +334,8 @@ class PanelServiceConfig:
             panel_uid=str(raw.get("panel_uid") or "").strip(),
         )
 
-    def to_dict(self) -> Dict[str, Any]:
-        payload: Dict[str, Any] = {
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "api_url": self.api_url,
             "api_key": self.api_key,
             "name": self.name,
@@ -503,10 +361,10 @@ class SmmOrderDTO:
 
     order_id: str
     service_number: int = 1
-    panel_order_id: Optional[int] = None
+    panel_order_id: int | None = None
     buyer_username: str = ""
-    funpay_status: Optional[str] = "open"
-    buyer_flow_state: Optional[str] = "waiting_link"
+    funpay_status: str | None = "open"
+    buyer_flow_state: str | None = "waiting_link"
     customer_url: str = ""
     status: str = "pending"
     quantity: int = 0
@@ -516,7 +374,7 @@ class SmmOrderDTO:
     progress_percent: int = 0
 
     @classmethod
-    def from_order_record(cls, rec: "OrderRecord") -> "SmmOrderDTO":
+    def from_order_record(cls, rec: OrderRecord) -> SmmOrderDTO:
         return cls(
             order_id=rec.order_id,
             service_number=rec.service_number,
@@ -534,7 +392,7 @@ class SmmOrderDTO:
         )
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> "SmmOrderDTO":
+    def from_dict(cls, raw: Mapping[str, Any]) -> SmmOrderDTO:
         return cls(
             order_id=str(raw.get("order_id") or ""),
             service_number=safe_int(raw.get("service_number")) or 1,
@@ -551,7 +409,7 @@ class SmmOrderDTO:
             progress_percent=safe_int(raw.get("progress_percent")) or 0,
         )
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "order_id": self.order_id,
             "service_number": self.service_number,
@@ -578,20 +436,20 @@ class SmmOrderDTO:
         return getattr(self, key, default)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LotMatchResult:
     """Structured result of resolving a FunPay lot description against config."""
 
     ok: bool
-    error: Optional[str] = None
-    lot_key: Optional[str] = None
-    lot_title: Optional[str] = None
-    service_id: Optional[int] = None
-    real_amount: Optional[int] = None
+    error: str | None = None
+    lot_key: str | None = None
+    lot_title: str | None = None
+    service_id: int | None = None
+    real_amount: int | None = None
     service_number: int = 1
-    matches: Optional[List[Dict[str, Any]]] = None
+    matches: list[dict[str, Any]] | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary expected by existing order-matching call sites."""
         if self.ok:
             return {

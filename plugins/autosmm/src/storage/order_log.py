@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .. import runtime as rt
 from ..models import optional_float, safe_float
@@ -15,11 +15,11 @@ logger = logging.getLogger("FPC.autosmm")
 
 def load_orders_log(
     *,
-    db_path: Optional[str] = None,
-    paths: Optional[rt.AutoSMMPaths] = None,
-) -> List[Dict[str, Any]]:
+    db_path: str | None = None,
+    paths: rt.AutoSMMPaths | None = None,
+) -> list[dict[str, Any]]:
     """Return log-style order accounting entries derived from SQLite."""
-    entries: List[Dict[str, Any]] = []
+    entries: list[dict[str, Any]] = []
     for rec in db_orders.list_orders(db_path=db_path, paths=paths):
         date_val = rec.get("date") or rec.get("date_str") or ""
         service_name = rec.get("service_name") or ""
@@ -43,10 +43,10 @@ def load_orders_log(
 
 
 def save_orders_log(
-    log_entries: List[Dict[str, Any]],
+    log_entries: list[dict[str, Any]],
     *,
-    db_path: Optional[str] = None,
-    paths: Optional[rt.AutoSMMPaths] = None,
+    db_path: str | None = None,
+    paths: rt.AutoSMMPaths | None = None,
 ) -> bool:
     """Merge a list of legacy log entries into SQLite orders."""
     try:
@@ -102,5 +102,5 @@ def save_orders_log(
                     )
         return True
     except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
-        logger.error(f"Ошибка при сохранении журнала заказов в SQLite: {exc}")
+        logger.error(f"Failed to save order log in SQLite: {exc}")
         return False

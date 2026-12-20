@@ -1,9 +1,10 @@
 import sys
 import tempfile
 import threading
-import unittest
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import runtime as rt
@@ -11,7 +12,7 @@ from src.services import analytics, currency
 from src.storage import storage
 
 
-class AnalyticsTests(unittest.TestCase):
+class AnalyticsTests:
     def test_foreign_sale_without_rate_is_excluded_from_ruble_revenue(self):
         order = {
             "summa": 10,
@@ -23,10 +24,10 @@ class AnalyticsTests(unittest.TestCase):
         }
         with mock.patch.object(analytics, "convert_to_rub", return_value=(None, None)):
             result = analytics._analytics_get_period_analytics("all", load_merged=lambda: [order])
-        self.assertEqual(result["revenue"], 0)
-        self.assertEqual(result["spent"], 50)
-        self.assertEqual(result["profit"], 0)
-        self.assertEqual(result["unconverted_revenue"], 1)
+        assert result["revenue"] == 0
+        assert result["spent"] == 50
+        assert result["profit"] == 0
+        assert result["unconverted_revenue"] == 1
 
     def test_refunded_order_with_unknown_cost_flags_incomplete_losses(self):
         order = {"funpay_status": "refunded", "status": "completed", "charge_known": False}
@@ -34,36 +35,36 @@ class AnalyticsTests(unittest.TestCase):
         text = analytics._analytics_format_analytics(
             "all", "more", get_period=lambda period: result, count_awaiting=lambda period: 0,
         )
-        self.assertEqual(result["incomplete_losses"], 1)
-        self.assertIn("Потери учтены частично", text)
+        assert result["incomplete_losses"] == 1
+        assert "Потери учтены частично" in text
 
     def test_formatted_summary_uses_provided_statistics(self):
         rendered = analytics._analytics_format_analytics("all", get_period=lambda period: {"period_label": "За всё время", "revenue": 100, "profit": 60}, count_awaiting=lambda period: 0)
-        self.assertIn("За всё время", rendered)
-        self.assertIn("60", rendered)
+        assert "За всё время" in rendered
+        assert "60" in rendered
 
     def test_period_summary_distinguishes_closed_and_refunded_orders(self):
         orders = [{"order_id": "A", "status": "completed", "funpay_status": "closed", "summa": 100, "spent": 40}, {"order_id": "B", "status": "completed", "funpay_status": "refunded", "summa": 50, "spent": 20}]
         result = analytics._analytics_get_period_analytics("all", load_merged=lambda: orders)
-        self.assertEqual(result["completed"], 1)
-        self.assertEqual(result["refunded"], 1)
-        self.assertEqual(result["profit"], 60)
+        assert result["completed"] == 1
+        assert result["refunded"] == 1
+        assert result["profit"] == 60
 
     def test_merges_order_with_log_without_duplicates(self):
         orders = [{"order_id": "A42", "created_at": 123, "status": "pending", "funpay_status": "open"}]
         log = [{"order_id": "A42", "service_name": "Подписчики", "summa": 100}, {"order_id": "B11", "summa": 50}]
         result = analytics._analytics_merged_orders(load_orders=lambda: orders, load_log=lambda: log)
-        self.assertEqual(len(result), 2)
-        self.assertEqual(result[0]["service_name"], "Подписчики")
-        self.assertEqual(result[1]["order_id"], "B11")
+        assert len(result) == 2
+        assert result[0]["service_name"] == "Подписчики"
+        assert result[1]["order_id"] == "B11"
 
     def test_period_alias_and_profit(self):
-        self.assertEqual(analytics._period_info("week")[0], "7d")
-        self.assertEqual(analytics._calc_order_net_profit({"summa": 100, "spent": 40}), 60)
+        assert analytics._period_info("week")[0] == "7d"
+        assert analytics._calc_order_net_profit({"summa": 100, "spent": 40}) == 60
 
     def test_profit_requires_closed_completed_order(self):
-        self.assertTrue(analytics._is_completed_for_profit({}, "completed", "closed"))
-        self.assertFalse(analytics._is_completed_for_profit({}, "completed", "open"))
+        assert analytics._is_completed_for_profit({}, "completed", "closed")
+        assert not analytics._is_completed_for_profit({}, "completed", "open")
 
     def test_concurrent_charge_and_net_updates_preserve_all_orders(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,19 +95,19 @@ class AnalyticsTests(unittest.TestCase):
                 for thread in threads:
                     thread.join()
 
-                self.assertEqual(errors, [])
+                assert errors == []
                 final_orders = {item["order_id"]: item for item in storage.load_orders_data()}
                 final_log = {item["order_id"]: item for item in storage.load_orders_log()}
                 for i in range(12):
                     oid = f"ORD-{i}"
-                    self.assertEqual(final_orders[oid]["spent"], 10.0 + i)
-                    self.assertEqual(final_orders[oid]["chistota"], 90.0)
-                    self.assertEqual(final_log[oid]["spent"], 10.0 + i)
-                    self.assertEqual(final_log[oid]["chistota"], 90.0)
+                    assert final_orders[oid]["spent"] == 10.0 + i
+                    assert final_orders[oid]["chistota"] == 90.0
+                    assert final_log[oid]["spent"] == 10.0 + i
+                    assert final_log[oid]["chistota"] == 90.0
 
     def test_analytics_module_has_no_telebot_dependency(self):
-        self.assertFalse(hasattr(analytics, "build_analytics_keyboard"))
-        self.assertFalse(hasattr(analytics, "InlineKeyboardMarkup"))
+        assert not hasattr(analytics, "build_analytics_keyboard")
+        assert not hasattr(analytics, "InlineKeyboardMarkup")
 
     def test_period_analytics_converts_foreign_currency_and_flags_unconverted(self):
         orders = [
@@ -130,16 +131,16 @@ class AnalyticsTests(unittest.TestCase):
         ]
         with mock.patch.object(currency, "get_rate_to_rub", return_value=None):
             stats = analytics._analytics_get_period_analytics("all", load_merged=lambda: orders)
-            self.assertAlmostEqual(stats["revenue"], 500.0)
-            self.assertAlmostEqual(stats["profit"], 120.0)
-            self.assertEqual(stats["unconverted_fx"], 1)
+            assert stats["revenue"] == pytest.approx(500.0, abs=1e-7)
+            assert stats["profit"] == pytest.approx(120.0, abs=1e-7)
+            assert stats["unconverted_fx"] == 1
 
             rendered = analytics._analytics_format_analytics(
                 "all",
                 get_period=lambda period: stats,
                 count_awaiting=lambda period: 0,
             )
-            self.assertIn("Без курса в ₽: 1", rendered)
+            assert "Без курса в ₽: 1" in rendered
 
             clean_stats = dict(stats, unconverted_fx=0)
             rendered_clean = analytics._analytics_format_analytics(
@@ -147,14 +148,14 @@ class AnalyticsTests(unittest.TestCase):
                 get_period=lambda period: clean_stats,
                 count_awaiting=lambda period: 0,
             )
-            self.assertNotIn("Без курса в ₽", rendered_clean)
+            assert "Без курса в ₽" not in rendered_clean
 
 
-class AnalyticsPeriodAndFxTests(unittest.TestCase):
+class AnalyticsPeriodAndFxTests:
     def test_update_charge_clears_stale_rub_when_fx_unavailable(self):
         from unittest.mock import patch
 
-        from src.services import analytics
+        from src.services import analytics_charges
 
         order = {
             "order_id": "FP-FX-STALE",
@@ -163,8 +164,8 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
             "fx_rate_to_rub": 90.0,
             "chistota": 320.0,
         }
-        with patch.object(analytics, "convert_to_rub", return_value=(None, None)):
-            analytics._apply_charge_and_net(
+        with patch.object(analytics_charges, "convert_to_rub", return_value=(None, None)):
+            analytics_charges.apply_charge_and_net(
                 order,
                 spent_f=2.0,
                 currency="USD",
@@ -172,17 +173,17 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
                 spent_rub=None,
                 fx_rate_to_rub=None,
             )
-        self.assertNotIn("spent_rub", order)
-        self.assertNotIn("fx_rate_to_rub", order)
-        self.assertEqual(order["chistota"], 0.0)
+        assert "spent_rub" not in order
+        assert "fx_rate_to_rub" not in order
+        assert order["chistota"] == 0.0
 
     def test_period_analytics_reads_config_once_and_guards_nonfinite_numbers(self):
         import time
 
-        from src.services import analytics, currency
+        from src.services import analytics, analytics_format, currency
 
-        self.assertEqual(analytics._fmt_rub(float("inf")), "0")
-        self.assertEqual(analytics._fmt_rub(float("nan")), "0")
+        assert analytics_format.fmt_rub(float("inf")) == "0"
+        assert analytics_format.fmt_rub(float("nan")) == "0"
 
         now_ts = int(time.time())
         orders = [
@@ -231,8 +232,8 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
             ),
         ):
             summary = analytics._analytics_get_period_analytics("7d", load_merged=lambda: orders)
-            self.assertEqual(load_calls, 1)
-            self.assertEqual(summary["awaiting_confirmation"], 1)
+            assert load_calls == 1
+            assert summary["awaiting_confirmation"] == 1
             formatted = analytics._analytics_format_analytics(
                 "7d",
                 "more",
@@ -241,8 +242,8 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
                     AssertionError("count_awaiting should be reused from summary")
                 ),
             )
-            self.assertIsInstance(formatted, str)
-            self.assertIn("Ожидание", formatted)
+            assert isinstance(formatted, str)
+            assert "Ожидание" in formatted
 
     def test_analytics_excludes_refunded_revenue_and_counts_losses(self):
         orders_list = [
@@ -250,15 +251,15 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
             {"order_id": "REF1", "status": "completed", "funpay_status": "refunded", "summa": 200.0, "spent": 50.0, "currency": "RUB"},
         ]
         summary = analytics._analytics_get_period_analytics("all", load_merged=lambda: orders_list)
-        self.assertAlmostEqual(summary["revenue"], 100.0)
-        self.assertAlmostEqual(summary["spent"], 40.0)
-        self.assertAlmostEqual(summary["profit"], 60.0)
-        self.assertEqual(summary["refunded"], 1)
-        self.assertAlmostEqual(summary["losses"], 50.0)
+        assert summary["revenue"] == pytest.approx(100.0, abs=1e-7)
+        assert summary["spent"] == pytest.approx(40.0, abs=1e-7)
+        assert summary["profit"] == pytest.approx(60.0, abs=1e-7)
+        assert summary["refunded"] == 1
+        assert summary["losses"] == pytest.approx(50.0, abs=1e-7)
 
     def test_analytics_view_modes_round_trip(self):
         analytics._set_analytics_view_mode(555, 777, "more")
-        self.assertEqual(analytics._get_analytics_view_mode(555, 777), "more")
+        assert analytics._get_analytics_view_mode(555, 777) == "more"
 
     def test_analytics_statistics_total_excludes_refunded_orders(self):
         import time
@@ -269,9 +270,9 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
             {"order_id": "ORD-2", "created_at": now - 200, "summa": 50.0, "chistota": 20.0, "status": "canceled", "is_refunded": True},
         ]
         stats = analytics._analytics_get_statistics(load_merged=lambda: orders_list)
-        self.assertEqual(stats["day_orders"], 2)
-        self.assertEqual(stats["day_total"], 100.0)
-        self.assertEqual(stats["day_chistota"], 40.0)
+        assert stats["day_orders"] == 2
+        assert stats["day_total"] == 100.0
+        assert stats["day_chistota"] == 40.0
 
     def test_period_analytics_excludes_unknown_charge_from_profit_while_allowing_explicit_zero(self):
         orders_list = [
@@ -296,15 +297,44 @@ class AnalyticsPeriodAndFxTests(unittest.TestCase):
             },
         ]
         summary = analytics._analytics_get_period_analytics("all", load_merged=lambda: orders_list)
-        self.assertAlmostEqual(summary["revenue"], 250.0)
-        self.assertAlmostEqual(summary["spent"], 0.0)
-        self.assertAlmostEqual(summary["profit"], 50.0)
-        self.assertEqual(summary["unknown_charge"], 1)
-        self.assertEqual(summary["unconverted_fx"], 0)
+        assert summary["revenue"] == pytest.approx(250.0, abs=1e-7)
+        assert summary["spent"] == pytest.approx(0.0, abs=1e-7)
+        assert summary["profit"] == pytest.approx(50.0, abs=1e-7)
+        assert summary["unknown_charge"] == 1
+        assert summary["unconverted_fx"] == 0
         rendered = analytics._analytics_format_analytics(
             "all",
             get_period=lambda period=None: summary,
             count_awaiting=lambda period=None: 0,
         )
-        self.assertIn("Без цены панели: 1", rendered)
+        assert "Без цены панели: 1" in rendered
+
+    def test_analytics_charge_ignores_bool_currency_argument(self):
+        from unittest import mock
+
+        from src.services import analytics, analytics_charges
+
+        saved_batches: list[list[dict]] = []
+
+        class _Store:
+            @staticmethod
+            def load_orders_data():
+                return [{"order_id": "FP-BOOL-1", "chistota": 50.0, "summa": 50.0}]
+
+            @staticmethod
+            def save_orders_data(orders_data):
+                saved_batches.append([dict(item) for item in orders_data])
+
+        with mock.patch.object(analytics_charges, "resolve_charge_fx", return_value=(10.0, 90.0)):
+            analytics._analytics_update_order_charge_and_net(
+                "FP-BOOL-1",
+                10.0,
+                True,
+                order_store=_Store(),
+                load_log=lambda: [],
+                write_log=lambda _path, _entries: True,
+            )
+        assert len(saved_batches) == 1
+        assert saved_batches[0][0]["currency"] == "USD"
+        assert saved_batches[0][0]["chistota"] == 40.0
 

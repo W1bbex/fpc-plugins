@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from telebot import types
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import runtime as rt
 from ..services import analytics
-from .common import _is_message_not_modified_error, safe_answer_callback
+from .common import is_message_not_modified_error, safe_answer_callback
 
 _ANALYTICS_PERIOD_MAP = {
     "day": "24h", "week": "7d", "month": "30d", "all": "all",
@@ -65,7 +63,7 @@ def _parse_analytics_period(call: types.CallbackQuery, prefix: str) -> str:
     return period if period in _ANALYTICS_VALID_UI_PERIODS else "day"
 
 
-def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: Optional[str] = None) -> None:
+def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: str | None = None) -> None:
     msg = getattr(call, "message", None)
     chat_id = getattr(getattr(msg, "chat", None), "id", None)
     message_id = getattr(msg, "message_id", None)
@@ -81,7 +79,7 @@ def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: Opti
     try:
         txt = analytics.format_analytics(period=period_norm, mode=mode)
     except Exception as e:
-        rt.logger.error(f"Ошибка формирования аналитики: {e}")
+        rt.logger.error(f"Failed to build analytics: {e}")
         txt = "❌ Ошибка формирования аналитики."
 
     kb = build_analytics_keyboard(period=period_norm, mode=mode)
@@ -91,17 +89,17 @@ def _render_analytics(call: types.CallbackQuery, period: str = "day", mode: Opti
             safe_answer_callback(call)
             return
         except Exception as e:
-            if _is_message_not_modified_error(e):
+            if is_message_not_modified_error(e):
                 safe_answer_callback(call)
                 return
-            rt.logger.error(f"Ошибка при редактировании сообщения аналитики: {e}")
+            rt.logger.error(f"Failed to edit analytics message: {e}")
 
     try:
         sent = rt.STATE.bot.send_message(chat_id, txt, parse_mode="HTML", reply_markup=kb)
         if sent is not None:
             analytics._set_analytics_view_mode(chat_id, getattr(sent, "message_id", 0), mode)
     except Exception as e2:
-        rt.logger.error(f"Ошибка при отправке сообщения аналитики: {e2}")
+        rt.logger.error(f"Failed to send analytics message: {e2}")
 
     safe_answer_callback(call)
 

@@ -6,15 +6,52 @@ import hashlib
 import html
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 from telebot import types
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import runtime as rt
+from .ui_state import (
+    clear_lot_input_state as clear_lot_input_state,
+)
+from .ui_state import (
+    clear_navigation_states as clear_navigation_states,
+)
+from .ui_state import (
+    clear_step_handler as clear_step_handler,
+)
+from .ui_state import (
+    clear_ui_input_state as clear_ui_input_state,
+)
+from .ui_state import (
+    get_lot_card_context as get_lot_card_context,
+)
+from .ui_state import (
+    get_lot_input_state as get_lot_input_state,
+)
+from .ui_state import (
+    get_lot_page_context as get_lot_page_context,
+)
+from .ui_state import (
+    get_ui_input_state as get_ui_input_state,
+)
+from .ui_state import (
+    set_lot_card_context as set_lot_card_context,
+)
+from .ui_state import (
+    set_lot_input_state as set_lot_input_state,
+)
+from .ui_state import (
+    set_lot_page_context as set_lot_page_context,
+)
+from .ui_state import (
+    set_ui_input_state as _set_ui_input_state,
+)
 
-_NAVIGATION_TARGETS: Dict[str, Callable[[types.CallbackQuery], Any]] = {}
-_NAVIGATION_PREFIXES: List[Tuple[str, Callable[[types.CallbackQuery, str], Any]]] = []
+_NAVIGATION_TARGETS: dict[str, Callable[[types.CallbackQuery], Any]] = {}
+_NAVIGATION_PREFIXES: list[tuple[str, Callable[[types.CallbackQuery, str], Any]]] = []
 _CALLBACK_TOKENS_LOCK = rt.UI.context_lock
 _CALLBACK_TOKENS_MAX = 1000
 
@@ -27,7 +64,7 @@ def h(value: Any) -> str:
     return html.escape(str(value))
 
 
-def extract_call_ids(call: Any) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+def extract_call_ids(call: Any) -> tuple[int | None, int | None, int | None]:
     msg = getattr(call, "message", None)
     chat_id = getattr(getattr(msg, "chat", None), "id", None)
     message_id = getattr(msg, "message_id", None)
@@ -40,47 +77,12 @@ def clean_tg_text(text: Any) -> str:
     return re.sub(r"\n{3,}", "\n\n", value)
 
 
-def build_order_url_markup(order_url: str) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton("Перейти к заказу", url=order_url))
-    return kb
-
-
-def send_tg_notification(
-    chat_id: Any,
-    text: str,
-    *,
-    reply_markup: Any = None,
-    parse_mode: Optional[str] = None,
-    disable_web_page_preview: bool = False,
-    cardinal: Any = None,
-    state: Optional[rt.AppState] = None,
-) -> bool:
-    target_state = state if state is not None else rt.STATE
-    bot = target_state.bot or getattr(getattr(cardinal or target_state.cardinal_instance, "telegram", None), "bot", None)
-    if not bot or not chat_id:
-        return False
-    try:
-        kwargs: Dict[str, Any] = {}
-        if reply_markup is not None:
-            kwargs["reply_markup"] = reply_markup
-        if parse_mode is not None:
-            kwargs["parse_mode"] = parse_mode
-        if disable_web_page_preview:
-            kwargs["disable_web_page_preview"] = disable_web_page_preview
-        bot.send_message(chat_id, text, **kwargs)
-        return True
-    except Exception as exc:
-        rt.logger.error(f"Не удалось отправить Telegram-уведомление в чат {chat_id}: {exc}")
-        return False
-
-
 def safe_answer_callback(
     call: types.CallbackQuery,
-    text: Optional[str] = None,
+    text: str | None = None,
     *,
     show_alert: bool = False,
-    state: Optional[rt.AppState] = None,
+    state: rt.AppState | None = None,
 ) -> None:
     target_state = state if state is not None else rt.STATE
     if not target_state.bot:
@@ -96,7 +98,7 @@ def safe_answer_callback(
         rt.logger.debug(f"answer_callback_query failed: {exc}")
 
 
-def _is_message_not_modified_error(exc: Any) -> bool:
+def is_message_not_modified_error(exc: Any) -> bool:
     return "message is not modified" in str(exc or "").lower()
 
 
@@ -109,18 +111,18 @@ def safe_edit_message_text(
     try:
         return rt.STATE.bot.edit_message_text(text_value, chat_id, message_id, **kwargs)
     except Exception as exc:
-        if _is_message_not_modified_error(exc):
+        if is_message_not_modified_error(exc):
             rt.logger.debug(f"Telegram edit_message_text ignored unchanged message: {exc}")
             return None
         raise
 
 
-def _send_or_edit_text(
+def send_or_edit_text(
     chat_id: int,
     text_value: str,
     kb: InlineKeyboardMarkup,
-    message_id: Optional[int] = None,
-) -> Optional[int]:
+    message_id: int | None = None,
+) -> int | None:
     cleaned = clean_tg_text(text_value)
     if message_id is None:
         sent = rt.STATE.bot.send_message(chat_id, cleaned, parse_mode="HTML", reply_markup=kb)
@@ -129,15 +131,15 @@ def _send_or_edit_text(
     return int(message_id)
 
 
-def _edit_screen_if_revision_matches(
+def edit_screen_if_revision_matches(
     chat_id: int,
-    message_id: Optional[int],
+    message_id: int | None,
     expected_revision: int,
-    render_fn: Callable[[], Tuple[str, InlineKeyboardMarkup]],
+    render_fn: Callable[[], tuple[str, InlineKeyboardMarkup]],
     *,
-    parse_mode: Optional[str] = "HTML",
-    state: Optional[rt.AppState] = None,
-    ui: Optional[rt.UiCache] = None,
+    parse_mode: str | None = "HTML",
+    state: rt.AppState | None = None,
+    ui: rt.UiCache | None = None,
 ) -> bool:
     """Re-render and edit a Telegram message only if the user has not navigated away."""
     target_state = state if state is not None else rt.STATE
@@ -151,7 +153,7 @@ def _edit_screen_if_revision_matches(
         text_value = clean_tg_text(text_value)
     if rt.get_screen_revision(chat_id, message_id, ui=target_ui) != expected_revision:
         return False
-    edit_kwargs: Dict[str, Any] = {"reply_markup": kb}
+    edit_kwargs: dict[str, Any] = {"reply_markup": kb}
     if parse_mode is not None:
         edit_kwargs["parse_mode"] = parse_mode
     try:
@@ -162,7 +164,7 @@ def _edit_screen_if_revision_matches(
         return False
 
 
-def _is_delete_confirm_grace_active(chat_id: Any, *, ui: Optional[rt.UiCache] = None) -> bool:
+def is_delete_confirm_grace_active(chat_id: Any, *, ui: rt.UiCache | None = None) -> bool:
     target_ui = ui if ui is not None else rt.UI
     try:
         key = int(chat_id)
@@ -175,7 +177,7 @@ def _is_delete_confirm_grace_active(chat_id: Any, *, ui: Optional[rt.UiCache] = 
             return False
 
 
-def _set_delete_confirm_grace(chat_id: Any, seconds: int = 30, *, ui: Optional[rt.UiCache] = None) -> None:
+def set_delete_confirm_grace(chat_id: Any, seconds: int = 30, *, ui: rt.UiCache | None = None) -> None:
     target_ui = ui if ui is not None else rt.UI
     try:
         key = int(chat_id)
@@ -187,167 +189,22 @@ def _set_delete_confirm_grace(chat_id: Any, seconds: int = 30, *, ui: Optional[r
         target_ui.delete_confirm_grace_until[key] = until
 
 
-def _truncate_button_text(value: Any, limit: int = 48) -> str:
+def truncate_button_text(value: Any, limit: int = 48) -> str:
     text_value = re.sub(r"\s+", " ", str(value or "Без названия")).strip() or "Без названия"
     if len(text_value) <= limit:
         return text_value
     return text_value[: max(1, limit - 1)].rstrip() + "…"
 
 
-def _not_configured(value: Any) -> str:
+def not_configured(value: Any) -> str:
     raw_value = str(value or "").strip()
     if not raw_value or raw_value.lower() in ("none", "null"):
         return "не настроена"
     return raw_value
 
 
-def _set_lot_page_context(chat_id: int, page: int, *, ui: Optional[rt.UiCache] = None) -> int:
-    target_ui = ui if ui is not None else rt.UI
-    page = max(0, int(page or 0))
-    with target_ui.context_lock:
-        target_ui.lot_page_context[int(chat_id)] = page
-    return page
-
-
-def _get_lot_page_context(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> int:
-    target_ui = ui if ui is not None else rt.UI
-    with target_ui.context_lock:
-        return max(0, int(target_ui.lot_page_context.get(int(chat_id), 0) or 0))
-
-
-def clear_step_handler(chat_id: int, *, state: Optional[rt.AppState] = None) -> None:
-    target_state = state if state is not None else rt.STATE
-    try:
-        target_state.bot.clear_step_handler_by_chat_id(chat_id)
-    except Exception as exc:
-        rt.logger.debug(f"clear_step_handler_by_chat_id({chat_id}) failed: {exc}")
-
-
-def _set_lot_card_context(
-    chat_id: int,
-    lot_key: str,
-    back_callback: str,
-    back_label: str,
-    *,
-    ui: Optional[rt.UiCache] = None,
-) -> None:
-    target_ui = ui if ui is not None else rt.UI
-    with target_ui.context_lock:
-        target_ui.lot_card_context[int(chat_id)] = {
-            "lot_key": lot_key,
-            "back_callback": back_callback,
-            "back_label": back_label,
-            "created_ts": time.time(),
-        }
-
-
-def _get_lot_card_context(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> Optional[Dict[str, Any]]:
-    target_ui = ui if ui is not None else rt.UI
-    with target_ui.context_lock:
-        raw = target_ui.lot_card_context.get(int(chat_id))
-        return dict(raw) if isinstance(raw, dict) else None
-
-
-def _set_lot_input_state(
-    chat_id: int,
-    lot_key: str,
-    mode: str,
-    prompt_text: str,
-    next_handler: Any,
-    *,
-    initiator_user_id: Optional[int] = None,
-    lot_revision: Optional[str] = None,
-    ui: Optional[rt.UiCache] = None,
-) -> None:
-    target_ui = ui if ui is not None else rt.UI
-    rt.prune_stale_contexts(ui=target_ui)
-    card_ctx = _get_lot_card_context(chat_id, ui=target_ui) or {}
-    page_val = _get_lot_page_context(chat_id, ui=target_ui)
-    with target_ui.context_lock:
-        target_ui.lot_input_states[int(chat_id)] = {
-            "mode": mode,
-            "lot_key": lot_key,
-            "lot_revision": lot_revision,
-            "from": "lot_card",
-            "back_target": card_ctx.get("back_callback") or "asmm:lot_settings",
-            "back_label": card_ctx.get("back_label") or "◀️ Назад",
-            "page": page_val,
-            "prompt_text": prompt_text,
-            "next_handler": next_handler,
-            "initiator_user_id": initiator_user_id,
-            "created_ts": time.time(),
-        }
-
-
-def _get_lot_input_state(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> Optional[Dict[str, Any]]:
-    target_ui = ui if ui is not None else rt.UI
-    with target_ui.context_lock:
-        raw = target_ui.lot_input_states.get(int(chat_id))
-        return dict(raw) if isinstance(raw, dict) else None
-
-
-def _clear_lot_input_state(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> None:
-    target_ui = ui if ui is not None else rt.UI
-    with target_ui.context_lock:
-        target_ui.lot_input_states.pop(int(chat_id), None)
-
-
-def _set_ui_input_state(
-    chat_id: int,
-    prompt_text: str,
-    next_handler: Any,
-    *handler_args: Any,
-    back_target: str = "asmm:return_to_settings",
-    cancel_target: Optional[str] = None,
-    initiator_user_id: Optional[int] = None,
-    ui: Optional[rt.UiCache] = None,
-) -> None:
-    target_ui = ui if ui is not None else rt.UI
-    rt.prune_stale_contexts(ui=target_ui)
-    with target_ui.context_lock:
-        target_ui.ui_input_states[int(chat_id)] = {
-            "prompt_text": prompt_text,
-            "next_handler": next_handler,
-            "handler_args": tuple(handler_args),
-            "back_target": back_target,
-            "cancel_target": cancel_target,
-            "initiator_user_id": initiator_user_id,
-            "created_ts": time.time(),
-        }
-
-
-def _get_ui_input_state(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> Optional[Dict[str, Any]]:
-    target_ui = ui if ui is not None else rt.UI
-    with target_ui.context_lock:
-        raw = target_ui.ui_input_states.get(int(chat_id))
-        return dict(raw) if isinstance(raw, dict) else None
-
-
-def clear_ui_input_state(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> None:
-    target_ui = ui if ui is not None else rt.UI
-    with target_ui.context_lock:
-        target_ui.ui_input_states.pop(int(chat_id), None)
-
-
-def clear_navigation_states(chat_id: int, *, ui: Optional[rt.UiCache] = None) -> None:
-    target_ui = ui if ui is not None else rt.UI
-    key = int(chat_id)
-    with target_ui.context_lock:
-        target_ui.lot_input_states.pop(key, None)
-        target_ui.ui_input_states.pop(key, None)
-        target_ui.lot_card_context.pop(key, None)
-
-
-def _clear_autosmm_memory_contexts(
-    *,
-    state: Optional[rt.AppState] = None,
-    ui: Optional[rt.UiCache] = None,
-) -> None:
-    rt.clear_memory_contexts(state=state, ui=ui)
-
-
-def _build_ui_input_keyboard(chat_id: int) -> InlineKeyboardMarkup:
-    state = _get_ui_input_state(chat_id) or {}
+def build_ui_input_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+    state = get_ui_input_state(chat_id) or {}
     back_target = state.get("back_target", "asmm:return_to_settings")
     cancel_target = state.get("cancel_target")
 
@@ -377,7 +234,7 @@ def register_navigation_prefix(prefix: str, handler: Callable[[types.CallbackQue
     _NAVIGATION_PREFIXES.append((clean_prefix, handler))
 
 
-def _dispatch_navigation_callback(call: types.CallbackQuery, target: str) -> None:
+def dispatch_navigation_callback(call: types.CallbackQuery, target: str) -> None:
     safe_answer_callback(call)
     target = str(target or "asmm:return_to_settings")
     handler = _NAVIGATION_TARGETS.get(target)
@@ -398,11 +255,11 @@ def ui_input_back_callback(call: types.CallbackQuery) -> None:
     if chat_id is None:
         safe_answer_callback(call)
         return
-    state = _get_ui_input_state(chat_id)
+    state = get_ui_input_state(chat_id)
     clear_step_handler(chat_id)
     clear_ui_input_state(chat_id)
     target = str((state.get("back_target") if state else None) or "asmm:return_to_settings")
-    _dispatch_navigation_callback(call, target)
+    dispatch_navigation_callback(call, target)
 
 
 def ui_input_cancel_callback(call: types.CallbackQuery) -> None:
@@ -410,31 +267,31 @@ def ui_input_cancel_callback(call: types.CallbackQuery) -> None:
     if chat_id is None:
         safe_answer_callback(call)
         return
-    state = _get_ui_input_state(chat_id)
+    state = get_ui_input_state(chat_id)
     clear_step_handler(chat_id)
     clear_ui_input_state(chat_id)
     fallback_target = str((state.get("back_target") if state else None) or "asmm:return_to_settings")
     raw_cancel = state.get("cancel_target") if state else None
     target = str(raw_cancel) if raw_cancel else fallback_target
-    _dispatch_navigation_callback(call, target)
+    dispatch_navigation_callback(call, target)
 
 
-def _is_step_sender_allowed(message: Any, expected_user_id: Optional[int]) -> bool:
+def _is_step_sender_allowed(message: Any, expected_user_id: int | None) -> bool:
     sender = getattr(message, "from_user", None)
     sender_id = getattr(sender, "id", None)
     if sender_id is None:
         return False
     if expected_user_id is not None and sender_id != expected_user_id:
         return False
-    return _is_authorized_tg_user(sender_id)
+    return is_authorized_tg_user(sender_id)
 
 
-def _register_guarded_step_handler(
+def register_guarded_step_handler(
     anchor_message: Any,
     next_handler: Any,
     *handler_args: Any,
-    expected_user_id: Optional[int] = None,
-    allowed_commands: Optional[Any] = None,
+    expected_user_id: int | None = None,
+    allowed_commands: Any | None = None,
 ) -> None:
     allowed = {
         str(cmd).strip().lower()
@@ -467,7 +324,7 @@ def _register_guarded_step_handler(
     rt.STATE.bot.register_next_step_handler(anchor_message, _guarded_step)
 
 
-def encode_callback_value(prefix: str, raw_value: str, *, max_bytes: int = 64, ui: Optional[rt.UiCache] = None) -> str:
+def encode_callback_value(prefix: str, raw_value: str, *, max_bytes: int = 64, ui: rt.UiCache | None = None) -> str:
     target_ui = ui if ui is not None else rt.UI
     value = str(raw_value or "")
     full = f"{prefix}{value}"
@@ -485,7 +342,7 @@ def encode_callback_value(prefix: str, raw_value: str, *, max_bytes: int = 64, u
     return f"{prefix}{token}"
 
 
-def _decode_callback_value(raw_arg: str, *, ui: Optional[rt.UiCache] = None) -> str:
+def decode_callback_value(raw_arg: str, *, ui: rt.UiCache | None = None) -> str:
     target_ui = ui if ui is not None else rt.UI
     arg = str(raw_arg or "")
     if arg.startswith("t_"):
@@ -500,13 +357,13 @@ def start_ui_input_flow(
     next_handler: Any,
     *handler_args: Any,
     back_target: str = "asmm:return_to_settings",
-    cancel_target: Optional[str] = None,
+    cancel_target: str | None = None,
 ) -> None:
     chat_id, message_id, initiator_user_id = extract_call_ids(call)
     if chat_id is None:
         return
     clear_step_handler(chat_id)
-    _clear_lot_input_state(chat_id)
+    clear_lot_input_state(chat_id)
     _set_ui_input_state(
         chat_id,
         prompt_text,
@@ -522,24 +379,24 @@ def start_ui_input_flow(
             chat_id,
             message_id,
             parse_mode="HTML",
-            reply_markup=_build_ui_input_keyboard(chat_id),
+            reply_markup=build_ui_input_keyboard(chat_id),
         ) or call.message
     else:
         msg_ = rt.STATE.bot.send_message(
             chat_id,
             prompt_text,
             parse_mode="HTML",
-            reply_markup=_build_ui_input_keyboard(chat_id),
+            reply_markup=build_ui_input_keyboard(chat_id),
         )
     rt.logger.debug(
         f"[TG STEP START] chat_id={chat_id}, prompt='{prompt_text}', "
         f"handler={getattr(next_handler, '__name__', str(next_handler))}"
     )
-    _register_guarded_step_handler(msg_, next_handler, *handler_args, expected_user_id=initiator_user_id)
+    register_guarded_step_handler(msg_, next_handler, *handler_args, expected_user_id=initiator_user_id)
 
 
 def repeat_ui_input_flow(chat_id: int, error_text: str = "") -> None:
-    state = _get_ui_input_state(chat_id)
+    state = get_ui_input_state(chat_id)
     if not state:
         return
     text_ = f"{error_text}\n\n{state['prompt_text']}" if error_text else state["prompt_text"]
@@ -547,9 +404,9 @@ def repeat_ui_input_flow(chat_id: int, error_text: str = "") -> None:
         chat_id,
         text_,
         parse_mode="HTML",
-        reply_markup=_build_ui_input_keyboard(chat_id),
+        reply_markup=build_ui_input_keyboard(chat_id),
     )
-    _register_guarded_step_handler(
+    register_guarded_step_handler(
         msg_,
         state["next_handler"],
         *state.get("handler_args", ()),
@@ -562,7 +419,7 @@ def set_tg_state(
     message_id: int,
     user_id: int,
     state: str,
-    data: Optional[Dict[str, Any]] = None,
+    data: dict[str, Any] | None = None,
 ) -> None:
     tg = getattr(rt.STATE.cardinal_instance, "telegram", None)
     set_state = getattr(tg, "set_state", None)
@@ -573,7 +430,7 @@ def set_tg_state(
             rt.logger.debug(f"set_state({chat_id}, {user_id}, {state}) failed: {exc}")
 
 
-def clear_tg_state(chat_id: Optional[int], user_id: Optional[int]) -> None:
+def clear_tg_state(chat_id: int | None, user_id: int | None) -> None:
     if chat_id is None or user_id is None:
         return
     tg = getattr(rt.STATE.cardinal_instance, "telegram", None)
@@ -585,7 +442,7 @@ def clear_tg_state(chat_id: Optional[int], user_id: Optional[int]) -> None:
             rt.logger.debug(f"clear_state({chat_id}, {user_id}) failed: {exc}")
 
 
-def _is_authorized_tg_user(user_id: Optional[int]) -> bool:
+def is_authorized_tg_user(user_id: int | None) -> bool:
     if user_id is None:
         return False
     tg = getattr(rt.STATE.cardinal_instance, "telegram", None)
@@ -595,7 +452,7 @@ def _is_authorized_tg_user(user_id: Optional[int]) -> bool:
     return False
 
 
-def _clear_screen_state(call: types.CallbackQuery) -> None:
+def clear_screen_state(call: types.CallbackQuery) -> None:
     chat_id, _, user_id = extract_call_ids(call)
     if chat_id is not None:
         clear_step_handler(chat_id)
@@ -603,7 +460,7 @@ def _clear_screen_state(call: types.CallbackQuery) -> None:
     clear_tg_state(chat_id, user_id)
 
 
-def inline_kb(*buttons: Tuple[str, str], row_width: int = 1) -> InlineKeyboardMarkup:
+def inline_kb(*buttons: tuple[str, str], row_width: int = 1) -> InlineKeyboardMarkup:
     kb = InlineKeyboardMarkup(row_width=row_width)
     if buttons:
         kb.add(*(InlineKeyboardButton(label, callback_data=cb) for label, cb in buttons))

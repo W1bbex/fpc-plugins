@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from collections.abc import Mapping
+from typing import Any
 
 from .. import runtime as rt
 from ..models import (
@@ -35,7 +36,7 @@ BUYER_STATE_REFUNDED = BuyerFlowState.REFUNDED.value
 _BUYER_EXPLICIT_STATES = {item.value for item in BuyerFlowState}
 
 
-def _snapshot_lot_mapping(mapping: Any) -> Dict[str, Any]:
+def _snapshot_lot_mapping(mapping: Any) -> dict[str, Any]:
     if not isinstance(mapping, Mapping):
         return {}
     with CONFIG_LOCK:
@@ -45,9 +46,9 @@ def _snapshot_lot_mapping(mapping: Any) -> Dict[str, Any]:
         }
 
 
-def _engine_find_lot_matches_by_description(description: Any, *, mapping: Any) -> List[Tuple[str, Dict]]:
+def _engine_find_lot_matches_by_description(description: Any, *, mapping: Any) -> list[tuple[str, dict]]:
     description_text = str(description or "")
-    matches: List[Tuple[str, Dict]] = []
+    matches: list[tuple[str, dict]] = []
     for lot_key, lot_data in _snapshot_lot_mapping(mapping).items():
         if not isinstance(lot_data, dict):
             continue
@@ -58,11 +59,11 @@ def _engine_find_lot_matches_by_description(description: Any, *, mapping: Any) -
             if re.search(re.escape(lot_name), description_text, re.IGNORECASE):
                 matches.append((str(lot_key), lot_data))
         except re.error as exc:
-            logger.debug(f"Ошибка regex при сопоставлении лота {lot_key}: {exc}")
+            logger.debug(f"Regex error matching lot {lot_key}: {exc}")
     return matches
 
 
-def _engine_resolve_lot_by_description(description: str, order_amount: int, *, mapping: Any) -> Dict[str, Any]:
+def _engine_resolve_lot_by_description(description: str, order_amount: int, *, mapping: Any) -> dict[str, Any]:
     matches = _engine_find_lot_matches_by_description(description, mapping=mapping)
     if not matches:
         logger.warning("LOT MATCH FAILED: no matches for description=%r", str(description or "")[:300])
@@ -97,80 +98,83 @@ def _engine_resolve_lot_by_description(description: str, order_amount: int, *, m
     ).to_dict()
 
 
-def _is_lot_match_no_match(result: Dict[str, Any]) -> bool:
+def is_lot_match_no_match(result: dict[str, Any]) -> bool:
     return not bool(result.get("ok")) and str(result.get("error") or "") == "no_match"
 
 
-def _is_lot_match_ambiguous(result: Dict[str, Any]) -> bool:
+def is_lot_match_ambiguous(result: dict[str, Any]) -> bool:
     return not bool(result.get("ok")) and str(result.get("error") or "") == "ambiguous_match"
 
 
-def _find_lot_data_for_order(
-    cfg: Dict,
+def _lot_matches_primary(lot_info: Mapping[str, Any], service_id: Any, service_number: Any) -> bool:
+    return (
+        str(lot_info.get("service_id")) == str(service_id)
+        and str(lot_info.get("service_number", 1)) == str(service_number)
+    )
+
+
+def _lot_matches_name(lot_info: Mapping[str, Any], lot_title: str | None) -> bool:
+    return bool(lot_title) and str(lot_info.get("name") or "") == str(lot_title)
+
+
+def _match_lot_by_key(
+    lot_map: Mapping[str, Any],
+    lot_key: str,
+    lot_title: str | None,
     service_id: Any,
     service_number: Any,
-    lot_title: Optional[str] = None,
-    lot_key: Optional[str] = None,
-) -> Optional[Dict]:
+) -> dict | None:
+    candidate = lot_map.get(str(lot_key))
+    if not isinstance(candidate, dict):
+        return None
+    title_ok = not lot_title or _lot_matches_name(candidate, lot_title)
+    service_ok = service_id in (None, "") or _lot_matches_primary(candidate, service_id, service_number)
+    return candidate if (title_ok and service_ok) else None
+
+
+def find_lot_data_for_order(
+    cfg: dict,
+    service_id: Any,
+    service_number: Any,
+    lot_title: str | None = None,
+    lot_key: str | None = None,
+) -> dict | None:
+    """Resolve the lot configuration matching an order by key, title, or unique service pair."""
     lot_map = cfg.get("lot_mapping", {})
     if not isinstance(lot_map, dict):
         return None
 
-    def _matches_primary(lot_info: Mapping[str, Any]) -> bool:
-        return (
-            str(lot_info.get("service_id")) == str(service_id)
-            and str(lot_info.get("service_number", 1)) == str(service_number)
-        )
-
-    def _matches_name(lot_info: Mapping[str, Any]) -> bool:
-        return bool(lot_title) and str(lot_info.get("name") or "") == str(lot_title)
-
-    valid_entries = [
-        (str(key), lot_info)
-        for key, lot_info in lot_map.items()
-        if isinstance(lot_info, dict)
-    ]
-
     if lot_key not in (None, ""):
-        candidate = lot_map.get(str(lot_key))
-        if isinstance(candidate, dict):
-            if (not lot_title or _matches_name(candidate)) and (
-                service_id in (None, "") or _matches_primary(candidate)
-            ):
-                return candidate
-            if not lot_title and service_id in (None, ""):
-                return candidate
+        by_key = _match_lot_by_key(lot_map, str(lot_key), lot_title, service_id, service_number)
+        if by_key is not None:
+            return by_key
 
+    valid_entries = [lot_info for lot_info in lot_map.values() if isinstance(lot_info, dict)]
     if lot_title not in (None, ""):
-        name_primary_matches = [
-            lot_info for _, lot_info in valid_entries
-            if _matches_name(lot_info) and _matches_primary(lot_info)
+        name_primary = [
+            info for info in valid_entries
+            if _lot_matches_name(info, lot_title) and _lot_matches_primary(info, service_id, service_number)
         ]
-        if name_primary_matches:
-            return name_primary_matches[0]
-        name_only_matches = [lot_info for _, lot_info in valid_entries if _matches_name(lot_info)]
-        if len(name_only_matches) == 1:
-            return name_only_matches[0]
-        return None
+        if name_primary:
+            return name_primary[0]
+        name_only = [info for info in valid_entries if _lot_matches_name(info, lot_title)]
+        return name_only[0] if len(name_only) == 1 else None
 
     if lot_key not in (None, ""):
         return None
-
-    primary_matches = [lot_info for _, lot_info in valid_entries if _matches_primary(lot_info)]
-    if len(primary_matches) == 1:
-        return primary_matches[0]
-    return None
+    primary_matches = [info for info in valid_entries if _lot_matches_primary(info, service_id, service_number)]
+    return primary_matches[0] if len(primary_matches) == 1 else None
 
 
-def _get_lot_fallback_targets(
-    cfg: Dict,
+def get_lot_fallback_targets(
+    cfg: dict,
     service_id: Any,
     service_number: Any,
     *,
-    lot_key: Optional[str] = None,
-    lot_title: Optional[str] = None,
-) -> Tuple[Optional[int], Optional[int]]:
-    lot_data = _find_lot_data_for_order(
+    lot_key: str | None = None,
+    lot_title: str | None = None,
+) -> tuple[int | None, int | None]:
+    lot_data = find_lot_data_for_order(
         cfg,
         service_id,
         service_number,
@@ -182,7 +186,7 @@ def _get_lot_fallback_targets(
     return lot_data.get("fallback_service_id"), lot_data.get("fallback_service_number")
 
 
-def _detect_fallback_reason(primary_error: str, probe_state: Optional[str] = None) -> Optional[str]:
+def detect_fallback_reason(primary_error: str, probe_state: str | None = None) -> str | None:
     primary_error = str(primary_error or "unknown")
     if primary_error in ("service_inactive", "insufficient_funds", "user_inactive"):
         return primary_error
@@ -193,11 +197,11 @@ def _detect_fallback_reason(primary_error: str, probe_state: Optional[str] = Non
     return probe_state or primary_error
 
 
-def _has_panel_order(order_record: Optional[Dict]) -> bool:
+def has_panel_order(order_record: dict | None) -> bool:
     return _get_panel_order_id(order_record) is not None
 
 
-def _state_from_step(step_value: Any) -> str:
+def state_from_step(step_value: Any) -> str:
     step = str(step_value or "").strip().lower()
     if step == "await_confirm":
         return BUYER_STATE_WAITING_CONFIRM
@@ -206,7 +210,7 @@ def _state_from_step(step_value: Any) -> str:
     return BUYER_STATE_WAITING_LINK
 
 
-def _step_from_state(state_value: Any) -> str:
+def step_from_state(state_value: Any) -> str:
     state = str(state_value or "").strip().lower()
     if state == BUYER_STATE_WAITING_CONFIRM:
         return "await_confirm"
@@ -215,7 +219,7 @@ def _step_from_state(state_value: Any) -> str:
     return "await_link"
 
 
-def _get_buyer_flow_state(order_record: Optional[Dict]) -> str:
+def get_buyer_flow_state(order_record: dict | None) -> str:
     if not isinstance(order_record, dict):
         return BUYER_STATE_WAITING_LINK
     if _is_order_refundedish(order_record):
@@ -224,7 +228,7 @@ def _get_buyer_flow_state(order_record: Optional[Dict]) -> str:
     explicit_state = str(order_record.get("buyer_flow_state") or "").strip().lower()
     panel_status = str(order_record.get("status") or order_record.get("panel_status") or "").strip().lower()
 
-    if _has_panel_order(order_record):
+    if has_panel_order(order_record):
         if panel_status == "completed":
             return BUYER_STATE_COMPLETED
         if panel_status in ("fail", "failed", "canceled", "cancelled", "partial", "unknown"):
@@ -233,15 +237,15 @@ def _get_buyer_flow_state(order_record: Optional[Dict]) -> str:
 
     if explicit_state in _BUYER_EXPLICIT_STATES:
         return explicit_state
-    return _state_from_step(order_record.get("step"))
+    return state_from_step(order_record.get("step"))
 
 
 def _find_lot_matches_by_description(
     description: Any,
     *,
-    mapping: Optional[Dict[str, Any]] = None,
-    state: Optional[rt.AppState] = None,
-) -> List[Tuple[str, Dict]]:
+    mapping: dict[str, Any] | None = None,
+    state: rt.AppState | None = None,
+) -> list[tuple[str, dict]]:
     if mapping is not None:
         mapping_copy = dict(mapping)
     else:
@@ -255,9 +259,9 @@ def resolve_lot_by_description(
     description: str,
     order_amount: int,
     *,
-    mapping: Optional[Dict[str, Any]] = None,
-    state: Optional[rt.AppState] = None,
-) -> Dict[str, Any]:
+    mapping: dict[str, Any] | None = None,
+    state: rt.AppState | None = None,
+) -> dict[str, Any]:
     if mapping is not None:
         mapping_copy = dict(mapping)
     else:
@@ -265,3 +269,68 @@ def resolve_lot_by_description(
         with CONFIG_LOCK:
             mapping_copy = dict(target_state.lot_mapping)
     return _engine_resolve_lot_by_description(description, order_amount, mapping=mapping_copy)
+
+def get_fallback_block_spec(
+    primary_error: Any,
+    primary_detail: Any,
+    service_number: Any,
+    fallback_enabled: bool,
+    existing_order: dict | None,
+    fallback_service_id: Any,
+    fallback_service_number: Any,
+) -> tuple[str | None, str, str, bool] | None:
+    """Return fallback-block metadata tuple or None when fallback submission is allowed."""
+    if primary_error in ("validation_error", "unsupported_action"):
+        return (
+            str(primary_error),
+            f"Primary ошибка: {primary_error}. Резервная панель заблокирована. Детали: {primary_detail}",
+            "резервная панель заблокирована, заказ не создан автоматически",
+            False,
+        )
+    if primary_error not in ("service_inactive", "insufficient_funds", "user_inactive"):
+        return (
+            None,
+            f"Primary ошибка: {primary_error}. Резервная панель не запускалась. Детали: {primary_detail}",
+            "автоматическая обработка остановлена, резервная панель не запускалась",
+            True,
+        )
+    if not fallback_enabled:
+        return (
+            "fallback_disabled",
+            f"Резервная панель отключена. Primary ошибка: {primary_error} | {primary_detail}",
+            "резервная панель отключена, заказ не создан автоматически",
+            False,
+        )
+    if existing_order and existing_order.get("fallback_used", False):
+        return (
+            "fallback_already_used",
+            f"Повторная резервная панель запрещена. Primary ошибка: {primary_error} | {primary_detail}",
+            "повторная резервная панель запрещена, заказ не создан автоматически",
+            False,
+        )
+    fb_service_id = _safe_int(fallback_service_id)
+    fb_service_number = _safe_int(fallback_service_number)
+    if (fb_service_id is None or fb_service_id <= 0) or (
+        fb_service_number is None or fb_service_number <= 0
+    ):
+        return (
+            "fallback_not_configured",
+            f"Резервная панель не настроена. Primary ошибка: {primary_error} | {primary_detail}",
+            "резервная панель не настроена, заказ не создан автоматически",
+            False,
+        )
+    if fb_service_number == int(service_number):
+        if primary_error == "user_inactive":
+            return (
+                "same_panel_auth_failed",
+                f"Primary ошибка: {primary_error}. Резервная панель заблокирована: основная и резервная панели указывают на один и тот же сервис #{service_number}.",
+                "резервная панель заблокирована, потому что основная и резервная панели совпадают",
+                False,
+            )
+        return (
+            "same_panel_fallback",
+            f"Резервная панель заблокирована: основная и резервная панели указывают на один и тот же сервис #{service_number}.",
+            "резервная панель заблокирована, потому что основная и резервная панели совпадают",
+            False,
+        )
+    return None

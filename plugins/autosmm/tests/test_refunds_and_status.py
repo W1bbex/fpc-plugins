@@ -6,10 +6,11 @@ import sqlite3
 import sys
 import tempfile
 import threading
-import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import runtime as rt
@@ -17,7 +18,7 @@ from src.core import engine, funpay_sync, panel_submission_store, refunds
 from src.storage import db, db_orders, storage
 
 
-class RefundsAndStatusTests(unittest.TestCase):
+class RefundsAndStatusTests:
     def test_funpay_terminal_refund_regression_blocked_and_negative_chistota_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
@@ -35,7 +36,7 @@ class RefundsAndStatusTests(unittest.TestCase):
                     funpay_status="refunded",
                 )
                 rec = db_orders.get_order("FPSTRCHAT")
-                self.assertEqual(rec["chat_id"], "users-123-456")
+                assert rec["chat_id"] == "users-123-456"
 
                 db_orders.upsert_order(
                     "users-123-456",
@@ -49,10 +50,10 @@ class RefundsAndStatusTests(unittest.TestCase):
                     funpay_status="open",
                 )
                 rec_after = db_orders.get_order("FPSTRCHAT")
-                self.assertEqual(rec_after["funpay_status"], "refunded")
-                self.assertAlmostEqual(rec_after["chistota"], -15.0)
+                assert rec_after["funpay_status"] == "refunded"
+                assert rec_after["chistota"] == pytest.approx(-15.0, abs=1e-7)
 
-                res = funpay_sync._apply_funpay_status_update(
+                res = funpay_sync.apply_funpay_status_update(
                     "FPSTRCHAT",
                     rec_after,
                     "open",
@@ -60,8 +61,8 @@ class RefundsAndStatusTests(unittest.TestCase):
                     source="test",
                     refund_source="test",
                 )
-                self.assertEqual(res["funpay_status"], "refunded")
-                self.assertEqual(db_orders.get_order("FPSTRCHAT")["funpay_status"], "refunded")
+                assert res["funpay_status"] == "refunded"
+                assert db_orders.get_order("FPSTRCHAT")["funpay_status"] == "refunded"
 
     def test_funpay_sync_event_ignores_mismatched_chat_id(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -86,7 +87,7 @@ class RefundsAndStatusTests(unittest.TestCase):
                     type=SimpleNamespace(name="ORDER_REOPENED"),
                     text="Заказ #FPSTRCHAT",
                 )
-                self.assertFalse(funpay_sync._sync_funpay_status_from_event(None, wrong_chat_msg))
+                assert not funpay_sync.sync_funpay_status_from_event(None, wrong_chat_msg)
 
     def test_persist_created_order_preserves_refunded_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,9 +111,9 @@ class RefundsAndStatusTests(unittest.TestCase):
                     77, "FP-REF-CR", 903, "https://t.me/c", 100, 1, 50.0, False, None
                 )
                 row = db_orders.get_order("FP-REF-CR")
-                self.assertEqual(row["buyer_flow_state"], engine.BUYER_STATE_REFUNDED)
-                self.assertEqual(row["panel_status"], "canceled")
-                self.assertEqual(row["status"], "canceled")
+                assert row["buyer_flow_state"] == engine.BUYER_STATE_REFUNDED
+                assert row["panel_status"] == "canceled"
+                assert row["status"] == "canceled"
 
     def test_funpay_sync_blocks_closed_regression_after_partial_refund(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -122,7 +123,7 @@ class RefundsAndStatusTests(unittest.TestCase):
                     10, "FP-PR-LOCK", 901, "pending", 100.0, "https://t.me/test", 100, 1, funpay_status="open"
                 )
                 row = storage.get_order_data("FP-PR-LOCK")
-                funpay_sync._apply_funpay_status_update(
+                funpay_sync.apply_funpay_status_update(
                     "FP-PR-LOCK",
                     row,
                     "partially_refunded",
@@ -131,9 +132,9 @@ class RefundsAndStatusTests(unittest.TestCase):
                     refund_source="funpay_order",
                 )
                 row_after_partial = storage.get_order_data("FP-PR-LOCK")
-                self.assertEqual(row_after_partial["funpay_status"], "partially_refunded")
+                assert row_after_partial["funpay_status"] == "partially_refunded"
 
-                funpay_sync._apply_funpay_status_update(
+                funpay_sync.apply_funpay_status_update(
                     "FP-PR-LOCK",
                     row_after_partial,
                     "closed",
@@ -141,7 +142,7 @@ class RefundsAndStatusTests(unittest.TestCase):
                     source="poll",
                     refund_source="funpay_order",
                 )
-                self.assertEqual(storage.get_order_data("FP-PR-LOCK")["funpay_status"], "partially_refunded")
+                assert storage.get_order_data("FP-PR-LOCK")["funpay_status"] == "partially_refunded"
 
     def test_funpay_sync_concurrent_refund_deduplicates_panel_cancel(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,12 +164,12 @@ class RefundsAndStatusTests(unittest.TestCase):
                 barrier = threading.Barrier(4)
                 with mock.patch.object(
                     funpay_sync,
-                    "_attempt_panel_cancel_after_funpay_refund",
+                    "attempt_panel_cancel_after_funpay_refund",
                     side_effect=lambda order, source="": cancel_calls.append((order["order_id"], source)) or True,
                 ):
                     def worker():
                         barrier.wait(timeout=5)
-                        funpay_sync._apply_funpay_status_update(
+                        funpay_sync.apply_funpay_status_update(
                             "FP-PR-RACE",
                             dict(row_snapshot),
                             "refunded",
@@ -182,8 +183,8 @@ class RefundsAndStatusTests(unittest.TestCase):
                         th.start()
                     for th in threads:
                         th.join(timeout=5)
-                self.assertEqual(len(cancel_calls), 1)
-                self.assertEqual(storage.get_order_data("FP-PR-RACE")["funpay_status"], "refunded")
+                assert len(cancel_calls) == 1
+                assert storage.get_order_data("FP-PR-RACE")["funpay_status"] == "refunded"
 
     def test_refund_order_survives_sqlite_error_and_cleans_waiting_for_link(self):
         c = mock.MagicMock()
@@ -197,8 +198,8 @@ class RefundsAndStatusTests(unittest.TestCase):
                 mock.patch("src.core.refunds.load_config", return_value={"auto_refunds": True}),
                 mock.patch("src.core.refunds.get_order_data", return_value=None),
                 mock.patch("src.core.refunds.update_order_fields", side_effect=sqlite3.OperationalError("db locked")),
-                mock.patch("src.core.refunds._send_buyer_message") as mock_send_buyer,
-                mock.patch("src.core.refunds._send_admin_order_alert") as mock_alert,
+                mock.patch("src.core.refunds.send_buyer_message") as mock_send_buyer,
+                mock.patch("src.core.refunds.send_admin_order_alert") as mock_alert,
             ):
                 refunds.refund_order(
                     c,
@@ -208,7 +209,7 @@ class RefundsAndStatusTests(unittest.TestCase):
                 )
                 c.account.refund.assert_called_once_with(order_id)
                 with rt.STATE.context_lock:
-                    self.assertNotIn(order_id, rt.STATE.waiting_for_link)
+                    assert order_id not in rt.STATE.waiting_for_link
                 mock_send_buyer.assert_called_once()
                 mock_alert.assert_called_once()
         finally:
@@ -234,10 +235,8 @@ class RefundsAndStatusTests(unittest.TestCase):
             mock.patch("src.core.refunds.load_config", return_value=cfg),
             mock.patch("src.core.refunds.claim_panel_refund_cancel") as mock_claim,
         ):
-            res = refunds._attempt_panel_cancel_after_funpay_refund(order_record)
-            self.assertFalse(res)
+            res = refunds.attempt_panel_cancel_after_funpay_refund(order_record)
+            assert not res
             mock_claim.assert_not_called()
 
 
-if __name__ == "__main__":
-    unittest.main()

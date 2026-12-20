@@ -9,57 +9,40 @@ import logging
 import os
 import sqlite3
 import uuid
+from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any
 
 from .. import runtime as rt
 from ..models import normalize_api_url
 from . import db_state, migrations
-from .defaults import DEFAULT_VALID_LINKS
+from .backup_validation import (
+    AUTOSMM_BACKUP_DEFAULTS,
+    BACKUP_FILE_EXPECTED_TYPES,
+    REQUIRED_V1_FILES,
+    REQUIRED_V2_FILES,
+    validate_backup_wrapper,
+)
+from .config_storage import safe_write_json, write_bytes_atomic
 from .storage import (
     CONFIG_LOCK,
     ORDERS_LOCK,
     STATE_LOCK,
-    _safe_write_json,
-    _write_bytes_atomic,
     load_config,
 )
 
 logger = logging.getLogger("FPC.autosmm")
 
 AUTOSMM_BACKUP_VERSION = 2
-SUPPORTED_BACKUP_VERSIONS = (1, 2)
-LOCAL_ONLY_STATE_PREFIXES: Tuple[str, ...] = ("telemetry_",)
+LOCAL_ONLY_STATE_PREFIXES: tuple[str, ...] = ("telemetry_",)
 MAX_BACKUP_FILES_TO_KEEP = 20
 
-AUTOSMM_BACKUP_DEFAULTS: Dict[str, Any] = {
-    "auto_lots.json": {},
-    "valid_link.json": DEFAULT_VALID_LINKS,
-}
-
-LEGACY_BACKUP_DEFAULTS: Dict[str, Any] = {
-    "auto_lots.json": {},
-    "auto_smm_orders.json": [],
-    "orders_data.json": [],
-    "orders_runtime.json": {},
-    "valid_link.json": [],
-    "auto_smm_state.json": {},
-}
-
-_REQUIRED_V2_FILES = ("auto_lots.json", "valid_link.json")
-_REQUIRED_V1_FILES = ("auto_lots.json", "valid_link.json", "orders_data.json", "auto_smm_state.json")
-
-_BACKUP_FILE_EXPECTED_TYPES: Dict[str, Any] = {
-    "auto_lots.json": dict,
-    "valid_link.json": list,
-    "orders_data.json": list,
-    "orders_runtime.json": dict,
-    "auto_smm_orders.json": list,
-    "auto_smm_state.json": dict,
-}
+_REQUIRED_V2_FILES = REQUIRED_V2_FILES
+_REQUIRED_V1_FILES = REQUIRED_V1_FILES
+_BACKUP_FILE_EXPECTED_TYPES = BACKUP_FILE_EXPECTED_TYPES
 
 
-def _strip_local_only_state(state_map: Mapping[str, Any]) -> Dict[str, Any]:
+def _strip_local_only_state(state_map: Mapping[str, Any]) -> dict[str, Any]:
     """Exclude installation-local keys (such as telemetry consent/ID) from portable backup state."""
     return {
         str(key): value
@@ -68,7 +51,7 @@ def _strip_local_only_state(state_map: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def get_backup_file_map(*, paths: Optional[rt.AutoSMMPaths] = None) -> Dict[str, str]:
+def get_backup_file_map(*, paths: rt.AutoSMMPaths | None = None) -> dict[str, str]:
     """Return mapping of JSON config backup filenames to active storage paths."""
     target_paths = paths if paths is not None else rt.PATHS
     return {
@@ -85,7 +68,7 @@ def _backup_default_for_file(file_name: str) -> Any:
 
 
 def _strict_load_json_file(file_path: str, expected_type: type) -> Any:
-    with open(file_path, "r", encoding="utf-8") as fh:
+    with open(file_path, encoding="utf-8") as fh:
         raw_text = fh.read()
     if not raw_text.strip():
         raise ValueError(f"Файл {os.path.basename(file_path)} пуст.")
@@ -104,8 +87,8 @@ def _read_auto_lots_payload(path: str, bak_path: str) -> Any:
             if has_bak:
                 bak_payload = _strict_load_json_file(bak_path, dict)
                 logger.warning(
-                    f"Основной {os.path.basename(path)} недоступен/повреждён ({primary_exc}); "
-                    f"в бэкап взята резервная копия {os.path.basename(bak_path)}."
+                    f"Primary {os.path.basename(path)} is unavailable/corrupted ({primary_exc}); "
+                    f"using backup copy {os.path.basename(bak_path)}."
                 )
                 return bak_payload
             raise
@@ -114,13 +97,13 @@ def _read_auto_lots_payload(path: str, bak_path: str) -> Any:
         try:
             return _strict_load_json_file(bak_path, dict)
         except ValueError as exc:
-            logger.warning("Пустой основной конфиг и повреждённая резервная копия: %s", exc)
+            logger.warning("Empty primary config and corrupted backup copy: %s", exc)
             return primary
     if has_bak:
         bak_payload = _strict_load_json_file(bak_path, dict)
         logger.warning(
-            f"Основной {os.path.basename(path)} отсутствует; "
-            f"в бэкап взята резервная копия {os.path.basename(bak_path)}."
+            f"Primary {os.path.basename(path)} is missing; "
+            f"using backup copy {os.path.basename(bak_path)}."
         )
         return bak_payload
     return _backup_default_for_file("auto_lots.json")
@@ -130,7 +113,7 @@ def _read_backup_file_payload(
     file_name: str,
     path: str,
     *,
-    paths: Optional[rt.AutoSMMPaths] = None,
+    paths: rt.AutoSMMPaths | None = None,
 ) -> Any:
     target_paths = paths if paths is not None else rt.PATHS
     if file_name == "auto_lots.json":
@@ -145,7 +128,7 @@ def _preserve_invalid_file_bytes(
     file_name: str,
     file_path: str,
     target_paths: rt.AutoSMMPaths,
-    invalid_files: Dict[str, str],
+    invalid_files: dict[str, str],
 ) -> None:
     paths_to_preserve = {file_name: file_path}
     if file_name == "auto_lots.json" and target_paths.config_bak_path:
@@ -156,19 +139,19 @@ def _preserve_invalid_file_bytes(
                 invalid_files[name] = base64.b64encode(fh.read()).decode("ascii")
         except FileNotFoundError:
             continue
-    logger.warning("Перед восстановлением исходные байты %s сохранены в аварийном бэкапе", file_name)
+    logger.warning("Original bytes of %s saved to emergency backup before restore", file_name)
 
 
 def _build_full_backup_payload(
     reason: str = "manual_export",
     *,
-    paths: Optional[rt.AutoSMMPaths] = None,
-) -> Dict[str, Any]:
+    paths: rt.AutoSMMPaths | None = None,
+) -> dict[str, Any]:
     target_paths = paths if paths is not None else rt.PATHS
     with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
         snapshot = db_state.export_snapshot(paths=target_paths, strict=(reason != "before_restore"))
-        files: Dict[str, Any] = {}
-        invalid_files: Dict[str, str] = {}
+        files: dict[str, Any] = {}
+        invalid_files: dict[str, str] = {}
         for file_name, file_path in get_backup_file_map(paths=target_paths).items():
             try:
                 files[file_name] = _read_backup_file_payload(file_name, file_path, paths=target_paths)
@@ -213,149 +196,33 @@ def _prune_old_backups(backups_dir: str, max_keep: int = MAX_BACKUP_FILES_TO_KEE
             try:
                 os.remove(stale_path)
             except OSError:
-                pass
+                logger.warning("Failed removing stale backup %s", stale_path, exc_info=True)
     except OSError:
-        pass
+        logger.warning("Failed scanning backups directory %s for pruning", backups_dir, exc_info=True)
 
 
-def _create_full_backup(
+def create_full_backup(
     reason: str = "manual_export",
     *,
-    paths: Optional[rt.AutoSMMPaths] = None,
-) -> Optional[str]:
+    paths: rt.AutoSMMPaths | None = None,
+) -> str | None:
     target_paths = paths if paths is not None else rt.PATHS
     try:
         os.makedirs(target_paths.backups_dir, exist_ok=True)
         prefix = "autosmm_emergency_backup" if str(reason or "").startswith("before_") else "autosmm_backup"
         backup_path = os.path.join(target_paths.backups_dir, _backup_filename(prefix))
         payload = _build_full_backup_payload(reason=reason, paths=target_paths)
-        if not _safe_write_json(backup_path, payload):
+        if not safe_write_json(backup_path, payload):
             return None
         _prune_old_backups(target_paths.backups_dir)
         return backup_path
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
-        logger.error(f"Не удалось создать полный бэкап AutoSMM: {exc}")
+        logger.error(f"Failed to create full AutoSMM backup: {exc}")
         return None
 
 
-def _validate_backup_config_section(cfg_payload: Any) -> Optional[str]:
-    if not isinstance(cfg_payload, dict):
-        return None
-    if "services" in cfg_payload and not isinstance(cfg_payload.get("services"), dict):
-        return "В бэкапе некорректный раздел services в auto_lots.json."
-    services_payload = cfg_payload.get("services")
-    if isinstance(services_payload, dict):
-        for srv_key, srv_cfg in services_payload.items():
-            if not isinstance(srv_cfg, dict):
-                return f"В бэкапе некорректная запись сервиса #{srv_key} в auto_lots.json."
-            raw_api_url = str(srv_cfg.get("api_url") or "").strip()
-            if raw_api_url:
-                try:
-                    normalize_api_url(raw_api_url)
-                except ValueError as exc:
-                    return f"В бэкапе запрещённый или некорректный api_url для сервиса #{srv_key}: {exc}."
-    if "lot_mapping" in cfg_payload and not isinstance(cfg_payload["lot_mapping"], dict):
-        return "В бэкапе некорректный раздел lot_mapping в auto_lots.json."
-    return None
-
-
-def _validate_backup_orders_list(raw_orders: Any, *, legacy: bool) -> Optional[str]:
-    if not isinstance(raw_orders, list):
-        return (
-            "В бэкапе некорректный формат файла orders_data.json."
-            if legacy
-            else "В бэкапе некорректный раздел orders."
-        )
-    seen_ids: Dict[str, int] = {}
-    for idx, ord_entry in enumerate(raw_orders):
-        if not isinstance(ord_entry, Mapping):
-            if legacy:
-                return f"В legacy orders_data.json некорректная запись заказа #{idx}."
-            return f"В бэкапе некорректная запись заказа #{idx}: ожидался объект, получено {type(ord_entry).__name__}."
-        oid = str(ord_entry.get("order_id") or ord_entry.get("order_id_funpay") or "").strip()
-        if not oid:
-            if legacy:
-                return f"В legacy orders_data.json запись заказа #{idx} не содержит order_id."
-            return f"В бэкапе запись заказа #{idx} не содержит обязательного поля order_id."
-        if oid in seen_ids:
-            prefix = "В legacy orders_data.json" if legacy else "В бэкапе"
-            return f"{prefix} дублирующийся order_id '{oid}' в записях #{seen_ids[oid]} и #{idx}."
-        seen_ids[oid] = idx
-    return None
-
-
-def _validate_backup_event_inbox(raw_inbox: Any) -> Optional[str]:
-    if not isinstance(raw_inbox, list):
-        return "В бэкапе некорректный раздел event_inbox."
-    seen_keys: Dict[str, int] = {}
-    for idx, ev_entry in enumerate(raw_inbox):
-        if not isinstance(ev_entry, Mapping):
-            return f"В бэкапе некорректная запись event_inbox #{idx}."
-        ekey = str(ev_entry.get("event_key") or "").strip()
-        etype = str(ev_entry.get("event_type") or "").strip()
-        if not ekey or not etype:
-            return f"В бэкапе запись event_inbox #{idx} не содержит event_key или event_type."
-        if ekey in seen_keys:
-            return f"В бэкапе дублирующийся event_key '{ekey}' в записях #{seen_keys[ekey]} и #{idx}."
-        seen_keys[ekey] = idx
-    return None
-
-
-def _validate_backup_v2_sections(payload: Mapping[str, Any]) -> Optional[str]:
-    orders_err = _validate_backup_orders_list(payload.get("orders"), legacy=False)
-    if orders_err:
-        return orders_err
-    state = payload.get("state")
-    if not isinstance(state, dict):
-        return "В бэкапе некорректный раздел state."
-    for state_key in state.keys():
-        if not isinstance(state_key, str) or not state_key.strip():
-            return f"В бэкапе некорректный ключ состояния: {state_key!r}."
-    if "event_inbox" in payload:
-        return _validate_backup_event_inbox(payload.get("event_inbox"))
-    return None
-
-
-def _validate_backup_wrapper(payload: Any) -> Tuple[bool, str]:
-    if not isinstance(payload, dict):
-        return False, "Файл не похож на полный бэкап AutoSMM."
-    version = payload.get("autosmm_backup_version")
-    if version not in SUPPORTED_BACKUP_VERSIONS:
-        return False, "Неподдерживаемая версия бэкапа AutoSMM."
-    files = payload.get("files")
-    if not isinstance(files, dict):
-        return False, "В бэкапе нет раздела files."
-
-    allowed_files = set(LEGACY_BACKUP_DEFAULTS.keys()) if version == 1 else set(get_backup_file_map().keys())
-    if sorted(set(files.keys()) - allowed_files):
-        return False, "Бэкап содержит неизвестные файлы. Восстановление отменено."
-
-    for file_name, expected_type in _BACKUP_FILE_EXPECTED_TYPES.items():
-        if file_name in files and not isinstance(files[file_name], expected_type):
-            return False, f"В бэкапе некорректный формат файла {file_name}."
-
-    cfg_err = _validate_backup_config_section(files.get("auto_lots.json"))
-    if cfg_err:
-        return False, cfg_err
-
-    if version == 1 and "orders_data.json" in files and files.get("orders_data.json") is not None:
-        v1_err = _validate_backup_orders_list(files.get("orders_data.json"), legacy=True)
-        if v1_err:
-            return False, v1_err
-    elif version == 2:
-        v2_err = _validate_backup_v2_sections(payload)
-        if v2_err:
-            return False, v2_err
-
-    required_files = _REQUIRED_V1_FILES if version == 1 else _REQUIRED_V2_FILES
-    missing_files = [name for name in required_files if name not in files]
-    if missing_files:
-        return False, f"Бэкап неполный: отсутствуют обязательные разделы ({', '.join(missing_files)})."
-    return True, "OK"
-
-
-def _snapshot_files(paths: Any) -> Dict[str, Optional[bytes]]:
-    snapshots: Dict[str, Optional[bytes]] = {}
+def _snapshot_files(paths: Any) -> dict[str, bytes | None]:
+    snapshots: dict[str, bytes | None] = {}
     for file_path in paths:
         if os.path.exists(file_path):
             with open(file_path, "rb") as fh:
@@ -365,23 +232,23 @@ def _snapshot_files(paths: Any) -> Dict[str, Optional[bytes]]:
     return snapshots
 
 
-def _rollback_files(snapshots: Dict[str, Optional[bytes]]) -> None:
+def _rollback_files(snapshots: dict[str, bytes | None]) -> None:
     for file_path, raw_bytes in snapshots.items():
         try:
             if raw_bytes is None:
                 if os.path.exists(file_path):
                     os.remove(file_path)
             else:
-                _write_bytes_atomic(file_path, raw_bytes)
+                write_bytes_atomic(file_path, raw_bytes)
         except OSError as exc:
-            logger.error(f"Не удалось откатить файл {file_path} после сбоя восстановления: {exc}")
+            logger.error(f"Failed to roll back file {file_path} after restore failure: {exc}")
 
 
 def _extract_restore_snapshots(
     payload: Mapping[str, Any],
     version: Any,
     files: Mapping[str, Any],
-) -> Tuple[bool, str, List[Any], Dict[str, Any]]:
+) -> tuple[bool, str, list[Any], dict[str, Any]]:
     if version != 1:
         orders_snapshot = list(payload.get("orders") or [])
         state_val = payload.get("state")
@@ -441,10 +308,10 @@ def _write_restored_files(
         parent = os.path.dirname(file_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        if not _safe_write_json(file_path, value):
+        if not safe_write_json(file_path, value):
             raise OSError(f"Не удалось записать {file_name}")
         if file_name == "auto_lots.json" and target_paths.config_bak_path:
-            if not _safe_write_json(target_paths.config_bak_path, value):
+            if not safe_write_json(target_paths.config_bak_path, value):
                 raise OSError("Не удалось обновить auto_lots.json.bak")
 
 
@@ -453,7 +320,7 @@ def _refresh_runtime_after_restore(
     target_state: rt.AppState,
     target_ui: rt.UiCache,
     *,
-    on_orders_restored: Optional[Callable[[], Any]] = None,
+    on_orders_restored: Callable[[], Any] | None = None,
 ) -> None:
     rt.clear_memory_contexts(state=target_state, ui=target_ui)
     rt.invalidate_panel_balance_cache(ui=target_ui)
@@ -468,25 +335,25 @@ def _refresh_runtime_after_restore(
         try:
             on_orders_restored()
         except Exception as seq_exc:
-            logger.warning(f"Предупреждение при синхронизации status_applied_seq после restore: {seq_exc}")
+            logger.warning(f"Warning syncing status_applied_seq after restore: {seq_exc}")
     try:
         load_config(paths=target_paths, state=target_state)
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-        logger.warning(f"Предупреждение при перечитывании конфига после восстановления бэкапа: {exc}")
+        logger.warning(f"Warning reloading config after backup restore: {exc}")
 
 
-def _restore_backup_wrapper(
-    payload: Dict[str, Any],
+def restore_backup_wrapper(
+    payload: dict[str, Any],
     *,
-    paths: Optional[rt.AutoSMMPaths] = None,
-    state: Optional[rt.AppState] = None,
-    ui: Optional[rt.UiCache] = None,
-    on_orders_restored: Optional[Callable[[], Any]] = None,
-) -> Tuple[bool, str]:
+    paths: rt.AutoSMMPaths | None = None,
+    state: rt.AppState | None = None,
+    ui: rt.UiCache | None = None,
+    on_orders_restored: Callable[[], Any] | None = None,
+) -> tuple[bool, str]:
     target_paths = paths if paths is not None else rt.PATHS
     target_state = state if state is not None else rt.STATE
     target_ui = ui if ui is not None else rt.UI
-    ok, error = _validate_backup_wrapper(payload)
+    ok, error = validate_backup_wrapper(payload, allowed_v2_files=set(get_backup_file_map().keys()))
     if not ok:
         return False, error
     version = payload.get("autosmm_backup_version")
@@ -498,7 +365,7 @@ def _restore_backup_wrapper(
     try:
         file_map = get_backup_file_map(paths=target_paths)
         with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
-            if not _create_full_backup(reason="before_restore", paths=target_paths):
+            if not create_full_backup(reason="before_restore", paths=target_paths):
                 return False, "Не удалось создать аварийный бэкап. Восстановление отменено."
             snapshot_paths = list(file_map.values())
             if target_paths.config_bak_path:
@@ -523,5 +390,5 @@ def _restore_backup_wrapper(
             "Рекомендуется перезапустить Cardinal, чтобы все состояния точно перечитались."
         )
     except (OSError, sqlite3.Error, RuntimeError, json.JSONDecodeError, ValueError, TypeError) as exc:
-        logger.error(f"Ошибка восстановления бэкапа AutoSMM: {exc}")
+        logger.error(f"AutoSMM backup restore failed: {exc}")
         return False, f"❌ Не удалось восстановить бэкап: {exc}"

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 from urllib.parse import urlsplit
 
 import requests
 
 from ..models import normalize_api_url
-from .panel_errors import _format_balance_body_for_log, _sanitize_secret_text
+from .panel_errors import format_balance_body_for_log, sanitize_secret_text
 
 LOGGER_PREFIX = "[AUTO autosmm]"
 logger = logging.getLogger("FPC.autosmm")
@@ -20,8 +20,8 @@ PANEL_API_HEADERS = {
 }
 
 
-def _stringify_panel_params(params: Optional[Dict[str, Any]]) -> Dict[str, str]:
-    encoded: Dict[str, str] = {}
+def _stringify_panel_params(params: dict[str, Any] | None) -> dict[str, str]:
+    encoded: dict[str, str] = {}
     for key, value in (params or {}).items():
         if value is None:
             continue
@@ -29,7 +29,7 @@ def _stringify_panel_params(params: Optional[Dict[str, Any]]) -> Dict[str, str]:
     return encoded
 
 
-def _decode_panel_response_payload(response: Optional[requests.Response]) -> Tuple[Any, str, bool]:
+def _decode_panel_response_payload(response: requests.Response | None) -> tuple[Any, str, bool]:
     raw_text = response.text if response is not None else ""
     if response is None:
         return None, raw_text, True
@@ -47,15 +47,10 @@ def _decode_panel_response_payload(response: Optional[requests.Response]) -> Tup
 
 def _panel_response_looks_like_html(raw_text: str) -> bool:
     snippet = str(raw_text or "").lstrip()[:240].lower()
-    return (
-        snippet.startswith("<!doctype")
-        or snippet.startswith("<html")
-        or snippet.startswith("<head")
-        or snippet.startswith("<body")
-    )
+    return snippet.startswith(("<!doctype", "<html", "<head", "<body"))
 
 
-def _format_panel_http_trace(response: Optional[requests.Response]) -> str:
+def format_panel_http_trace(response: requests.Response | None) -> str:
     if response is None:
         return ""
     responses = [*(getattr(response, "history", None) or ()), response]
@@ -69,10 +64,10 @@ _NON_IDEMPOTENT_ACTIONS = frozenset({"add", "refill", "cancel"})
 
 def _should_retry_panel_via_get(
     action: str,
-    response: Optional[requests.Response],
+    response: requests.Response | None,
     payload: Any,
     invalid_json: bool,
-    post_exception: Optional[Exception],
+    post_exception: Exception | None,
 ) -> bool:
     # Never retry non-idempotent actions except when the panel clearly rejected POST as a method.
     # Timeout / ConnectionError / HTML after POST can mean the action was already accepted.
@@ -96,7 +91,7 @@ def _should_retry_panel_via_get(
 
 def _panel_api_request(
     api_url: str,
-    params: Dict[str, Any],
+    params: dict[str, Any],
     timeout: int = 15,
 ) -> requests.Response:
     """Call a PerfectPanel / SocPanel v2 endpoint.
@@ -114,8 +109,8 @@ def _panel_api_request(
     if action == "balance" and urlsplit(url).netloc in ("vingboost.com", "vingboost.com:443"):
         return requests.get(url, params=data, headers=PANEL_API_HEADERS, timeout=timeout)
 
-    post_error: Optional[Exception] = None
-    response: Optional[requests.Response] = None
+    post_error: Exception | None = None
+    response: requests.Response | None = None
     payload: Any = None
     invalid_json = True
 
@@ -126,10 +121,10 @@ def _panel_api_request(
             return response
         fallback_detail = (
             f"{LOGGER_PREFIX} PANEL API POST fallback to GET: action={action}, "
-            f"{_format_panel_http_trace(response)}"
+            f"{format_panel_http_trace(response)}"
         )
         if action == "balance":
-            fallback_detail += f", body={_format_balance_body_for_log(raw_text, data.get('key'))}"
+            fallback_detail += f", body={format_balance_body_for_log(raw_text, data.get('key'))}"
         logger.info(fallback_detail)
     except requests.exceptions.RequestException as ex:
         post_error = ex
@@ -137,7 +132,7 @@ def _panel_api_request(
             raise
         logger.info(
             f"{LOGGER_PREFIX} PANEL API POST failed, trying GET: action={action}, "
-            f"error={_sanitize_secret_text(ex, data.get('key'))}"
+            f"error={sanitize_secret_text(ex, data.get('key'))}"
         )
 
     try:
@@ -148,24 +143,24 @@ def _panel_api_request(
         raise
 
 
-def _panel_api_json(
+def panel_api_json(
     api_url: str,
-    params: Dict[str, Any],
+    params: dict[str, Any],
     timeout: int = 15,
-) -> Tuple[requests.Response, Any, str, bool]:
+) -> tuple[requests.Response, Any, str, bool]:
     action = (params or {}).get("action")
     raw_key = str((params or {}).get("key") or "")
     masked_params = dict(params or {})
     if "key" in masked_params:
         masked_params["key"] = f"{raw_key[:4]}***" if len(raw_key) > 4 else "***"
-    safe_url = _sanitize_secret_text(api_url, raw_key)
+    safe_url = sanitize_secret_text(api_url, raw_key)
     logger.debug(f"[PANEL REQ] url={safe_url}, action={action}, params={masked_params}")
     response = _panel_api_request(api_url, params, timeout=timeout)
     payload, raw_text, invalid_json = _decode_panel_response_payload(response)
-    trace = _format_panel_http_trace(response)
+    trace = format_panel_http_trace(response)
     summary = f"[PANEL RESP] {trace}, action={action}, invalid_json={invalid_json}"
     if action != "balance":
-        safe_body = _sanitize_secret_text(str(raw_text or "")[:600], raw_key)[:300]
+        safe_body = sanitize_secret_text(str(raw_text or "")[:600], raw_key)[:300]
         summary += f", body={safe_body}"
     logger.debug(summary)
     return response, payload, raw_text, invalid_json

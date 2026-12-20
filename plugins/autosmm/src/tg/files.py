@@ -7,51 +7,47 @@ import json
 import os
 import threading
 from datetime import datetime
-from typing import Any, Tuple
+from typing import Any
 
 from telebot import types
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import runtime as rt
-from ..storage import db_inbox
-from ..storage.backups import _create_full_backup, _restore_backup_wrapper
+from ..storage.backups import create_full_backup, restore_backup_wrapper
+from ..storage.maintenance import read_log_export_bytes, wipe_all_autosmm_data
 from ..storage.storage import (
     CONFIG_LOCK,
     ORDERS_LOCK,
     STATE_LOCK,
-    read_log_export_bytes,
-    wipe_all_autosmm_data,
+    get_inbox_counts,
 )
 from .common import (
     STATE_RESTORE_BACKUP,
-    _is_authorized_tg_user,
     clear_navigation_states,
     clear_step_handler,
     clear_tg_state,
     extract_call_ids,
     h,
+    is_authorized_tg_user,
     register_navigation_target,
     safe_answer_callback,
     safe_edit_message_text,
-    send_tg_notification,
     set_tg_state,
+)
+from .inbox_ui import (
+    inbox_clear_dead_callback as inbox_clear_dead_callback,
+)
+from .inbox_ui import (
+    inbox_dead_letters_menu as inbox_dead_letters_menu,
+)
+from .inbox_ui import (
+    inbox_requeue_all_callback as inbox_requeue_all_callback,
+)
+from .inbox_ui import (
+    send_dead_letter_notification as send_dead_letter_notification,
 )
 
 MAX_BACKUP_UPLOAD_BYTES = 20 * 1024 * 1024
-
-
-def send_dead_letter_notification(chat_id: Any, event_key: str, error_text: str) -> None:
-    """Send a Telegram alert with a button to open the dead-letter inbox screen."""
-    kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton("📥 Очередь сбоев", callback_data="asmm:inbox_dead_letters"))
-    clipped = str(error_text or "неизвестная ошибка")[:250]
-    text = (
-        "⚠️ <b>Событие перемещено в dead_letter</b>\n\n"
-        f"Ключ: <code>{h(event_key)}</code>\n"
-        f"Причина: <code>{h(clipped)}</code>\n\n"
-        "Откройте «📁 Бэкап / файлы → 📥 Очередь сбоев», чтобы повторить или очистить событие."
-    )
-    send_tg_notification(chat_id, text, reply_markup=kb, parse_mode="HTML")
 
 
 def _render_files_menu(call: types.CallbackQuery) -> None:
@@ -63,7 +59,7 @@ def _render_files_menu(call: types.CallbackQuery) -> None:
     clear_tg_state(chat_id, user_id)
 
     try:
-        dead_count = int(db_inbox.get_inbox_counts().get("dead_letter", 0))
+        dead_count = int(get_inbox_counts().get("dead_letter", 0))
     except Exception:
         dead_count = 0
     dead_label = f"📥 Очередь сбоев ({dead_count})" if dead_count > 0 else "📥 Очередь сбоев"
@@ -97,12 +93,12 @@ def files_menu_callback(call: types.CallbackQuery) -> None:
 
 
 def _delete_autosmm_data_for_chat(chat_id: int) -> None:
-    """Полная очистка данных AutoSMM для указанного чата после аварийного бэкапа."""
+    """Wipe all AutoSMM data for the specified chat after creating an emergency backup."""
     with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
         try:
-            backup_path = _create_full_backup(reason="before_delete")
+            backup_path = create_full_backup(reason="before_delete")
         except Exception as ex:
-            rt.logger.exception(f"Не удалось создать аварийный бэкап перед очисткой: {ex}")
+            rt.logger.exception(f"Failed to create emergency backup before wipe: {ex}")
             backup_path = None
         if backup_path:
             rt.STATE.running = False
@@ -123,7 +119,7 @@ def _delete_autosmm_data_for_chat(chat_id: int) -> None:
             if os.fstat(backup_file.fileno()).st_size <= MAX_BACKUP_UPLOAD_BYTES:
                 rt.STATE.bot.send_document(chat_id, backup_file, caption="Аварийный бэкап AutoSMM перед очисткой")
     except Exception as ex:
-        rt.logger.warning(f"Не удалось отправить аварийный бэкап пользователю: {ex}")
+        rt.logger.warning(f"Failed to send emergency backup to user: {ex}")
 
     filename = os.path.basename(backup_path)
     if failed:
@@ -142,7 +138,7 @@ def _delete_autosmm_data_for_chat(chat_id: int) -> None:
 
 
 def auto_smm_delete(message: types.Message) -> None:
-    """Полная очистка данных AutoSMM после аварийного бэкапа."""
+    """Wipe all AutoSMM data after creating an emergency backup."""
     _delete_autosmm_data_for_chat(message.chat.id)
 
 
@@ -171,9 +167,9 @@ def full_backup_confirm(call: types.CallbackQuery) -> None:
     if chat_id is None:
         return
     try:
-        backup_path = _create_full_backup(reason="manual_export")
+        backup_path = create_full_backup(reason="manual_export")
     except Exception as ex:
-        rt.logger.exception(f"Не удалось создать ручной бэкап AutoSMM: {ex}")
+        rt.logger.exception(f"Failed to create manual AutoSMM backup: {ex}")
         backup_path = None
     if not backup_path:
         rt.STATE.bot.send_message(
@@ -294,13 +290,13 @@ def full_autosmm_delete_confirm(call: types.CallbackQuery) -> None:
     _delete_autosmm_data_for_chat(chat_id)
 
 
-def _send_log_file_async(chat_id: int, caption_prefix: str, on_empty_text: str = "Логи пока не найдены.") -> None:
+def send_log_file_async(chat_id: int, caption_prefix: str, on_empty_text: str = "Логи пока не найдены.") -> None:
     def _worker() -> None:
         for handler in list(rt.logger.handlers):
             try:
                 handler.flush()
             except Exception as flush_exc:
-                rt.logger.debug(f"Не удалось сбросить буфер обработчика логов: {flush_exc}")
+                rt.logger.debug(f"Failed to flush log handler buffer: {flush_exc}")
 
         log_path = rt.PATHS.log_path
         if not os.path.exists(log_path) or os.path.getsize(log_path) == 0:
@@ -341,7 +337,7 @@ def export_errors(call: types.CallbackQuery) -> None:
     if chat_id is None:
         safe_answer_callback(call)
         return
-    _send_log_file_async(chat_id, "📝 <b>Логи AutoSMM</b>", on_empty_text="Логи ошибок пока не найдены.")
+    send_log_file_async(chat_id, "📝 <b>Логи AutoSMM</b>", on_empty_text="Логи ошибок пока не найдены.")
     safe_answer_callback(call, "Логи отправляются...")
     _render_files_menu(call)
 
@@ -352,12 +348,12 @@ def _files_back_kb() -> InlineKeyboardMarkup:
     return kb_
 
 
-def _receive_tg_json_document(message: types.Message, *, context_label: str) -> Tuple[bool, Any]:
+def _receive_tg_json_document(message: types.Message, *, context_label: str) -> tuple[bool, Any]:
     chat_id = getattr(getattr(message, "chat", None), "id", None)
     user_id = getattr(getattr(message, "from_user", None), "id", None)
 
-    if not _is_authorized_tg_user(user_id):
-        rt.logger.warning(f"Отклонена неавторизованная загрузка {context_label}: user_id={user_id}")
+    if not is_authorized_tg_user(user_id):
+        rt.logger.warning(f"Rejected unauthorized upload ({context_label}): user_id={user_id}")
         return False, None
 
     document = getattr(message, "document", None)
@@ -392,7 +388,7 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
             reply_markup=_files_back_kb(),
             parse_mode="HTML",
         )
-        rt.logger.error(f"Ошибка декодирования JSON ({context_label}): {e}")
+        rt.logger.error(f"JSON decode error ({context_label}): {e}")
         return False, None
     except Exception as e:
         rt.STATE.bot.send_message(
@@ -401,7 +397,7 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
             reply_markup=_files_back_kb(),
             parse_mode="HTML",
         )
-        rt.logger.error(f"Ошибка загрузки документа ({context_label}): {e}")
+        rt.logger.error(f"Document upload error ({context_label}): {e}")
         return False, None
 
 
@@ -412,7 +408,7 @@ def handle_backup_restore_upload(message: types.Message) -> None:
         return
 
     try:
-        _ok, result_text = _restore_backup_wrapper(data)
+        _ok, result_text = restore_backup_wrapper(data)
         rt.STATE.bot.send_message(message.chat.id, h(result_text), reply_markup=_files_back_kb(), parse_mode="HTML")
     except Exception as e:
         rt.STATE.bot.send_message(
@@ -421,102 +417,7 @@ def handle_backup_restore_upload(message: types.Message) -> None:
             reply_markup=_files_back_kb(),
             parse_mode="HTML",
         )
-        rt.logger.error(f"Неизвестная ошибка при восстановлении бэкапа: {e}")
-
-
-def _render_inbox_dead_letters(call: types.CallbackQuery) -> None:
-    chat_id, message_id, user_id = extract_call_ids(call)
-    if chat_id is None:
-        return
-    clear_step_handler(chat_id)
-    clear_navigation_states(chat_id)
-    clear_tg_state(chat_id, user_id)
-
-    try:
-        counts = db_inbox.get_inbox_counts()
-        items = db_inbox.list_dead_letter_inbox_events(limit=10)
-    except Exception as exc:
-        rt.logger.warning(f"Не удалось прочитать event_inbox: {exc}")
-        counts = {"pending": 0, "dead_letter": 0}
-        items = []
-
-    pending_cnt = int(counts.get("pending", 0))
-    dead_cnt = int(counts.get("dead_letter", 0))
-    lines = [
-        "<b>📥 Очередь сбоев AutoSMM (event_inbox)</b>",
-        "",
-        f"В ожидании (pending): <code>{h(pending_cnt)}</code>",
-        f"Сбои (dead_letter): <code>{h(dead_cnt)}</code>",
-    ]
-    if not items:
-        lines.extend(["", "✅ Событий в <code>dead_letter</code> сейчас нет."])
-    else:
-        lines.append("")
-        for idx, item in enumerate(items, start=1):
-            err_preview = str(item.get("last_error") or "без описания")[:100]
-            lines.append(
-                f"{idx}. <code>{h(item.get('event_type'))}</code> · "
-                f"<code>{h(item.get('event_key'))}</code> (попыток: {h(item.get('attempts'))})\n"
-                f"   <i>{h(err_preview)}</i>"
-            )
-    txt_ = "\n".join(lines)
-
-    kb_ = InlineKeyboardMarkup(row_width=1)
-    if items:
-        kb_.add(
-            InlineKeyboardButton("🔁 Повторить все", callback_data="asmm:inbox_requeue_all"),
-            InlineKeyboardButton("🗑️ Очистить dead_letter", callback_data="asmm:inbox_clear_dead"),
-        )
-    kb_.add(
-        InlineKeyboardButton("🔄 Обновить", callback_data="asmm:inbox_dead_letters"),
-        InlineKeyboardButton("◀️ Назад", callback_data="asmm:files_menu"),
-    )
-    if message_id is not None:
-        safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
-    else:
-        rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
-
-
-def inbox_dead_letters_menu(call: types.CallbackQuery) -> None:
-    safe_answer_callback(call)
-    _render_inbox_dead_letters(call)
-
-
-def inbox_requeue_all_callback(call: types.CallbackQuery) -> None:
-    requeued = db_inbox.requeue_all_dead_letter_events()
-    if requeued > 0 and rt.STATE.cardinal_instance is not None and rt.STATE.running:
-        def _run_replay(cardinal_ref: Any) -> None:
-            try:
-                from ..core.funpay_events import replay_pending_inbox_events
-
-                replay_pending_inbox_events(cardinal_ref)
-            except Exception as exc:
-                rt.logger.warning(f"Повторная обработка dead_letter завершилась с ошибкой: {exc}")
-
-        worker = threading.Thread(
-            target=_run_replay,
-            args=(rt.STATE.cardinal_instance,),
-            daemon=True,
-            name="autosmm-inbox-requeue",
-        )
-        rt.register_background_thread(worker)
-        worker.start()
-
-    safe_answer_callback(
-        call,
-        f"Возвращено в очередь: {requeued}" if requeued > 0 else "Нет событий для повтора",
-    )
-    _render_inbox_dead_letters(call)
-
-
-def inbox_clear_dead_callback(call: types.CallbackQuery) -> None:
-    removed = db_inbox.clear_dead_letter_events()
-    safe_answer_callback(
-        call,
-        f"Удалено из dead_letter: {removed}" if removed > 0 else "Очередь сбоев уже пуста",
-    )
-    _render_inbox_dead_letters(call)
+        rt.logger.error(f"Unexpected error restoring backup: {e}")
 
 
 register_navigation_target("asmm:files_menu", files_menu)
-register_navigation_target("asmm:inbox_dead_letters", inbox_dead_letters_menu)

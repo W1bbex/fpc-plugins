@@ -7,7 +7,7 @@ import logging
 import math
 import re
 from html import escape
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 from urllib.parse import quote, quote_plus
 
 import requests
@@ -39,7 +39,7 @@ PLACEHOLDER_API_KEYS = {
 }
 
 
-def _normalize_api_key(api_key: Any) -> str:
+def normalize_api_key(api_key: Any) -> str:
     value = str(api_key or "")
     value = value.translate(ZERO_WIDTH_INVISIBLE_CHARS)
     value = value.strip().strip("\"'").strip()
@@ -47,16 +47,16 @@ def _normalize_api_key(api_key: Any) -> str:
     return value
 
 
-def _sanitize_secret_text(text: Any, secret_value: Optional[str] = None) -> str:
+def sanitize_secret_text(text: Any, secret_value: str | None = None) -> str:
     cleaned = _SECRET_QUERY_PARAM_RE.sub(r"\1***", str(text or ""))
-    secret = _normalize_api_key(secret_value)
+    secret = normalize_api_key(secret_value)
     if secret and secret in cleaned:
         masked = f"{secret[:4]}***" if len(secret) > 8 else "***"
         cleaned = cleaned.replace(secret, masked)
     return cleaned
 
 
-def _format_balance_body_for_log(body: str, api_key: Optional[str]) -> str:
+def format_balance_body_for_log(body: str, api_key: str | None) -> str:
     """Keep the response in one log record and mask common credential representations."""
     if api_key:
         key_forms = {
@@ -78,118 +78,82 @@ def _format_balance_body_for_log(body: str, api_key: Optional[str]) -> str:
     return repr(_BALANCE_RESPONSE_SECRET_RE.sub(mask_field, body))
 
 
-def _stringify_for_matching(value: Any) -> str:
+def stringify_for_matching(value: Any) -> str:
     try:
         if isinstance(value, (dict, list, tuple)):
             return json.dumps(value, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
-        logger.debug(f"Не удалось сериализовать ответ панели для матчинга: {exc}")
+        logger.debug(f"Failed to serialize panel response for matching: {exc}")
     return str(value or "")
 
 
-def _map_panel_status_from_text(text: str) -> Optional[str]:
+_PANEL_STATUS_TOKEN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "unsupported_action",
+        (
+            "unsupported_action", "unsupported action", "action not supported",
+            "method not found", "invalid action", "unknown action", "endpoint not supported",
+        ),
+    ),
+    (
+        "service_inactive",
+        (
+            "service_inactive", "service inactive", "inactive service", "service is inactive",
+            "service disabled", "disabled service", "service not active", "service not found",
+            "incorrect service id", "wrong service id",
+        ),
+    ),
+    (
+        "insufficient_funds",
+        (
+            "insufficient_funds", "insufficient funds", "not enough funds", "not_enough_funds",
+            "not enough balance", "not enough money", "insufficient balance",
+        ),
+    ),
+    (
+        "user_inactive",
+        (
+            "user_inactive", "user inactive", "inactive user", "invalid api key",
+            "api key invalid", "incorrect api key", "wrong api key", "api key not found",
+            "bad api key", "account inactive", "inactive account",
+        ),
+    ),
+    ("rate_limited", ("rate_limited", "rate limit", "too many requests", "too_many_requests")),
+    (
+        "validation_error",
+        (
+            "validation_error", "validation error", "invalid link", "invalid url",
+            "invalid quantity", "incorrect quantity", "invalid format", "required parameter",
+            "parameter is required", "missing parameter", "less than minimum", "more than maximum",
+            "min quantity", "max quantity",
+        ),
+    ),
+)
+
+
+def map_panel_status_from_text(text: str) -> str | None:
+    """Map free-form SMM panel error text onto a canonical error code."""
     haystack_raw = str(text or "").lower()
     if not haystack_raw:
         return None
-
     haystack = haystack_raw.replace("-", "_")
     haystack_spaces = haystack.replace("_", " ")
-
-    def has_any(tokens: List[str]) -> bool:
+    for status_code, tokens in _PANEL_STATUS_TOKEN_RULES:
         for token in tokens:
-            token_norm = str(token or "").lower().replace("-", "_")
+            token_norm = token.lower().replace("-", "_")
             if token_norm in haystack or token_norm.replace("_", " ") in haystack_spaces:
-                return True
-        return False
-
-    if has_any([
-        "unsupported_action",
-        "unsupported action",
-        "action not supported",
-        "method not found",
-        "invalid action",
-        "unknown action",
-        "endpoint not supported",
-    ]):
-        return "unsupported_action"
-
-    if has_any([
-        "service_inactive",
-        "service inactive",
-        "inactive service",
-        "service is inactive",
-        "service disabled",
-        "disabled service",
-        "service not active",
-        "service not found",
-        "incorrect service id",
-        "wrong service id",
-    ]):
-        return "service_inactive"
-
-    if has_any([
-        "insufficient_funds",
-        "insufficient funds",
-        "not enough funds",
-        "not_enough_funds",
-        "not enough balance",
-        "not enough money",
-        "insufficient balance",
-    ]):
-        return "insufficient_funds"
-
-    if has_any([
-        "user_inactive",
-        "user inactive",
-        "inactive user",
-        "invalid api key",
-        "api key invalid",
-        "incorrect api key",
-        "wrong api key",
-        "api key not found",
-        "bad api key",
-        "account inactive",
-        "inactive account",
-    ]):
-        return "user_inactive"
-
-    if has_any([
-        "rate_limited",
-        "rate limit",
-        "too many requests",
-        "too_many_requests",
-    ]):
-        return "rate_limited"
-
-    if has_any([
-        "validation_error",
-        "validation error",
-        "invalid link",
-        "invalid url",
-        "invalid quantity",
-        "incorrect quantity",
-        "invalid format",
-        "required parameter",
-        "parameter is required",
-        "missing parameter",
-        "less than minimum",
-        "more than maximum",
-        "min quantity",
-        "max quantity",
-    ]):
-        return "validation_error"
-
+                return status_code
     return None
 
 
 def _classify_local_or_exception_result(
     payload: Any,
-    http_status: Optional[int],
-    exception: Optional[Exception],
-    local_status: Optional[str],
-    local_detail: Optional[str],
-    secret_value: Optional[str] = None,
-) -> Optional[Dict]:
+    http_status: int | None,
+    exception: Exception | None,
+    local_status: str | None,
+    local_detail: str | None,
+    secret_value: str | None = None,
+) -> dict | None:
     if local_status:
         return {
             "error": local_status,
@@ -200,7 +164,7 @@ def _classify_local_or_exception_result(
                 "unsupported_action",
                 "validation_error",
             ) else "TRANSPORT_ERROR",
-            "detail": _sanitize_secret_text(local_detail or "Локальная ошибка конфигурации.", secret_value),
+            "detail": sanitize_secret_text(local_detail or "Локальная ошибка конфигурации.", secret_value),
             "response": payload,
             "http_status": http_status,
         }
@@ -210,7 +174,7 @@ def _classify_local_or_exception_result(
         return {
             "error": error_code,
             "error_class": "TRANSPORT_ERROR",
-            "detail": _sanitize_secret_text(exception, secret_value),
+            "detail": sanitize_secret_text(exception, secret_value),
             "response": payload,
             "http_status": http_status,
         }
@@ -222,11 +186,11 @@ def _classify_panel_payload_result(
     payload: Any,
     raw_text: str,
     text_for_match: str,
-    http_status: Optional[int],
+    http_status: int | None,
     invalid_json: bool,
-    secret_value: Optional[str] = None,
-) -> Dict:
-    def _result(error: str, error_class: Optional[str], detail: str, response: Any) -> Dict:
+    secret_value: str | None = None,
+) -> dict:
+    def _result(error: str, error_class: str | None, detail: str, response: Any) -> dict:
         return {
             "error": error,
             "error_class": error_class,
@@ -252,7 +216,7 @@ def _classify_panel_payload_result(
         return _result(
             "rate_limited",
             "TRANSPORT_ERROR",
-            _sanitize_secret_text(detail_src or "HTTP 429", secret_value),
+            sanitize_secret_text(detail_src or "HTTP 429", secret_value),
             raw_text if invalid_json else raw_or_payload,
         )
 
@@ -260,7 +224,7 @@ def _classify_panel_payload_result(
         return _result(
             "invalid_json",
             "TRANSPORT_ERROR",
-            _sanitize_secret_text(raw_text or "Не удалось разобрать JSON-ответ панели.", secret_value),
+            sanitize_secret_text(raw_text or "Не удалось разобрать JSON-ответ панели.", secret_value),
             raw_text,
         )
 
@@ -269,14 +233,14 @@ def _classify_panel_payload_result(
     if is_http_error and not (is_4xx_error and has_payload_error):
         return _result("http_error", "TRANSPORT_ERROR", f"HTTP {http_status}", raw_or_payload)
 
-    match_source = _stringify_for_matching(payload) if is_http_error else text_for_match
-    mapped_status = _map_panel_status_from_text(match_source)
+    match_source = stringify_for_matching(payload) if is_http_error else text_for_match
+    mapped_status = map_panel_status_from_text(match_source)
     if mapped_status:
         error_class = "TRANSPORT_ERROR" if mapped_status == "rate_limited" else "PANEL_ERROR"
         return _result(
             mapped_status,
             error_class,
-            _sanitize_secret_text(text_for_match or mapped_status, secret_value),
+            sanitize_secret_text(text_for_match or mapped_status, secret_value),
             payload if is_http_error else raw_or_payload,
         )
 
@@ -289,22 +253,22 @@ def _classify_panel_payload_result(
     return _result(
         "unknown",
         "UNKNOWN_ERROR",
-        _sanitize_secret_text(text_for_match or "Неизвестный ответ панели.", secret_value),
+        sanitize_secret_text(text_for_match or "Неизвестный ответ панели.", secret_value),
         raw_or_payload,
     )
 
 
-def _classify_panel_api_result(
+def classify_panel_api_result(
     action: str,
-    response: Optional[requests.Response] = None,
+    response: requests.Response | None = None,
     payload: Any = None,
     raw_text: str = "",
-    exception: Optional[Exception] = None,
+    exception: Exception | None = None,
     invalid_json: bool = False,
-    local_status: Optional[str] = None,
-    local_detail: Optional[str] = None,
-    secret_value: Optional[str] = None,
-) -> Dict:
+    local_status: str | None = None,
+    local_detail: str | None = None,
+    secret_value: str | None = None,
+) -> dict:
     http_status = response.status_code if response is not None else None
     pre_classified = _classify_local_or_exception_result(
         payload=payload,
@@ -318,8 +282,8 @@ def _classify_panel_api_result(
         return pre_classified
 
     text_for_match = " ".join(part for part in [
-        _stringify_for_matching(payload),
-        _stringify_for_matching(raw_text),
+        stringify_for_matching(payload),
+        stringify_for_matching(raw_text),
     ] if part).strip()
 
     return _classify_panel_payload_result(
@@ -333,15 +297,15 @@ def _classify_panel_api_result(
     )
 
 
-def _is_placeholder_api_key(api_key: Any) -> bool:
-    key = _normalize_api_key(api_key)
+def is_placeholder_api_key(api_key: Any) -> bool:
+    key = normalize_api_key(api_key)
     return (not key) or (key.lower() in PLACEHOLDER_API_KEYS)
 
 
-def _build_invalid_api_key_payload(service_number: int, action: str, api_key: Any) -> Dict:
-    key = _normalize_api_key(api_key)
+def _build_invalid_api_key_payload(service_number: int, action: str, api_key: Any) -> dict:
+    key = normalize_api_key(api_key)
     key_len = len(key)
-    if _is_placeholder_api_key(key):
+    if is_placeholder_api_key(key):
         detail = (
             f"API-ключ не задан для service_number={service_number} перед action={action}."
         )
@@ -368,9 +332,9 @@ def _build_invalid_api_key_payload(service_number: int, action: str, api_key: An
     }
 
 
-def _validate_api_key_for_action(service_number: int, action: str, api_key: Any) -> Optional[Dict]:
-    key = _normalize_api_key(api_key)
-    if _is_placeholder_api_key(key):
+def validate_api_key_for_action(service_number: int, action: str, api_key: Any) -> dict | None:
+    key = normalize_api_key(api_key)
+    if is_placeholder_api_key(key):
         return _build_invalid_api_key_payload(service_number, action, api_key)
     if len(key) < MIN_API_KEY_LENGTH or len(key) > MAX_API_KEY_LENGTH:
         return _build_invalid_api_key_payload(service_number, action, api_key)
@@ -390,16 +354,16 @@ def parse_panel_balance_value(raw_value: Any) -> float:
     return value
 
 
-def _format_balance_risk_value(balance_payload: Optional[Dict[str, Any]]) -> str:
+def _format_balance_risk_value(balance_payload: dict[str, Any] | None) -> str:
     if not isinstance(balance_payload, dict) or not balance_payload.get("ok"):
         return "недоступно"
     return str(balance_payload.get("text") or "недоступно")
 
 
-def _build_transport_error_balance_note(
-    balance_before: Optional[Dict[str, Any]],
-    balance_after: Optional[Dict[str, Any]],
-) -> Tuple[str, str]:
+def build_transport_error_balance_note(
+    balance_before: dict[str, Any] | None,
+    balance_after: dict[str, Any] | None,
+) -> tuple[str, str]:
     before_text = _format_balance_risk_value(balance_before)
     after_text = _format_balance_risk_value(balance_after)
 

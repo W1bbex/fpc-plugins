@@ -35,7 +35,7 @@ def test_fresh_process_accepts_status_after_persisted_sequence(tmp_path, startup
         for name in ('NewMessageEvent', 'NewOrderEvent', 'OrderStatusChangedEvent'):
             setattr(events, name, type(name, (), {}))
         from src import plugin, runtime as rt
-        from src.core import orders
+        from src.core import order_status_apply, orders
         from src.storage import storage
 
         rt.configure_paths(Path(sys.argv[2]) / 'plugins' / 'AutoSMM.py')
@@ -53,10 +53,10 @@ def test_fresh_process_accepts_status_after_persisted_sequence(tmp_path, startup
 
         with (
             patch.object(socket.socket, 'connect', side_effect=AssertionError('Network is forbidden')),
-            patch.object(orders, '_fetch_single_order_status', return_value=result),
-            patch.object(orders, '_send_completion_notification_if_needed', side_effect=notify),
+            patch.object(orders, 'fetch_single_order_status', return_value=result),
+            patch.object(order_status_apply, 'send_completion_notification_if_needed', side_effect=notify),
             patch.object(plugin, '_register_telegram_callbacks', side_effect=poll),
-            patch.object(plugin, '_recover_buyer_flow_runtime', side_effect=poll),
+            patch.object(plugin, 'recover_buyer_flow_runtime', side_effect=poll),
             patch.object(plugin, '_start_background_threads'),
         ):
             getattr(plugin, sys.argv[4])(cardinal)
@@ -81,10 +81,12 @@ def test_fresh_process_accepts_status_after_persisted_sequence(tmp_path, startup
 
 
 def test_status_finances_are_consistent_at_every_commit(monkeypatch):
+    from src.core import order_status_apply
+
     storage.upsert_order_data(77, "ATOMIC", 9002, "pending", 100, "https://example.test", 100, 1)
     storage.update_order_fields("ATOMIC", spent=50, spent_rub=50, chistota=50)
     committed_states = []
-    original_update = orders.update_order_fields
+    original_update = order_status_apply.update_order_fields
 
     def observe_commit(order_id, **fields):
         updated = original_update(order_id, **fields)
@@ -92,9 +94,9 @@ def test_status_finances_are_consistent_at_every_commit(monkeypatch):
         committed_states.append((db_read["status"], row["spent"], row["chistota"]))
         return updated
 
-    monkeypatch.setattr(orders, "update_order_fields", observe_commit)
-    monkeypatch.setattr(orders, "_send_completion_notification_if_needed", lambda *_: None)
-    orders._apply_status_result(
+    monkeypatch.setattr(order_status_apply, "update_order_fields", observe_commit)
+    monkeypatch.setattr(order_status_apply, "send_completion_notification_if_needed", lambda *_: None)
+    orders.apply_status_result(
         None, storage.get_order_data("ATOMIC"),
         {"ok": True, "status": "completed", "charge": 20, "currency": "RUB", "remains": 0},
         request_seq=10,
@@ -104,11 +106,13 @@ def test_status_finances_are_consistent_at_every_commit(monkeypatch):
 
 
 def test_failed_status_write_does_not_emit_completion(monkeypatch):
+    from src.core import order_status_apply
+
     storage.upsert_order_data(77, "WRITE-FAIL", 9003, "pending", 100, "https://example.test", 100, 1)
     notifications = []
-    monkeypatch.setattr(orders, "update_order_fields", lambda *_args, **_kwargs: False)
-    monkeypatch.setattr(orders, "_send_completion_notification_if_needed", lambda *_: notifications.append(True))
-    orders._apply_status_result(
+    monkeypatch.setattr(order_status_apply, "update_order_fields", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(order_status_apply, "send_completion_notification_if_needed", lambda *_: notifications.append(True))
+    orders.apply_status_result(
         None, storage.get_order_data("WRITE-FAIL"),
         {"ok": True, "status": "completed", "charge": 20, "currency": "RUB", "remains": 0},
         request_seq=10,
@@ -119,14 +123,14 @@ def test_failed_status_write_does_not_emit_completion(monkeypatch):
 
 def test_stale_poll_never_overwrites_newer_finances(monkeypatch):
     storage.upsert_order_data(77, "RACE-FIN", 9004, "pending", 100, "https://example.test", 100, 1)
-    monkeypatch.setattr(orders, "_send_completion_notification_if_needed", lambda *_: None)
-    orders._apply_status_result(
+    monkeypatch.setattr(orders, "send_completion_notification_if_needed", lambda *_: None)
+    orders.apply_status_result(
         None,
         storage.get_order_data("RACE-FIN"),
         {"ok": True, "status": "completed", "charge": 20, "currency": "RUB", "remains": 0},
         request_seq=3,
     )
-    orders._apply_status_result(
+    orders.apply_status_result(
         None,
         storage.get_order_data("RACE-FIN"),
         {"ok": True, "status": "pending", "charge": 50, "currency": "RUB", "remains": 40},

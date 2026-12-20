@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from typing import Any, Dict, Mapping, Optional, Tuple
+from collections.abc import Mapping
+from typing import Any
 
 from ..models import (
     extract_progress_values,
@@ -17,9 +18,9 @@ from ..models import (
     safe_float,
     safe_int,
 )
-from .db import _json_dumps_optional, _json_loads_optional
+from .db import json_dumps_optional, json_loads_optional
 
-_ORDER_COLUMNS: Tuple[str, ...] = (
+_ORDER_COLUMNS: tuple[str, ...] = (
     "order_id",
     "chat_id",
     "buyer_id",
@@ -70,16 +71,16 @@ _ORDER_COLUMNS: Tuple[str, ...] = (
 )
 
 
-def _build_upsert_order_sql(columns: Tuple[str, ...]) -> str:
+def _build_upsert_order_sql(columns: tuple[str, ...]) -> str:
     col_list = ", ".join(columns)
     placeholders = ", ".join("?" for _ in columns)
     updates = ",\n    ".join(f"{col} = excluded.{col}" for col in columns if col != "order_id")
     return f"INSERT INTO orders (\n    {col_list}\n) VALUES (\n    {placeholders}\n)\nON CONFLICT(order_id) DO UPDATE SET\n    {updates}"
 
 
-_UPSERT_ORDER_SQL = _build_upsert_order_sql(_ORDER_COLUMNS)
+UPSERT_ORDER_SQL = _build_upsert_order_sql(_ORDER_COLUMNS)
 
-_KNOWN_ORDER_KEYS = {
+KNOWN_ORDER_KEYS = {
     "order_id",
     "chat_id",
     "buyer_id",
@@ -131,7 +132,7 @@ _KNOWN_ORDER_KEYS = {
     "date_str",
 }
 
-_NULLABLE_TEXT_FIELDS = (
+NULLABLE_TEXT_FIELDS = (
     "buyer_username",
     "lot_title",
     "service_name",
@@ -155,14 +156,14 @@ _NULLABLE_TEXT_FIELDS = (
 )
 
 _ROW_OPTIONAL_TEXT_KEYS = tuple(
-    k for k in _NULLABLE_TEXT_FIELDS if k not in ("customer_url", "fallback_reason", "date")
+    k for k in NULLABLE_TEXT_FIELDS if k not in ("customer_url", "fallback_reason", "date")
 )
 
 _PROGRESS_KEYS = ("total_quantity", "done_quantity", "left_quantity", "progress_percent")
 _PANEL_ID_ALIASES = ("id_zakaz", "twiboost_id", "panel_order_id")
 
 
-def normalize_fallback_pair(fallback_used: Any, fallback_reason: Any) -> Tuple[Optional[int], Optional[str]]:
+def normalize_fallback_pair(fallback_used: Any, fallback_reason: Any) -> tuple[int | None, str | None]:
     """Normalize `(fallback_used, fallback_reason)` into SQLite column values."""
     if fallback_used is True:
         reason = None if fallback_reason in (None, "") else str(fallback_reason)
@@ -172,7 +173,7 @@ def normalize_fallback_pair(fallback_used: Any, fallback_reason: Any) -> Tuple[O
     return None, None
 
 
-def apply_fallback_fields(target: Dict[str, Any], fallback_used: Any, fallback_reason: Any) -> None:
+def apply_fallback_fields(target: dict[str, Any], fallback_used: Any, fallback_reason: Any) -> None:
     """Synchronize `fallback_used` and `fallback_reason` keys on a mutable order dict."""
     if fallback_used is True:
         target["fallback_used"] = True
@@ -188,7 +189,7 @@ def apply_fallback_fields(target: Dict[str, Any], fallback_used: Any, fallback_r
         target.pop("fallback_reason", None)
 
 
-def apply_partial_order_field(order: Dict[str, Any], key: str, value: Any) -> None:
+def apply_partial_order_field(order: dict[str, Any], key: str, value: Any) -> None:
     """Apply a single partial field update onto an order dict while respecting aliases and nulls."""
     if key == "funpay_status":
         norm_status = normalize_funpay_status(value)
@@ -214,13 +215,13 @@ def apply_partial_order_field(order: Dict[str, Any], key: str, value: Any) -> No
             order["date"] = str(value)
             order["date_str"] = str(value)
         return
-    if value is None or (key in _NULLABLE_TEXT_FIELDS and value == ""):
+    if value is None or (key in NULLABLE_TEXT_FIELDS and value == ""):
         order.pop(key, None)
     else:
         order[key] = value
 
 
-def apply_partial_order_fields(order: Dict[str, Any], fields: Mapping[str, Any]) -> None:
+def apply_partial_order_fields(order: dict[str, Any], fields: Mapping[str, Any]) -> None:
     """Apply partial order field updates and normalized fallback flags onto an order dict."""
     for key, value in fields.items():
         if key not in ("fallback_used", "fallback_reason", "is_refunded"):
@@ -229,28 +230,7 @@ def apply_partial_order_fields(order: Dict[str, Any], fields: Mapping[str, Any])
         apply_fallback_fields(order, fields.get("fallback_used"), fields.get("fallback_reason"))
 
 
-def _decode_order_row_metadata(data: Dict[str, Any], row: sqlite3.Row) -> None:
-    for key in _ROW_OPTIONAL_TEXT_KEYS:
-        val = row[key]
-        if val not in (None, ""):
-            data[key] = val
-
-    panel_order_id = row["panel_order_id"]
-    if panel_order_id is not None:
-        panel_oid = int(panel_order_id)
-        data["panel_order_id"] = panel_oid
-        data["id_zakaz"] = panel_oid
-    else:
-        data["id_zakaz"] = None
-
-    for key in _PROGRESS_KEYS:
-        data[key] = int(row[key] or 0)
-
-    for col, target in (("order_amount_json", "order_amount"), ("order_price_json", "order_price")):
-        parsed = _json_loads_optional(row[col], None)
-        if parsed is not None:
-            data[target] = parsed
-
+def _decode_fallback_metadata(data: dict[str, Any], row: sqlite3.Row) -> None:
     if row["fallback_used"] is not None:
         data["fallback_used"] = bool(row["fallback_used"])
         if row["fallback_reason"] not in (None, ""):
@@ -259,14 +239,36 @@ def _decode_order_row_metadata(data: Dict[str, Any], row: sqlite3.Row) -> None:
         data["fallback_used"] = False
         data["fallback_reason"] = row["fallback_reason"]
 
+
+def _decode_order_row_metadata(data: dict[str, Any], row: sqlite3.Row) -> None:
+    for key in _ROW_OPTIONAL_TEXT_KEYS:
+        val = row[key]
+        if val not in (None, ""):
+            data[key] = val
+
+    panel_order_id = row["panel_order_id"]
+    panel_oid = int(panel_order_id) if panel_order_id is not None else None
+    if panel_oid is not None:
+        data["panel_order_id"] = panel_oid
+    data["id_zakaz"] = panel_oid
+
+    for key in _PROGRESS_KEYS:
+        data[key] = int(row[key] or 0)
+
+    for col, target in (("order_amount_json", "order_amount"), ("order_price_json", "order_price")):
+        parsed = json_loads_optional(row[col], None)
+        if parsed is not None:
+            data[target] = parsed
+
+    _decode_fallback_metadata(data, row)
     if row["date"] not in (None, ""):
         data["date"] = row["date"]
         data["date_str"] = row["date"]
 
 
-def row_to_order_dict(row: sqlite3.Row) -> Dict[str, Any]:
+def row_to_order_dict(row: sqlite3.Row) -> dict[str, Any]:
     """Decode a SQLite orders row into the canonical legacy-compatible dict."""
-    data: Dict[str, Any] = {
+    data: dict[str, Any] = {
         "order_id": str(row["order_id"]),
         "status": str(row["status"] or "pending"),
         "customer_url": str(row["customer_url"] or ""),
@@ -289,7 +291,7 @@ def row_to_order_dict(row: sqlite3.Row) -> Dict[str, Any]:
     if row["service_id"] is not None:
         data["service_id"] = int(row["service_id"])
 
-    buyer_id = _json_loads_optional(row["buyer_id_json"], None)
+    buyer_id = json_loads_optional(row["buyer_id_json"], None)
     if buyer_id is None and row["buyer_id"] is not None:
         buyer_id = row["buyer_id"]
     if buyer_id is not None:
@@ -297,7 +299,7 @@ def row_to_order_dict(row: sqlite3.Row) -> Dict[str, Any]:
 
     _decode_order_row_metadata(data, row)
 
-    extra = _json_loads_optional(row["extra_json"], {})
+    extra = json_loads_optional(row["extra_json"], {})
     if isinstance(extra, dict):
         for key, value in extra.items():
             if key not in data and value is not None:
@@ -305,7 +307,7 @@ def row_to_order_dict(row: sqlite3.Row) -> Dict[str, Any]:
     return data
 
 
-def _resolve_order_financials(raw: Mapping[str, Any]) -> Dict[str, Any]:
+def _resolve_order_financials(raw: Mapping[str, Any]) -> dict[str, Any]:
     raw_summa = raw.get("summa")
     if raw_summa is None:
         raw_summa = raw.get("order_price", 0.0)
@@ -322,21 +324,21 @@ def _resolve_order_financials(raw: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _resolve_order_progress_fields(raw: Mapping[str, Any]) -> Dict[str, int]:
+def _resolve_order_progress_fields(raw: Mapping[str, Any]) -> dict[str, int]:
     defaults = extract_progress_values(raw)
-    resolved: Dict[str, int] = {}
+    resolved: dict[str, int] = {}
     for key in _PROGRESS_KEYS:
         parsed = safe_int(raw.get(key))
         resolved[key] = parsed if parsed is not None else defaults[key]
     return resolved
 
 
-def _clean_optional_text(raw: Mapping[str, Any], key: str) -> Optional[str]:
+def _clean_optional_text(raw: Mapping[str, Any], key: str) -> str | None:
     val = raw.get(key)
     return None if val in (None, "") else str(val)
 
 
-def prepare_order_params(raw: Mapping[str, Any]) -> Optional[Tuple[Any, ...]]:
+def prepare_order_params(raw: Mapping[str, Any]) -> tuple[Any, ...] | None:
     """Serialize an order mapping into column-aligned parameters for `_UPSERT_ORDER_SQL`."""
     order_id = str(raw.get("order_id") or raw.get("order_id_funpay") or "").strip()
     if not order_id:
@@ -349,13 +351,13 @@ def prepare_order_params(raw: Mapping[str, Any]) -> Optional[Tuple[Any, ...]]:
         raw.get("fallback_reason"),
     )
     date_val = raw.get("date") or raw.get("date_str")
-    extra = {k: v for k, v in raw.items() if k not in _KNOWN_ORDER_KEYS and v is not None}
+    extra = {k: v for k, v in raw.items() if k not in KNOWN_ORDER_KEYS and v is not None}
 
-    col_values: Dict[str, Any] = {
+    col_values: dict[str, Any] = {
         "order_id": order_id,
         "chat_id": normalize_chat_id(raw.get("chat_id")),
         "buyer_id": None if buyer_raw is None else str(buyer_raw),
-        "buyer_id_json": _json_dumps_optional(buyer_raw),
+        "buyer_id_json": json_dumps_optional(buyer_raw),
         "buyer_username": str(raw.get("buyer_username") or ""),
         "lot_title": str(raw.get("lot_title") or ""),
         "service_name": str(raw.get("service_name") or ""),
@@ -370,8 +372,8 @@ def prepare_order_params(raw: Mapping[str, Any]) -> Optional[Tuple[Any, ...]]:
         "saved_link": _clean_optional_text(raw, "saved_link"),
         "quantity": safe_int(raw.get("quantity")) or 0,
         **_resolve_order_progress_fields(raw),
-        "order_amount_json": _json_dumps_optional(raw.get("order_amount")),
-        "order_price_json": _json_dumps_optional(raw.get("order_price")),
+        "order_amount_json": json_dumps_optional(raw.get("order_amount")),
+        "order_price_json": json_dumps_optional(raw.get("order_price")),
         **_resolve_order_financials(raw),
         "fallback_used": fallback_used_int,
         "fallback_reason": fallback_reason,
@@ -398,13 +400,13 @@ def prepare_order_params(raw: Mapping[str, Any]) -> Optional[Tuple[Any, ...]]:
 def build_panel_submission_seed(
     target_id: str,
     svc_num: int,
-    seed_fields: Optional[Mapping[str, Any]],
+    seed_fields: Mapping[str, Any] | None,
     ts_now: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Create a default order mapping when claiming a previously unpersisted panel order."""
     seed = dict(seed_fields or {})
     qty = safe_int(seed.get("quantity")) or 0
-    merged: Dict[str, Any] = {
+    merged: dict[str, Any] = {
         "order_id": target_id,
         "chat_id": normalize_chat_id(seed.get("chat_id")),
         "buyer_id": seed.get("buyer_id"),

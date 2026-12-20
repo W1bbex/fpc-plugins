@@ -1,30 +1,29 @@
 import sys
-import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.core import engine
 
 
-class LotMatchingTests(unittest.TestCase):
+class LotMatchingTests:
     def test_refund_state_overrides_active_panel_order(self):
         order = {"funpay_status": "refunded", "panel_order_id": 42, "buyer_flow_state": "waiting_link"}
-        self.assertEqual(engine._get_buyer_flow_state(order), "refunded")
+        assert engine.get_buyer_flow_state(order) == "refunded"
 
     def test_panel_order_prevents_waiting_for_link(self):
         order = {"funpay_status": "open", "panel_order_id": 42}
-        self.assertEqual(engine._get_buyer_flow_state(order), "panel_created")
+        assert engine.get_buyer_flow_state(order) == "panel_created"
 
     def test_one_match_uses_order_quantity(self):
         mapping = {"lot_1": {"name": "Подписчики", "quantity": 100, "service_id": 7, "service_number": 1}}
         result = engine._engine_resolve_lot_by_description("Заказ: Подписчики", 2, mapping=mapping)
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["real_amount"], 200)
+        assert result["ok"]
+        assert result["real_amount"] == 200
 
     def test_ambiguous_matches_do_not_choose_a_lot(self):
         mapping = {"a": {"name": "Telegram"}, "b": {"name": "Telegram подписчики"}}
         result = engine._engine_resolve_lot_by_description("Telegram подписчики", 1, mapping=mapping)
-        self.assertEqual(result["error"], "ambiguous_match")
+        assert result["error"] == "ambiguous_match"
 
     def test_fallback_targets_follow_matched_lot_key_and_title(self):
         cfg = {
@@ -45,37 +44,37 @@ class LotMatchingTests(unittest.TestCase):
                 },
             }
         }
-        fb_id, fb_srv = engine._get_lot_fallback_targets(
+        fb_id, fb_srv = engine.get_lot_fallback_targets(
             cfg, 55, 1, lot_key="lot_2", lot_title="Instagram Boost"
         )
-        self.assertEqual((fb_id, fb_srv), (202, 3))
+        assert (fb_id, fb_srv) == (202, 3)
 
         reindexed_cfg = {
             "lot_mapping": {
                 "lot_1": cfg["lot_mapping"]["lot_2"],
             }
         }
-        fb_shifted = engine._get_lot_fallback_targets(
+        fb_shifted = engine.get_lot_fallback_targets(
             reindexed_cfg, 55, 1, lot_key="lot_2", lot_title="Instagram Boost"
         )
-        self.assertEqual(fb_shifted, (202, 3))
+        assert fb_shifted == (202, 3)
 
-        missing_lot_fb = engine._get_lot_fallback_targets(
+        missing_lot_fb = engine.get_lot_fallback_targets(
             cfg, 55, 1, lot_key="lot_deleted", lot_title="Deleted Lot"
         )
-        self.assertEqual(missing_lot_fb, (None, None))
+        assert missing_lot_fb == (None, None)
 
     def test_lot_match_result_to_dict_keeps_error_and_matches(self):
         from src import models
 
         res = models.LotMatchResult(ok=False)
         payload = res.to_dict()
-        self.assertFalse(payload["ok"])
-        self.assertEqual(payload["error"], "no_match")
-        self.assertEqual(payload["matches"], [])
+        assert not payload["ok"]
+        assert payload["error"] == "no_match"
+        assert payload["matches"] == []
 
 
-class EngineConcurrencyTests(unittest.TestCase):
+class EngineConcurrencyTests:
     def test_lot_matching_remains_safe_during_concurrent_mapping_reload(self):
         import threading
 
@@ -109,10 +108,10 @@ class EngineConcurrencyTests(unittest.TestCase):
                     matches = engine._find_lot_matches_by_description(
                         "Telegram Channel Subscribers"
                     )
-                    self.assertIsInstance(matches, list)
+                    assert isinstance(matches, list)
                     for lot_key, lot_data in matches:
-                        self.assertIsInstance(lot_key, str)
-                        self.assertIsInstance(lot_data, dict)
+                        assert isinstance(lot_key, str)
+                        assert isinstance(lot_data, dict)
             except Exception as exc:
                 errors.append(exc)
 
@@ -127,9 +126,25 @@ class EngineConcurrencyTests(unittest.TestCase):
                 th.start()
             for th in writers + readers:
                 th.join(timeout=5)
-            self.assertEqual(errors, [])
+            assert errors == []
         finally:
             with storage.CONFIG_LOCK:
                 rt.STATE.lot_mapping.clear()
                 rt.STATE.lot_mapping.update(original_mapping)
+
+    def test_fallback_block_spec_rejects_zero_or_invalid_target_ids(self):
+        for bad_id, bad_srv in [(0, 2), (10, 0), (10, False), ("", 2)]:
+            spec = engine.get_fallback_block_spec(
+                primary_error="insufficient_funds",
+                primary_detail="low balance",
+                service_number=1,
+                fallback_enabled=True,
+                existing_order={},
+                fallback_service_id=bad_id,
+                fallback_service_number=bad_srv,
+            )
+            assert spec is not None
+            status, _detail, _short, stop_retry = spec
+            assert status == "fallback_not_configured"
+            assert not stop_retry
 

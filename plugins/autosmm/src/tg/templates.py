@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import html
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 from telebot import types
 
@@ -13,7 +13,7 @@ from ..storage.defaults import (
     DEFAULT_AFTER_CONFIRMATION_TEMPLATE,
     DEFAULT_AFTER_PAYMENT_TEMPLATE,
     DEFAULT_LINK_CONFIRM_TEMPLATE,
-    _ensure_config_defaults,
+    ensure_config_defaults,
 )
 from ..storage.storage import CONFIG_LOCK, load_config, save_config
 from .common import (
@@ -133,7 +133,7 @@ https://teletype.in/@w1bbex/AutoSMM"""
     edit_html_screen(call, text_, kb)
 
 
-def _get_template_editor_def(template_key: str) -> Optional[Dict[str, Any]]:
+def _get_template_editor_def(template_key: str) -> dict[str, Any] | None:
     return TEMPLATE_EDITOR_DEFS.get(str(template_key or ""))
 
 
@@ -144,7 +144,7 @@ def _get_current_template_text(template_key: str) -> str:
     return str(messages.get(template_key) or meta.get("default") or "")
 
 
-def _truncate_escaped_pre_body(raw_text: str, suffix_builder: Any) -> Tuple[str, str]:
+def _truncate_escaped_pre_body(raw_text: str, suffix_builder: Any) -> tuple[str, str]:
     escaped_full = html.escape(raw_text)
     if len(suffix_builder(escaped_full, "")) <= 4096:
         return escaped_full, ""
@@ -187,7 +187,7 @@ https://teletype.in/@w1bbex/AutoSMM""".strip()
     return _assemble(pre_body, warning)
 
 
-def _show_template_editor_screen(chat_id: int, message_id: Optional[int], template_key: str) -> None:
+def _show_template_editor_screen(chat_id: int, message_id: int | None, template_key: str) -> None:
     if template_key not in TEMPLATE_EDITOR_DEFS:
         return
     kb = inline_kb(
@@ -202,7 +202,7 @@ def _show_template_editor_screen(chat_id: int, message_id: Optional[int], templa
         safe_edit_message_text(text_, chat_id, message_id, parse_mode="HTML", reply_markup=kb)
 
 
-def _extract_template_meta(call: types.CallbackQuery, prefix: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+def _extract_template_meta(call: types.CallbackQuery, prefix: str) -> tuple[str, dict[str, Any] | None]:
     data = call.data or ""
     if prefix not in data:
         edit_messages_menu(call)
@@ -338,7 +338,7 @@ def reset_message_texts_confirm(call: types.CallbackQuery) -> None:
         cfg.setdefault("messages", {})
         for key, meta in TEMPLATE_EDITOR_DEFS.items():
             cfg["messages"][key] = meta.get("default") or ""
-        _ensure_config_defaults(cfg)
+        ensure_config_defaults(cfg)
         save_config(cfg, state=rt.STATE)
     safe_answer_callback(call, "Тексты сброшены")
     edit_messages_menu(call)

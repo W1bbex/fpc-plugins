@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 NAME = "AutoSMM"
 VERSION = "1.1.1"
@@ -36,7 +36,7 @@ class _OrderLock:
     def release(self) -> None:
         self._lock.release()
 
-    def __enter__(self) -> "_OrderLock":
+    def __enter__(self) -> _OrderLock:
         self._lock.acquire()
         return self
 
@@ -44,7 +44,7 @@ class _OrderLock:
         self._lock.release()
 
 
-def _default_panel_balance_cache() -> Dict[str, Any]:
+def _default_panel_balance_cache() -> dict[str, Any]:
     return {
         "timestamp": 0.0,
         "text": "недоступно",
@@ -92,7 +92,7 @@ class OrderSeqState:
 
     lock: threading.RLock = field(default_factory=threading.RLock)
     counter: int = 0
-    seeded_db: Optional[str] = None
+    seeded_db: str | None = None
     restore_epoch: int = 0
 
 
@@ -102,27 +102,27 @@ class AppState:
 
     running: bool = False
     stop_event: threading.Event = field(default_factory=threading.Event)
-    order_check_thread: Optional[threading.Thread] = None
+    order_check_thread: threading.Thread | None = None
     background_threads_lock: threading.Lock = field(default_factory=threading.Lock)
-    background_threads: List[threading.Thread] = field(default_factory=list)
+    background_threads: list[threading.Thread] = field(default_factory=list)
     order_locks_guard: threading.Lock = field(default_factory=threading.Lock)
-    order_locks: "weakref.WeakValueDictionary[str, _OrderLock]" = field(
+    order_locks: weakref.WeakValueDictionary[str, _OrderLock] = field(
         default_factory=weakref.WeakValueDictionary
     )
     context_lock: threading.RLock = field(default_factory=threading.RLock)
     bot: Any = None
     cardinal_instance: Any = None
-    config: Dict[str, Any] = field(default_factory=dict)
-    lot_mapping: Dict[str, Any] = field(default_factory=dict)
-    waiting_for_link: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    buyer_order_selection: Dict[str, str] = field(default_factory=dict)
-    completion_notify_retries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    welcome_prompt_retries: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    checked_non_autosmm_order_ids: Dict[str, float] = field(default_factory=dict)
+    config: dict[str, Any] = field(default_factory=dict)
+    lot_mapping: dict[str, Any] = field(default_factory=dict)
+    waiting_for_link: dict[str, dict[str, Any]] = field(default_factory=dict)
+    buyer_order_selection: dict[str, str] = field(default_factory=dict)
+    completion_notify_retries: dict[str, dict[str, Any]] = field(default_factory=dict)
+    welcome_prompt_retries: dict[str, dict[str, Any]] = field(default_factory=dict)
+    checked_non_autosmm_order_ids: dict[str, float] = field(default_factory=dict)
     lot_mapping_generation: int = 0
     status_restore_epoch: int = 0
     order_seq: OrderSeqState = field(default_factory=OrderSeqState)
-    sales_reconcile_cursor: Optional[str] = None
+    sales_reconcile_cursor: str | None = None
 
 
 @dataclass
@@ -130,20 +130,20 @@ class UiCache:
     """Ephemeral Telegram UI contexts, screen revisions, callback tokens, and panel balance cache."""
 
     context_lock: threading.RLock = field(default_factory=threading.RLock)
-    lot_page_context: Dict[int, int] = field(default_factory=dict)
-    website_page_context: Dict[int, int] = field(default_factory=dict)
-    api_menu_page_context: Dict[int, int] = field(default_factory=dict)
-    lot_input_states: Dict[int, Dict[str, Any]] = field(default_factory=dict)
-    lot_card_context: Dict[int, Dict[str, Any]] = field(default_factory=dict)
-    ui_input_states: Dict[int, Dict[str, Any]] = field(default_factory=dict)
-    search_result_context: Dict[int, Dict[str, Any]] = field(default_factory=dict)
-    analytics_view_modes: Dict[Tuple[int, int], Any] = field(default_factory=dict)
-    delete_confirm_grace_until: Dict[int, float] = field(default_factory=dict)
-    callback_tokens: Dict[str, str] = field(default_factory=dict)
+    lot_page_context: dict[int, int] = field(default_factory=dict)
+    website_page_context: dict[int, int] = field(default_factory=dict)
+    api_menu_page_context: dict[int, int] = field(default_factory=dict)
+    lot_input_states: dict[int, dict[str, Any]] = field(default_factory=dict)
+    lot_card_context: dict[int, dict[str, Any]] = field(default_factory=dict)
+    ui_input_states: dict[int, dict[str, Any]] = field(default_factory=dict)
+    search_result_context: dict[int, dict[str, Any]] = field(default_factory=dict)
+    analytics_view_modes: dict[tuple[int, int], Any] = field(default_factory=dict)
+    delete_confirm_grace_until: dict[int, float] = field(default_factory=dict)
+    callback_tokens: dict[str, str] = field(default_factory=dict)
     panel_balance_cache_lock: threading.RLock = field(default_factory=threading.RLock)
-    panel_balance_cache: Dict[str, Any] = field(default_factory=_default_panel_balance_cache)
+    panel_balance_cache: dict[str, Any] = field(default_factory=_default_panel_balance_cache)
     screen_revision_lock: threading.RLock = field(default_factory=threading.RLock)
-    screen_revision: Dict[Tuple[int, int], int] = field(default_factory=dict)
+    screen_revision: dict[tuple[int, int], int] = field(default_factory=dict)
 
 
 @dataclass
@@ -168,8 +168,8 @@ def _resolve_cardinal_root(entry: Path) -> Path:
 
 
 def resolve_paths(
-    anchor_file: Optional[str | Path] = None,
-    cardinal_root: Optional[str | Path] = None,
+    anchor_file: str | Path | None = None,
+    cardinal_root: str | Path | None = None,
 ) -> AutoSMMPaths:
     """Compute portable AutoSMM storage, log, backup, and legacy paths from plugin entry file."""
     entry = Path(anchor_file or __file__).resolve()
@@ -217,9 +217,9 @@ RUNTIME = RuntimeContext(paths=PATHS, state=STATE, ui=UI)
 
 
 def configure_paths(
-    anchor_file: Optional[str | Path] = None,
-    cardinal_root: Optional[str | Path] = None,
-    paths: Optional[AutoSMMPaths] = None,
+    anchor_file: str | Path | None = None,
+    cardinal_root: str | Path | None = None,
+    paths: AutoSMMPaths | None = None,
 ) -> AutoSMMPaths:
     """Reconfigure target AutoSMMPaths (defaults to shared PATHS) in place."""
     target = paths if paths is not None else PATHS
@@ -229,7 +229,7 @@ def configure_paths(
     return target
 
 
-def get_order_lock(order_id: Any, *, state: Optional[AppState] = None) -> _OrderLock:
+def get_order_lock(order_id: Any, *, state: AppState | None = None) -> _OrderLock:
     """Return a reentrant lock scoped to a single normalized FunPay order ID."""
     target = state if state is not None else STATE
     key = str(order_id or "").strip().lstrip("#").upper() or "__default__"
@@ -242,9 +242,9 @@ def get_order_lock(order_id: Any, *, state: Optional[AppState] = None) -> _Order
 
 
 def register_background_thread(
-    thread: Optional[threading.Thread],
+    thread: threading.Thread | None,
     *,
-    state: Optional[AppState] = None,
+    state: AppState | None = None,
 ) -> None:
     """Track a daemon worker thread so stop_runtime() can join it before closing logs."""
     if thread is None:
@@ -259,7 +259,7 @@ def register_background_thread(
 def join_background_threads(
     timeout: float = 5.0,
     *,
-    state: Optional[AppState] = None,
+    state: AppState | None = None,
 ) -> None:
     """Wait up to `timeout` seconds total for registered background worker threads to finish."""
     target = state if state is not None else STATE
@@ -284,7 +284,7 @@ def wait_with_stop(
     seconds: float,
     step: float = 0.25,
     *,
-    state: Optional[AppState] = None,
+    state: AppState | None = None,
 ) -> bool:
     """Sleep up to `seconds`, returning False immediately when shutdown is signaled."""
     target = state if state is not None else STATE
@@ -298,14 +298,14 @@ def wait_with_stop(
         target.stop_event.wait(timeout=min(max(0.01, float(step)), remaining))
 
 
-def ensure_storage_dirs(paths: Optional[AutoSMMPaths] = None) -> None:
+def ensure_storage_dirs(paths: AutoSMMPaths | None = None) -> None:
     """Create plugin data, backup, and log directories if absent."""
     target = paths if paths is not None else PATHS
     for directory in (target.autosmm_data_dir, target.backups_dir, target.logs_dir):
         os.makedirs(directory, exist_ok=True)
 
 
-def init_logging(paths: Optional[AutoSMMPaths] = None) -> None:
+def init_logging(paths: AutoSMMPaths | None = None) -> None:
     """Attach a rotating file handler for target log_path when not already present."""
     target = paths if paths is not None else PATHS
     logger.setLevel(logging.DEBUG)
@@ -319,22 +319,22 @@ def init_logging(paths: Optional[AutoSMMPaths] = None) -> None:
         os.makedirs(os.path.dirname(target.log_path), exist_ok=True)
         file_handler = RotatingFileHandler(
             target.log_path,
-            maxBytes=15 * 1024 * 1024,
-            backupCount=3,
+            maxBytes=10 * 1024 * 1024,
+            backupCount=5,
             encoding="utf-8",
         )
         file_handler.setLevel(logging.DEBUG)
         file_handler.setFormatter(logging.Formatter("%(asctime)s - [%(levelname)s] - %(message)s"))
         logger.addHandler(file_handler)
     except (OSError, ValueError) as ex:
-        logger.warning(f"Не удалось инициализировать RotatingFileHandler для {target.log_path}: {ex}")
+        logger.warning(f"Failed to initialize RotatingFileHandler for {target.log_path}: {ex}")
 
 
 def bump_screen_revision(
-    chat_id: Optional[int],
-    message_id: Optional[int],
+    chat_id: int | None,
+    message_id: int | None,
     *,
-    ui: Optional[UiCache] = None,
+    ui: UiCache | None = None,
 ) -> int:
     """Increment and return the UI revision counter for a Telegram message."""
     if chat_id is None or message_id is None:
@@ -351,10 +351,10 @@ def bump_screen_revision(
 
 
 def get_screen_revision(
-    chat_id: Optional[int],
-    message_id: Optional[int],
+    chat_id: int | None,
+    message_id: int | None,
     *,
-    ui: Optional[UiCache] = None,
+    ui: UiCache | None = None,
 ) -> int:
     """Return the current UI revision counter for a Telegram message."""
     if chat_id is None or message_id is None:
@@ -365,12 +365,44 @@ def get_screen_revision(
         return int(target_ui.screen_revision.get(key) or 0)
 
 
+def _prune_timestamped_mapping(mapping: dict[Any, Any], cutoff: float, *ts_keys: str) -> int:
+    removed = 0
+    for key in list(mapping.keys()):
+        ctx = mapping.get(key)
+        if not isinstance(ctx, dict):
+            continue
+        ts_val = next((ctx.get(k) for k in ts_keys if ctx.get(k) is not None), None)
+        if ts_val is None:
+            continue
+        try:
+            expired = float(ts_val) < cutoff
+        except (TypeError, ValueError):
+            expired = True
+        if expired:
+            mapping.pop(key, None)
+            removed += 1
+    return removed
+
+
+def _prune_deadline_mapping(mapping: dict[Any, Any], now_value: float) -> int:
+    removed = 0
+    for key in list(mapping.keys()):
+        try:
+            expired = float(mapping.get(key) or 0.0) < now_value
+        except (TypeError, ValueError):
+            expired = True
+        if expired:
+            mapping.pop(key, None)
+            removed += 1
+    return removed
+
+
 def prune_stale_contexts(
-    now_ts: Optional[float] = None,
+    now_ts: float | None = None,
     max_ui_age_seconds: int = 3600,
     *,
-    state: Optional[AppState] = None,
-    ui: Optional[UiCache] = None,
+    state: AppState | None = None,
+    ui: UiCache | None = None,
 ) -> int:
     """Evict expired ephemeral Telegram UI states and stale runtime buyer contexts from memory."""
     target_state = state if state is not None else STATE
@@ -381,57 +413,20 @@ def prune_stale_contexts(
     removed = 0
 
     with target_ui.context_lock:
-        mappings: Tuple[Dict[Any, Any], ...] = (
+        for mapping in (
             target_ui.lot_input_states,
             target_ui.ui_input_states,
             target_ui.lot_card_context,
             target_ui.search_result_context,
             target_ui.analytics_view_modes,
-        )
-        for mapping in mappings:
-            for key in list(mapping.keys()):
-                ctx = mapping.get(key)
-                if not isinstance(ctx, dict):
-                    continue
-                created_ts = ctx.get("created_ts")
-                if created_ts is None:
-                    continue
-                try:
-                    if float(created_ts) < cutoff:
-                        mapping.pop(key, None)
-                        removed += 1
-                except (TypeError, ValueError):
-                    mapping.pop(key, None)
-                    removed += 1
-
-        for key in list(target_ui.delete_confirm_grace_until.keys()):
-            try:
-                if float(target_ui.delete_confirm_grace_until.get(key) or 0.0) < now_value:
-                    target_ui.delete_confirm_grace_until.pop(key, None)
-                    removed += 1
-            except (TypeError, ValueError):
-                target_ui.delete_confirm_grace_until.pop(key, None)
-                removed += 1
+        ):
+            removed += _prune_timestamped_mapping(mapping, cutoff, "created_ts")
+        removed += _prune_deadline_mapping(target_ui.delete_confirm_grace_until, now_value)
 
     with target_state.context_lock:
-        for key in list(target_state.waiting_for_link.keys()):
-            ctx = target_state.waiting_for_link.get(key)
-            if not isinstance(ctx, dict):
-                continue
-            created_ts = ctx.get("created_ts") or ctx.get("updated_ts")
-            if created_ts is None:
-                continue
-            try:
-                if float(created_ts) < buyer_cutoff:
-                    target_state.waiting_for_link.pop(key, None)
-                    removed += 1
-            except (TypeError, ValueError):
-                target_state.waiting_for_link.pop(key, None)
-                removed += 1
-
+        removed += _prune_timestamped_mapping(target_state.waiting_for_link, buyer_cutoff, "created_ts", "updated_ts")
         while len(target_state.buyer_order_selection) > 5000:
-            oldest_key = next(iter(target_state.buyer_order_selection))
-            target_state.buyer_order_selection.pop(oldest_key, None)
+            target_state.buyer_order_selection.pop(next(iter(target_state.buyer_order_selection)), None)
             removed += 1
 
     return removed
@@ -439,8 +434,8 @@ def prune_stale_contexts(
 
 def clear_memory_contexts(
     *,
-    state: Optional[AppState] = None,
-    ui: Optional[UiCache] = None,
+    state: AppState | None = None,
+    ui: UiCache | None = None,
 ) -> None:
     """Reset in-memory buyer and Telegram UI wizard states."""
     target_state = state if state is not None else STATE
@@ -472,7 +467,7 @@ def clear_memory_contexts(
         target_ui.screen_revision.clear()
 
 
-def invalidate_panel_balance_cache(*, ui: Optional[UiCache] = None) -> None:
+def invalidate_panel_balance_cache(*, ui: UiCache | None = None) -> None:
     """Clear all cached panel balances and advance generation so stale async writes are discarded."""
     target_ui = ui if ui is not None else UI
     with target_ui.panel_balance_cache_lock:
