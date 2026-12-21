@@ -639,3 +639,51 @@ def test_download_and_update_hub_creates_bak_outside_plugins(
     assert bak_path.is_file()
     assert bak_path.read_bytes() == old_bytes
     assert not (isolated_hub / "plugins" / "W1bbexHub.py.bak").exists()
+
+
+def test_verify_downloaded_content_fail_closed_for_py_and_checks_native_uuid_header() -> None:
+    py_no_uuid = b'NAME = "Demo"\nVERSION = "2.0"\n'
+    py_resp = SimpleNamespace(
+        content=py_no_uuid,
+        headers={"X-File-SHA256": hashlib.sha256(py_no_uuid).hexdigest()},
+    )
+    err, verified = installer_verify.verify_downloaded_content(
+        py_resp, "demo.py", {"uuid": "11111111-2222-4333-8444-555555555555", "latest_version": "2.0"}
+    )
+    assert err is not None and "UUID" in err and not verified
+
+    py_hdr_mismatch = b'UUID = "11111111-2222-4333-8444-555555555555"\nVERSION = "2.0"\n'
+    py_hdr_resp = SimpleNamespace(
+        content=py_hdr_mismatch,
+        headers={
+            "X-File-SHA256": hashlib.sha256(py_hdr_mismatch).hexdigest(),
+            "X-Plugin-UUID": "other-uuid",
+        },
+    )
+    err_hdr, _ = installer_verify.verify_downloaded_content(py_hdr_resp, "demo.py", {})
+    assert err_hdr is not None and "UUID" in err_hdr
+
+    native_bytes = b"\x00binary-extension"
+    bad_native_resp = SimpleNamespace(
+        content=native_bytes,
+        headers={
+            "X-File-SHA256": hashlib.sha256(native_bytes).hexdigest(),
+            "X-Plugin-UUID": "wrong-uuid",
+        },
+    )
+    err_native, _ = installer_verify.verify_downloaded_content(
+        bad_native_resp, "demo.pyd", {"uuid": "11111111-2222-4333-8444-555555555555"}
+    )
+    assert err_native is not None and "UUID" in err_native
+
+    ok_native_resp = SimpleNamespace(
+        content=native_bytes,
+        headers={
+            "X-File-SHA256": hashlib.sha256(native_bytes).hexdigest(),
+            "X-Plugin-UUID": "11111111-2222-4333-8444-555555555555",
+        },
+    )
+    err_ok, _ = installer_verify.verify_downloaded_content(
+        ok_native_resp, "demo.pyd", {"uuid": "11111111-2222-4333-8444-555555555555"}
+    )
+    assert err_ok is None

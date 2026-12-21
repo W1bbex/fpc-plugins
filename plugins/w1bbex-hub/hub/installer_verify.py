@@ -63,16 +63,40 @@ def parse_python_payload_meta(content: bytes, filename: str) -> tuple[str | None
         return f"Загруженный .py файл содержит синтаксическую ошибку (строка {exc.lineno}).", {}
 
 
+def _verify_download_uuid(
+    resp: requests.Response,
+    catalog_uuid: str,
+    actual_uuid: str,
+    *,
+    is_python: bool,
+) -> str | None:
+    header_uuid = str(resp.headers.get("X-Plugin-UUID") or resp.headers.get("X-UUID") or "").strip()
+    if catalog_uuid:
+        if header_uuid and header_uuid.lower() != catalog_uuid.lower():
+            return "UUID в заголовках загрузки не совпадает с записью каталога."
+        if actual_uuid and actual_uuid.lower() != catalog_uuid.lower():
+            return "UUID загруженного плагина не совпадает с записью каталога."
+        if is_python and not actual_uuid:
+            return "Загруженный .py файл не содержит обязательную константу UUID."
+    elif header_uuid and actual_uuid and header_uuid.lower() != actual_uuid.lower():
+        return "UUID в Python-бандле расходится с заголовками загрузки."
+    return None
+
+
 def verify_download_uuid_and_version(
     resp: requests.Response,
     plugin_info: dict[str, Any] | None,
     extracted_meta: dict[str, Any],
+    *,
+    filename: str = "",
 ) -> str | None:
     """Ensure downloaded UUID and version match catalog and response headers."""
+    is_python = filename.lower().endswith(".py")
     catalog_uuid = str((plugin_info or {}).get("uuid") or "").strip()
     actual_uuid = str(extracted_meta.get("uuid") or "").strip()
-    if catalog_uuid and actual_uuid and actual_uuid.lower() != catalog_uuid.lower():
-        return "UUID загруженного плагина не совпадает с записью каталога."
+    uuid_err = _verify_download_uuid(resp, catalog_uuid, actual_uuid, is_python=is_python)
+    if uuid_err:
+        return uuid_err
 
     header_ver = str(resp.headers.get("X-Plugin-Version") or resp.headers.get("X-Version") or "").strip()
     source_ver = str(extracted_meta.get("version") or "").strip()
@@ -104,7 +128,7 @@ def verify_downloaded_content(
     if parse_err:
         return parse_err, {}
 
-    meta_err = verify_download_uuid_and_version(resp, plugin_info, extracted_meta)
+    meta_err = verify_download_uuid_and_version(resp, plugin_info, extracted_meta, filename=filename)
     if meta_err:
         return meta_err, {}
     return None, extracted_meta
