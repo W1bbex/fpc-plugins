@@ -612,3 +612,30 @@ def test_archive_and_generate_loader_propagates_catalog_uuid(
     finally:
         sys.modules.pop("test_cat_uuid_stub", None)
         sys.modules.pop("w1bbex_plugin_catalog_uuid", None)
+
+
+def test_download_and_update_hub_creates_bak_outside_plugins(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target_hub = isolated_hub / "plugins" / "W1bbexHub.py"
+    old_bytes = f'VERSION = "0.1.0"\nUUID = "{runtime.UUID}"\nBIND_TO_PRE_INIT = []\n'.encode()
+    target_hub.write_bytes(old_bytes)
+
+    new_bytes = f'VERSION = "9.9.9"\nUUID = "{runtime.UUID}"\nBIND_TO_PRE_INIT = []\n'.encode()
+    resp = SimpleNamespace(
+        status_code=200,
+        content=new_bytes,
+        headers={
+            "Content-Type": "text/x-python",
+            "X-File-SHA256": hashlib.sha256(new_bytes).hexdigest(),
+        },
+    )
+    monkeypatch.setattr(installer.requests, "get", lambda *args, **kwargs: resp)
+
+    ok, _msg = installer.download_and_update_hub(str(target_hub))
+    assert ok is True
+    assert target_hub.read_bytes() == new_bytes
+    bak_path = Path(runtime.PATHS.hub_folder) / "backups" / "W1bbexHub.py.bak"
+    assert bak_path.is_file()
+    assert bak_path.read_bytes() == old_bytes
+    assert not (isolated_hub / "plugins" / "W1bbexHub.py.bak").exists()

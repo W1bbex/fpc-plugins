@@ -91,6 +91,22 @@ def _extract_hub_version(raw_bytes: bytes) -> str | None:
         return None
 
 
+def _backup_current_hub_file(dest: str) -> str | None:
+    """Copy the current Hub file into storage/w1bbex/Hub/backups before replacing it."""
+    if not os.path.isfile(dest):
+        return None
+    backup_dir = os.path.join(PATHS.hub_folder, "backups")
+    backup_path = os.path.join(backup_dir, f"{os.path.basename(dest)}.bak")
+    try:
+        with open(dest, "rb") as fh:
+            old_bytes = fh.read()
+        atomic_write_bytes(backup_path, old_bytes)
+        return backup_path
+    except OSError as exc:
+        logger.warning("Failed creating Hub backup copy at %s: %s", backup_path, exc)
+        return None
+
+
 def download_and_update_hub(
     target_path: str | None = None,
     *,
@@ -98,7 +114,7 @@ def download_and_update_hub(
     confirmed_version: str | None = None,
     write_bytes_fn: Callable[[str, bytes], None] = atomic_write_bytes,
 ) -> tuple[bool, str]:
-    """Download latest W1bbexHub.py, validate syntax/metadata, and write atomically."""
+    """Download latest W1bbexHub.py, validate syntax/metadata, back up current file, and write atomically."""
     try:
         resp = requests.get(f"{API_BASE}/download_client", timeout=15, proxies=NO_PROXY)
     except requests.RequestException as exc:
@@ -131,6 +147,7 @@ def download_and_update_hub(
         return False, f"Скачанная версия Hub ({new_version}) старее текущей ({VERSION})."
 
     dest = os.path.abspath(target_path or PATHS.hub_file)
+    _backup_current_hub_file(dest)
     try:
         write_bytes_fn(dest, resp.content)
     except OSError as exc:
