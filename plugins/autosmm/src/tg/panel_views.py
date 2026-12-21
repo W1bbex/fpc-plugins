@@ -15,7 +15,6 @@ from ..core.panel_errors import (
     is_placeholder_api_key,
     normalize_api_key,
 )
-from ..core.panel_http import panel_api_json
 from ..storage.storage import load_config, sort_service_items
 from .common import (
     edit_screen_if_revision_matches,
@@ -84,12 +83,11 @@ def is_api_key_length_suspicious(api_key: Any) -> bool:
 
 
 def get_service_balance_payload(service_number: int, service_cfg: dict | None, timeout: int = 6) -> dict[str, Any]:
-    """Fetch a live balance payload for one service using panel_api_json."""
+    """Fetch a live balance payload for one service via core.panel_balances."""
     return core_panel_balances.fetch_service_balance_payload(
         service_number,
         service_cfg,
         timeout=timeout,
-        api_json_fn=panel_api_json,
     )
 
 
@@ -248,7 +246,6 @@ def open_api_menu(
             )
             if updated else None
         ),
-        api_json_fn=panel_api_json,
     )
 
 
@@ -279,5 +276,4 @@ def open_api_service_card(
             )
             if updated else None
         ),
-        api_json_fn=panel_api_json,
     )

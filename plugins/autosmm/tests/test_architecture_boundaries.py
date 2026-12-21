@@ -6,7 +6,8 @@ import ast
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-PROD_TARGETS: tuple[Path, ...] = (PLUGIN_ROOT / "src",)
+REPO_ROOT = PLUGIN_ROOT.parent.parent
+PROD_TARGETS: tuple[Path, ...] = (PLUGIN_ROOT / "src", PLUGIN_ROOT / "build.py", REPO_ROOT / "scripts")
 INTERNAL_PACKAGES: frozenset[str] = frozenset({"src", "core", "services", "storage", "tg"})
 TESTS_ROOT = PLUGIN_ROOT / "tests"
 MAX_MODULE_LOC = 500
@@ -14,16 +15,20 @@ MAX_FUNCTION_LOC = 80
 MAX_TEST_LOC = 800
 _SKIP_PARTS = {".venv", "venv", "__pycache__", ".git", ".cache", "build", "dist"}
 
-CLI_PRINT_ALLOWLIST: frozenset[str] = frozenset()
-ENV_READ_ALLOWLIST: frozenset[str] = frozenset()
+CLI_PRINT_ALLOWLIST: frozenset[str] = frozenset({"scripts/run_tests.py", "scripts/verify_bundles.py"})
+ENV_READ_ALLOWLIST: frozenset[str] = frozenset({"scripts/run_tests.py"})
 LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset()
 LEGACY_PRIVATE_IMPORT_ALLOWLIST: frozenset[str] = frozenset()
 LEGACY_UNITTEST_ALLOWLIST: frozenset[str] = frozenset()
+# Ratchet-only: keep empty for new catch-all test files.
+LEGACY_HYGIENE_ALLOWLIST: frozenset[str] = frozenset({"tests/test_storage_resilience.py"})
 FORBIDDEN_LAYER_IMPORTS: dict[str, tuple[str, ...]] = {
-    "storage": ("tg",),
+    "storage": ("tg", "core", "services"),
     "services": ("tg",),
     "core": ("tg",),
     "tg": (
+        "core.panel_http",
+        "requests",
         "sqlite3",
         "storage.db",
         "storage.db_inbox",
@@ -47,10 +52,17 @@ def _iter_prod_files() -> list[Path]:
     return sorted(set(files))
 
 
+def _rel_path(path: Path) -> str:
+    try:
+        return path.relative_to(PLUGIN_ROOT).as_posix()
+    except ValueError:
+        return path.relative_to(REPO_ROOT).as_posix()
+
+
 def test_no_cross_module_private_imports() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         if rel in LEGACY_PRIVATE_IMPORT_ALLOWLIST:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -71,7 +83,7 @@ def test_no_cross_module_private_imports() -> None:
 def test_no_disallowed_print_calls() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         if rel in CLI_PRINT_ALLOWLIST:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -84,7 +96,7 @@ def test_no_disallowed_print_calls() -> None:
 def test_env_reads_confined_to_config() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         if rel in ENV_READ_ALLOWLIST:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -102,7 +114,7 @@ def test_env_reads_confined_to_config() -> None:
 def test_no_unittest_testcase_in_tests() -> None:
     violations: list[str] = []
     for path in sorted(TESTS_ROOT.rglob("*.py")):
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         if rel in LEGACY_UNITTEST_ALLOWLIST:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -118,7 +130,7 @@ def test_no_unittest_testcase_in_tests() -> None:
 def test_module_size_within_limit() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         if rel in LEGACY_OVERSIZED_ALLOWLIST:
             continue
         loc = len(path.read_text(encoding="utf-8").splitlines())
@@ -130,7 +142,7 @@ def test_module_size_within_limit() -> None:
 def test_function_size_within_limit() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -144,18 +156,29 @@ def test_function_size_within_limit() -> None:
 def test_test_file_size_within_limit() -> None:
     violations: list[str] = []
     for path in sorted(TESTS_ROOT.glob("test_*.py")):
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         loc = len(path.read_text(encoding="utf-8").splitlines())
         if loc > MAX_TEST_LOC:
             violations.append(f"{rel} ({loc} LOC > {MAX_TEST_LOC})")
     assert not violations, f"Oversized test files: {violations}"
 
 
+def test_test_file_hygiene() -> None:
+    violations: list[str] = []
+    for path in sorted(TESTS_ROOT.glob("test_*.py")):
+        rel = _rel_path(path)
+        if rel in LEGACY_HYGIENE_ALLOWLIST:
+            continue
+        if "resilience" in path.name or "regressions" in path.name:
+            violations.append(f"{rel}: catch-all test filename forbidden")
+    assert not violations, f"Test hygiene violations: {violations}"
+
+
 def test_layer_import_boundaries() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
-        parts = path.relative_to(PLUGIN_ROOT).parts
+        rel = _rel_path(path)
+        parts = Path(rel).parts
         layer = next((part for part in parts[:-1] if part in FORBIDDEN_LAYER_IMPORTS), None)
         if layer is None:
             continue

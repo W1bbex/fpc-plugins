@@ -397,7 +397,6 @@ class TgUiHardeningTests:
 
 
         from src.core import panel_http
-        from src.tg import panel_views as tg_panel_views
         from src.tg import panels as tg_panels
 
         for local_url in (
@@ -430,7 +429,6 @@ class TgUiHardeningTests:
                 timeout=6,
                 force=False,
                 max_age_seconds=tg_panels.PANEL_BALANCE_CACHE_TTL_SECONDS,
-                api_json_fn=tg_panel_views.panel_api_json,
             )
             assert post_mock.call_count == 1
             assert "частично недоступно" in combined_text
@@ -446,7 +444,6 @@ class TgUiHardeningTests:
                 timeout=6,
                 force=False,
                 max_age_seconds=tg_panels.PANEL_BALANCE_CACHE_TTL_SECONDS,
-                api_json_fn=tg_panel_views.panel_api_json,
             )
             assert post_mock.call_count == 3
             assert "123.45" in single_text

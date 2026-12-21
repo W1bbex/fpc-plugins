@@ -220,7 +220,7 @@ class OrdersStatusApplyTests:
                 with (
                     mock.patch.object(
                         db_orders,
-                        "_update_order_fields_on_conn",
+                        "update_order_fields_on_conn",
                         side_effect=RuntimeError("simulated second step failure"),
                     ),
                     pytest.raises(RuntimeError),

@@ -131,7 +131,7 @@ class PanelBalancesCacheTests:
     def test_card_reports_balance_timeout_without_technical_details(self):
         cfg = {"services": {"1": {"api_url": "https://vingboost.com/api/v2", "api_key": "valid-test-key"}}}
         timeout = panel_http.requests.exceptions.Timeout("private transport detail")
-        with mock.patch.object(tg_panel_views, "panel_api_json", side_effect=timeout):
+        with mock.patch.object(panel_balances, "panel_api_json", side_effect=timeout):
             card, _keyboard = tg_panels.render_api_service_card(cfg, 1, use_cache_only=False)
         assert "Причина: панель не ответила вовремя" in card
         assert "private transport detail" not in card

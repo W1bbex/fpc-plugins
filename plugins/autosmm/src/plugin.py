@@ -431,11 +431,11 @@ def stop_runtime(*_args: Any, **_kwargs: Any) -> None:
                     handler.flush()
                     handler.close()
                 except (OSError, ValueError):
-                    pass
+                    rt.logger.debug("Failed closing AutoSMM log handler during shutdown", exc_info=True)
                 try:
                     rt.logger.removeHandler(handler)
                 except ValueError:
-                    pass
+                    rt.logger.debug("Failed removing AutoSMM log handler during shutdown", exc_info=True)
 
 
 BIND_TO_PRE_INIT = [init_commands]

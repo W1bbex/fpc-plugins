@@ -22,10 +22,9 @@ from ..storage.storage import (
 )
 from .tg_delivery import send_tg_notification
 
-# Отключить телеметрию можно одним флагом: поставь TELEMETRY_ENABLED = False
-# (в этом файле перед build.py или прямо в AutoSMM.py через Ctrl+F).
-# На работу плагина это не влияет. Если не сложно, поставь звезду на GitHub:
-# https://github.com/W1bbex/fpc-plugins
+# Disable telemetry with one flag: set TELEMETRY_ENABLED = False
+# (in this file before running build.py, or directly inside AutoSMM.py).
+# This does not affect plugin functionality.
 TELEMETRY_ENABLED = True
 TELEMETRY_URL = "https://api.w1bbex.ru/v1/autosmm/telemetry"
 TELEMETRY_PING_INTERVAL_SECONDS = 86400

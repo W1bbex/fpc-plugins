@@ -22,22 +22,10 @@ from .db_order_mapper import (
     KNOWN_ORDER_KEYS,
     NULLABLE_TEXT_FIELDS,
     UPSERT_ORDER_SQL,
+    apply_fallback_fields,
     apply_partial_order_fields,
-)
-from .db_order_mapper import (
-    apply_fallback_fields as _apply_fallback_fields,
-)
-from .db_order_mapper import (
-    apply_partial_order_field as _apply_partial_order_field,
-)
-from .db_order_mapper import (
-    normalize_fallback_pair as _normalize_fallback_pair,
-)
-from .db_order_mapper import (
-    prepare_order_params as _prepare_order_params,
-)
-from .db_order_mapper import (
-    row_to_order_dict as _row_to_order_dict,
+    prepare_order_params,
+    row_to_order_dict,
 )
 
 logger = logging.getLogger("FPC.autosmm")
@@ -51,12 +39,6 @@ __all__ = [
     "KNOWN_ORDER_KEYS",
     "NULLABLE_TEXT_FIELDS",
     "UPSERT_ORDER_SQL",
-    "_apply_fallback_fields",
-    "_apply_partial_order_field",
-    "_normalize_fallback_pair",
-    "_prepare_order_params",
-    "_row_to_order_dict",
-    "_update_order_fields_on_conn",
     "fetch_order_on_conn",
     "get_max_status_applied_seq",
     "get_order",
@@ -75,7 +57,7 @@ __all__ = [
 def fetch_order_on_conn(conn: sqlite3.Connection, target_id: str) -> dict[str, Any] | None:
     """Read a single order row by order_id inside an active connection."""
     row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (target_id,)).fetchone()
-    return _row_to_order_dict(row) if row is not None else None
+    return row_to_order_dict(row) if row is not None else None
 
 
 def save_order_on_conn(
@@ -85,7 +67,7 @@ def save_order_on_conn(
     reload_row: bool = True,
 ) -> dict[str, Any] | None:
     """Upsert an order mapping inside an active connection and optionally reload the stored row."""
-    prepared = _prepare_order_params(order)
+    prepared = prepare_order_params(order)
     if prepared is None:
         return None
     target_id = str(prepared[0])
@@ -134,7 +116,7 @@ def list_orders(
     sql = f"SELECT * FROM orders {where_sql} ORDER BY created_at ASC, rowid ASC"
     with connect(db_path, read_only=True, paths=paths) as conn:
         rows = conn.execute(sql, params).fetchall()
-        return [_row_to_order_dict(row) for row in rows]
+        return [row_to_order_dict(row) for row in rows]
 
 
 def get_order_record(
@@ -174,7 +156,7 @@ def replace_all_orders(
         params_list = [
             prepared
             for item in (orders or [])
-            if isinstance(item, Mapping) and (prepared := _prepare_order_params(item)) is not None
+            if isinstance(item, Mapping) and (prepared := prepare_order_params(item)) is not None
         ]
         if params_list:
             conn.executemany(UPSERT_ORDER_SQL, params_list)
@@ -253,7 +235,7 @@ def _upsert_order_on_conn(
         }
     )
     merged.pop("is_refunded", None)
-    _apply_fallback_fields(merged, fallback_used, fallback_reason)
+    apply_fallback_fields(merged, fallback_used, fallback_reason)
 
     for key, value in extra_fields.items():
         if value is not None:
@@ -325,14 +307,6 @@ def update_order_fields_on_conn(
     return save_order_on_conn(conn, order, reload_row=False) is not None
 
 
-def _update_order_fields_on_conn(
-    conn: sqlite3.Connection,
-    target_id: str,
-    fields: Mapping[str, Any],
-) -> bool:
-    return update_order_fields_on_conn(conn, target_id, fields)
-
-
 def update_order_fields(
     order_id: str,
     db_path: str | None = None,
@@ -345,9 +319,9 @@ def update_order_fields(
     if not target_id:
         return False
     if conn is not None:
-        return _update_order_fields_on_conn(conn, target_id, fields)
+        return update_order_fields_on_conn(conn, target_id, fields)
     with connect(db_path, paths=paths) as owned_conn:
-        return _update_order_fields_on_conn(owned_conn, target_id, fields)
+        return update_order_fields_on_conn(owned_conn, target_id, fields)
 
 
 def get_max_status_applied_seq(
