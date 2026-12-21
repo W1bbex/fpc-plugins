@@ -395,3 +395,139 @@ def test_stale_delete_confirmation_is_rejected_after_reinstall(isolated_hub: Pat
     controller.actions.delete_plugin_handler(cb, fresh_confirm_arg)
     assert not stub_file.exists()
     assert not bin_v2.exists()
+
+
+def test_license_actions_cover_auth_empty_slash_prefix_disk_errors_and_trial_guards(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    licenses = controller.actions.licenses
+    cb = _make_callback(data="hub:activate_key")
+
+    # Unauthorized user is ignored everywhere
+    unauth_msg = SimpleNamespace(
+        text="AS-KEY", from_user=SimpleNamespace(id=999, username="stranger"), chat=SimpleNamespace(id=777), id=1
+    )
+    assert licenses.is_hub_step_message(unauth_msg) is False
+    licenses.handle_step_message(unauth_msg)
+    licenses.process_key_input(unauth_msg, cb)
+    licenses.set_key_command(unauth_msg)
+
+    # Activate key prompt sets state; slash command cancels it
+    licenses.activate_key_handler(cb)
+    slash_msg = SimpleNamespace(
+        text="/other_cmd", from_user=SimpleNamespace(id=42, username="owner"), chat=SimpleNamespace(id=777), id=2
+    )
+    assert licenses.is_hub_step_message(slash_msg) is True
+    licenses.process_key_input(slash_msg, cb, prompt_msg_id=101)
+    assert licenses.is_hub_step_message(slash_msg) is False
+
+    # Empty key reprompts; unknown prefix reprompts with catalog prefixes
+    monkeypatch.setattr(hub_api, "get_plugins", lambda: [{"id": "demo", "name": "Demo", "prefix": "DM-", "is_free": False}])
+    empty_msg = SimpleNamespace(
+        text="   ", from_user=SimpleNamespace(id=42, username="owner"), chat=SimpleNamespace(id=777), id=3
+    )
+    licenses.process_key_input(empty_msg, cb, prompt_msg_id=None)
+    unknown_msg = SimpleNamespace(
+        text="ZZ-1234", from_user=SimpleNamespace(id=42, username="owner"), chat=SimpleNamespace(id=777), id=4
+    )
+    licenses.process_key_input(unknown_msg, cb, prompt_msg_id=None)
+
+    # Matching prefix with OSError on disk reports failure honestly
+    valid_msg = SimpleNamespace(
+        text="DM-1234", from_user=SimpleNamespace(id=42, username="owner"), chat=SimpleNamespace(id=777), id=5
+    )
+    real_update = storage.update_data
+    monkeypatch.setattr("hub.hub_license_actions.update_data", lambda fn: (_ for _ in ()).throw(OSError("disk full")))
+    licenses.process_key_input(valid_msg, cb, prompt_msg_id=None)
+    assert "ошибка сохранения" in cardinal.telegram.bot.reply_to.call_args.args[1].lower()
+
+    # Trial request guards: missing plugin, free plugin, missing message
+    licenses.trial_request(SimpleNamespace(id="t1", from_user=cb.from_user, message=None), "demo")
+    licenses.trial_request(_make_callback("hub:trial:missing"), "missing")
+    monkeypatch.setattr(hub_api, "get_plugins", lambda: [{"id": "free_p", "name": "Free", "is_free": True}])
+    licenses.trial_request(_make_callback("hub:trial:free_p"), "free_p")
+
+    # Trial confirm guards: invalid plugin, missing msg, disk error on save, preserves existing manual key
+    licenses.trial_confirm(cb, None)
+    licenses.trial_confirm(SimpleNamespace(id="t2", from_user=cb.from_user, message=None), "demo")
+    monkeypatch.setattr(hub_api, "request_trial_key", lambda *a: (True, "TRIAL-NEW"))
+    licenses.run_trial_confirm(_make_callback("hub:trial_confirm:demo"), "demo", cb.message, "trial:demo")
+    assert "ошибка сохранения" in cardinal.telegram.bot.edit_message_text.call_args.args[0].lower()
+
+    monkeypatch.setattr("hub.hub_license_actions.update_data", real_update)
+    storage.save_data({"keys": {"demo": "MANUAL-EXISTING"}})
+    licenses.run_trial_confirm(_make_callback("hub:trial_confirm:demo"), "demo", cb.message, "trial:demo")
+    assert storage.load_data()["keys"]["demo"] == "MANUAL-EXISTING"
+    assert "ранее введённый ключ" in cardinal.telegram.bot.edit_message_text.call_args.args[0].lower()
+
+    # !hub_key invalid syntax and disk error
+    bad_cmd = SimpleNamespace(
+        text="!hub_key only_one", from_user=SimpleNamespace(id=42, username="owner"), chat=SimpleNamespace(id=777), id=6
+    )
+    licenses.set_key_command(bad_cmd)
+    assert "Использование" in cardinal.telegram.bot.reply_to.call_args.args[1]
+    monkeypatch.setattr("hub.hub_license_actions.update_data", lambda fn: (_ for _ in ()).throw(OSError("ro fs")))
+    ok_cmd = SimpleNamespace(
+        text="!hub_key demo KEY-9", from_user=SimpleNamespace(id=42, username="owner"), chat=SimpleNamespace(id=777), id=7
+    )
+    licenses.set_key_command(ok_cmd)
+    assert "ошибка сохранения" in cardinal.telegram.bot.reply_to.call_args.args[1].lower()
+
+
+def test_hub_update_actions_cover_restart_marker_refresh_errors_and_background_dedup(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    upd = controller.actions.updates
+    cb = _make_callback(data="hub:restart:plugin:demo")
+
+    # Refreshing an existing matching restart marker updates chat_id/message_id
+    storage.save_pending_restart({"action": "plugin", "plugin_id": "demo", "chat_id": 1, "message_id": 2})
+    restarted: list[bool] = []
+    monkeypatch.setattr(installer, "trigger_cardinal_restart", lambda: restarted.append(True))
+    upd.restart_cardinal_handler(cb, "plugin:demo")
+    assert restarted == [True]
+    marker = storage.load_data()["pending_restart"]
+    assert marker["chat_id"] == 777 and marker["message_id"] == 15
+
+    # Creating a new restart marker for hub and plugin
+    upd.restart_cardinal_handler(cb, "hub")
+    assert storage.load_data()["pending_restart"]["action"] == "hub"
+    monkeypatch.setattr(hub_api, "get_plugins", lambda: [{"id": "demo", "name": "Demo", "uuid": "u-1", "latest_version": "2.0"}])
+    storage.save_data({"installed": {"demo": {"name": "Demo", "version": "1.5"}}})
+    upd.restart_cardinal_handler(cb, "plugin:demo")
+    assert storage.load_data()["pending_restart"]["expected_uuid"] == "u-1"
+    assert storage.load_data()["pending_restart"]["target_version"] == "1.5"
+
+    # Missing message guard
+    upd.restart_cardinal_handler(SimpleNamespace(id="r1", from_user=cb.from_user, message=None), "hub")
+    upd.hub_update_handler(SimpleNamespace(id="u1", from_user=cb.from_user, message=None))
+
+    # Hub update error path and exception path
+    monkeypatch.setattr(installer, "download_and_update_hub", lambda **kw: (False, "SHA mismatch"))
+    upd.hub_update_handler(cb, confirmed_version="2.0.0")
+    assert "SHA mismatch" in cardinal.telegram.bot.edit_message_text.call_args.args[0]
+
+    monkeypatch.setattr(installer, "download_and_update_hub", lambda **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    upd.run_hub_update(cb.message, "update_hub")
+    assert "неожиданная ошибка" in cardinal.telegram.bot.edit_message_text.call_args.args[0].lower()
+
+    # Successful sync update writes pending_restart marker
+    hub_file = Path(runtime.PATHS.hub_file)
+    hub_file.write_text('VERSION = "9.0.0"\n', encoding="utf-8")
+    monkeypatch.setattr(installer, "download_and_update_hub", lambda **kw: (True, "OK"))
+    upd.run_hub_update(cb.message, "update_hub")
+    assert storage.load_data()["pending_restart"]["target_version"] == "9.0.0"
+
+    # Deduplication when update_hub is already active
+    dedup_cb = _make_callback(data="hub:download_hub")
+    dedup_cb.id = "cb-dedup"
+    assert controller.session.try_begin_action("update_hub") is True
+    try:
+        upd.hub_update_handler(dedup_cb)
+        assert "уже выполняется" in cardinal.telegram.bot.answer_callback_query.call_args.args[1].lower()
+    finally:
+        controller.session.end_action("update_hub")
