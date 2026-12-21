@@ -60,9 +60,7 @@ def _cleanup_bundle_artifacts():
 
     for mod_name in list(sys.modules.keys()):
         if mod_name not in orig_modules and (
-            mod_name == "_w1bbex_hub_src"
-            or mod_name.startswith("_w1bbex_hub_src.")
-            or mod_name.startswith("W1bbexHub_")
+            mod_name == "_w1bbex_hub_src" or mod_name.startswith(("_w1bbex_hub_src.", "W1bbexHub_"))
         ):
             sys.modules.pop(mod_name, None)
 
@@ -344,7 +342,7 @@ def test_post_restart_preserves_marker_on_send_failure_and_delivers_hub_main_men
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
     monkeypatch.setattr(installer, "trigger_cardinal_restart", lambda: True)
-    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(hub_api, "get_plugins", list)
 
     cb = SimpleNamespace(
         id="cb-restart-hub",
@@ -392,7 +390,7 @@ def test_pre_init_fallback_delivers_when_post_init_is_stalled_and_skips_when_nor
     isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cardinal = make_fake_cardinal(authorized_users={42})
-    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(hub_api, "get_plugins", list)
 
     # 1. If post_init_cardinal completes normally, fallback must exit without sending duplicates
     storage.save_pending_restart(
@@ -540,7 +538,7 @@ def test_post_init_cardinal_automatically_retries_notice_after_telegram_recovery
         }
     )
 
-    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(hub_api, "get_plugins", list)
     monkeypatch.setattr(lifecycle, "POST_RESTART_INITIAL_DELAY_SECONDS", 0.01)
     monkeypatch.setattr(post_restart, "POST_RESTART_INTERNAL_RETRY_DELAY_SECONDS", 0.0)
     monkeypatch.setattr(post_restart, "POST_RESTART_RETRY_DELAYS_SECONDS", (0.02, 0.02))

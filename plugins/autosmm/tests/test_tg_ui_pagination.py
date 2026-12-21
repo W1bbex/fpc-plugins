@@ -361,7 +361,7 @@ class RegressionContractsTests:
         assert links.extract_buyer_target(long_user) == long_user
 
         with mock.patch.object(currency, "get_rate_to_rub", return_value=None) as rate_mock:
-            rub, fx = currency.convert_to_rub(0.0, "USD", allow_network=True, config_loader=lambda: {})
+            rub, fx = currency.convert_to_rub(0.0, "USD", allow_network=True, config_loader=dict)
         assert rub == 0.0
         assert fx is None
         assert not rate_mock.call_args.kwargs["allow_network"]

@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
 jobs:
   test:
@@ -46,12 +46,7 @@ jobs:
 
       - name: Type-check with mypy
         run: |
-          mypy --config-file pyproject.toml plugins/autosmm/src
-          mypy --config-file pyproject.toml plugins/w1bbex-hub/hub
-          mypy --config-file pyproject.toml scripts/verify_bundles.py
-          mypy --config-file pyproject.toml scripts/run_tests.py
-          mypy --config-file pyproject.toml plugins/autosmm/build.py
-          mypy --config-file pyproject.toml plugins/w1bbex-hub/build.py
+          mypy --config-file pyproject.toml plugins/autosmm/src plugins/w1bbex-hub/hub scripts/verify_bundles.py scripts/run_tests.py plugins/autosmm/build.py plugins/w1bbex-hub/build.py
 
       - name: Verify generated bundles match src
         run: |

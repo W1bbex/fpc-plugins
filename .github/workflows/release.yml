@@ -34,12 +34,7 @@ jobs:
       - name: Lint and type-check
         run: |
           ruff check --no-cache .
-          mypy --config-file pyproject.toml plugins/autosmm/src
-          mypy --config-file pyproject.toml plugins/w1bbex-hub/hub
-          mypy --config-file pyproject.toml scripts/verify_bundles.py
-          mypy --config-file pyproject.toml scripts/run_tests.py
-          mypy --config-file pyproject.toml plugins/autosmm/build.py
-          mypy --config-file pyproject.toml plugins/w1bbex-hub/build.py
+          mypy --config-file pyproject.toml plugins/autosmm/src plugins/w1bbex-hub/hub scripts/verify_bundles.py scripts/run_tests.py plugins/autosmm/build.py plugins/w1bbex-hub/build.py
           python -u scripts/verify_bundles.py
 
       - name: Prepare release metadata
@@ -59,6 +54,7 @@ jobs:
           configs = {
               "autosmm-v": {
                   "name": "AutoSMM",
+                  "plugin_id": "autosmm",
                   "dir": Path("plugins/autosmm"),
                   "runtime": Path("plugins/autosmm/src/runtime.py"),
                   "asset": Path("plugins/autosmm/AutoSMM.py"),
@@ -66,6 +62,7 @@ jobs:
               },
               "w1bbex-hub-v": {
                   "name": "W1bbex Hub",
+                  "plugin_id": "w1bbex-hub",
                   "dir": Path("plugins/w1bbex-hub"),
                   "runtime": Path("plugins/w1bbex-hub/hub/runtime.py"),
                   "asset": Path("W1bbexHub.py"),
@@ -118,6 +115,7 @@ jobs:
 
           output_path = Path(os.environ["GITHUB_OUTPUT"])
           with output_path.open("a", encoding="utf-8") as fp:
+              fp.write(f"plugin_id={cfg['plugin_id']}\n")
               fp.write(f"plugin_dir={cfg['dir'].as_posix()}\n")
               fp.write(f"asset_path={asset_path.as_posix()}\n")
               fp.write(f"title={cfg['name']} v{tag_version}\n")
@@ -126,9 +124,8 @@ jobs:
               fp.write(f"prerelease={is_pre}\n")
 
       - name: Run plugin tests
-        working-directory: ${{ steps.meta.outputs.plugin_dir }}
         run: |
-          python -m pytest -q
+          python -u scripts/run_tests.py --plugin "${{ steps.meta.outputs.plugin_id }}" --check-coverage -q
 
       - name: Publish GitHub Release
         env:

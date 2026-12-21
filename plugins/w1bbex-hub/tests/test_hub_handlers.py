@@ -60,7 +60,7 @@ def test_main_menu_uses_semver_comparison_not_inequality(
     resp.status_code = 200
     resp.json.return_value = {"success": True, "latest_version": "0.0.9"}
     monkeypatch.setattr(hub_api.requests, "post", lambda *a, **kw: resp)
-    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(hub_api, "get_plugins", list)
 
     text, kb = navigation.get_main_menu_content(make_fake_cardinal(), 100, "owner")
     assert "W1bbex HUB" not in text
@@ -236,7 +236,7 @@ def test_hub_init_guards_missing_telegram_stop_hook_and_offline_catalog(
     # When catalog is unavailable and plugin is not free/known locally, report catalog outage instead of key error
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
-    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(hub_api, "get_plugins", list)
     cb = SimpleNamespace(
         id="cb-offline",
         from_user=SimpleNamespace(id=42, username="owner"),

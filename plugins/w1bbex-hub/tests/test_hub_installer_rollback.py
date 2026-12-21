@@ -77,17 +77,17 @@ def test_validate_hub_source_and_sha256_protect_hub_self_update(
     isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bad_uuid_src = (
-        "VERSION = '9.9.9'\n"
-        "UUID = '00000000-0000-0000-0000-000000000000'\n"
-        "BIND_TO_PRE_INIT = []\n"
-    ).encode("utf-8")
+        b"VERSION = '9.9.9'\n"
+        b"UUID = '00000000-0000-0000-0000-000000000000'\n"
+        b"BIND_TO_PRE_INIT = []\n"
+    )
     ok, reason = installer.validate_hub_source(bad_uuid_src)
     assert ok is False
     assert "UUID" in reason
 
     good_src = (
         f"VERSION = '9.9.9'\nUUID = {installer.HUB_UUID!r}\nBIND_TO_PRE_INIT = []\n"
-    ).encode("utf-8")
+    ).encode()
     fake_resp = SimpleNamespace(
         status_code=200,
         content=good_src,
@@ -173,7 +173,7 @@ def test_download_plugin_preserves_catalog_uuid_when_offline(
         },
         "keys": {},
     })
-    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(hub_api, "get_plugins", list)
     content = b"NAME = 'OfflineMod'\nVERSION = '1.1'\nUUID = 'persistent-uuid-42'\nBIND_TO_PRE_INIT = []\n"
     fake_resp = SimpleNamespace(
         status_code=200,
@@ -195,7 +195,7 @@ def test_download_and_update_hub_rejects_older_version_downgrade(
 ) -> None:
     old_version_src = (
         f"VERSION = '0.1.0'\nUUID = {installer.HUB_UUID!r}\nBIND_TO_PRE_INIT = []\n"
-    ).encode("utf-8")
+    ).encode()
     fake_resp = SimpleNamespace(
         status_code=200,
         content=old_version_src,
@@ -490,7 +490,7 @@ def test_download_plugin_rolls_back_and_fails_when_legacy_archive_move_fails(
         {"id": "demo", "name": "Demo", "latest_version": "2.0", "is_free": True, "uuid": target_uuid, "credits": "@w1bbex"}
     ]
     runtime.PLUGINS_CACHE["fetched_at"] = 9e12
-    content = f'UUID = "{target_uuid}"\nCREDITS = "@w1bbex"\nVERSION = "2.0"\n'.encode("utf-8")
+    content = f'UUID = "{target_uuid}"\nCREDITS = "@w1bbex"\nVERSION = "2.0"\n'.encode()
     fake_resp = SimpleNamespace(
         status_code=200,
         headers={"Content-Type": "text/plain", "X-Filename": "Demo.py", "X-File-SHA256": hashlib.sha256(content).hexdigest()},
@@ -524,9 +524,9 @@ def test_download_plugin_rejects_mismatched_sha_uuid_or_version_against_catalog(
     isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     expected_uuid = "77777777-1111-4000-8000-000000000001"
-    good_py = f'UUID = "{expected_uuid}"\nVERSION = "1.0"\n'.encode("utf-8")
+    good_py = f'UUID = "{expected_uuid}"\nVERSION = "1.0"\n'.encode()
     wrong_uuid_py = b'UUID = "88888888-1111-4000-8000-000000000002"\nVERSION = "1.0"\n'
-    wrong_ver_py = f'UUID = "{expected_uuid}"\nVERSION = "0.9"\n'.encode("utf-8")
+    wrong_ver_py = f'UUID = "{expected_uuid}"\nVERSION = "0.9"\n'.encode()
 
     cardinal = make_fake_cardinal()
     tg_user = SimpleNamespace(id=1, username="u")

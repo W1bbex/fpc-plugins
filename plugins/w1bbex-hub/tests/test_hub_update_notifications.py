@@ -39,7 +39,7 @@ def releases(isolated_hub: Path, monkeypatch):
     check = MagicMock(return_value=("9.9.9", True))
     monkeypatch.setattr(hub_updates, "fetch_hub_latest_version", check)
     monkeypatch.setattr(hub_updates, "get_disk_hub_pending_version", lambda: None)
-    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(hub_api, "get_plugins", list)
     return check
 
 

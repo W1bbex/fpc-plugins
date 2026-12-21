@@ -58,16 +58,16 @@ class CurrencyTests:
                     ),
                 ) as mock_get,
             ):
-                assert currency.get_rate_to_rub("RUB", config_loader=lambda: {}) == 1.0
+                assert currency.get_rate_to_rub("RUB", config_loader=dict) == 1.0
                 mock_get.assert_not_called()
 
-                rate_usd = currency.get_rate_to_rub("usd", config_loader=lambda: {})
+                rate_usd = currency.get_rate_to_rub("usd", config_loader=dict)
                 assert rate_usd == pytest.approx(91.5, abs=1e-7)
 
-                rate_kzt = currency.get_rate_to_rub("KZT", config_loader=lambda: {})
+                rate_kzt = currency.get_rate_to_rub("KZT", config_loader=dict)
                 assert rate_kzt == pytest.approx(0.19, abs=1e-7)
 
-                calc = currency.compute_order_profit_rub(500.0, 2.0, "USD", config_loader=lambda: {})
+                calc = currency.compute_order_profit_rub(500.0, 2.0, "USD", config_loader=dict)
                 assert calc["spent_rub"] == pytest.approx(183.0, abs=1e-7)
                 assert calc["fx_rate_to_rub"] == pytest.approx(91.5, abs=1e-7)
                 assert calc["net_profit"] == pytest.approx(317.0, abs=1e-7)
@@ -99,8 +99,8 @@ class CurrencyTests:
                     side_effect=_side_effect,
                 ),
             ):
-                assert currency.get_rate_to_rub("USD", config_loader=lambda: {}) == pytest.approx(92.5, abs=1e-7)
-                assert currency.get_rate_to_rub("CNY", config_loader=lambda: {}) == pytest.approx(12.5, abs=1e-7)
+                assert currency.get_rate_to_rub("USD", config_loader=dict) == pytest.approx(92.5, abs=1e-7)
+                assert currency.get_rate_to_rub("CNY", config_loader=dict) == pytest.approx(12.5, abs=1e-7)
 
     def test_open_er_api_fallback_inverts_rub_base_rates(self):
         def _side_effect(url, timeout=8):
@@ -118,7 +118,7 @@ class CurrencyTests:
                     side_effect=_side_effect,
                 ),
             ):
-                assert currency.get_rate_to_rub("USD", config_loader=lambda: {}) == pytest.approx(100.0, abs=1e-7)
+                assert currency.get_rate_to_rub("USD", config_loader=dict) == pytest.approx(100.0, abs=1e-7)
 
     def test_sqlite_ttl_cache_and_stale_offline_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -129,12 +129,12 @@ class CurrencyTests:
                     "get",
                     return_value=_make_response(200, json_data={"Valute": {"USD": {"Nominal": 1, "Value": 90.0}}}),
                 ) as mock_get:
-                    assert currency.get_rate_to_rub("USD", config_loader=lambda: {}) == pytest.approx(90.0, abs=1e-7)
+                    assert currency.get_rate_to_rub("USD", config_loader=dict) == pytest.approx(90.0, abs=1e-7)
                     assert mock_get.call_count == 1
 
                 currency.reset_memory_cache()
                 with mock.patch.object(currency.requests, "get", side_effect=AssertionError("should use SQLite cache")):
-                    assert currency.get_rate_to_rub("USD", config_loader=lambda: {}) == pytest.approx(90.0, abs=1e-7)
+                    assert currency.get_rate_to_rub("USD", config_loader=dict) == pytest.approx(90.0, abs=1e-7)
 
                 db_state.update_state_fields(
                     **{
@@ -147,7 +147,7 @@ class CurrencyTests:
                 )
                 currency.reset_memory_cache()
                 with mock.patch.object(currency.requests, "get", side_effect=requests.ConnectionError("offline")):
-                    assert currency.get_rate_to_rub("USD", config_loader=lambda: {}) == pytest.approx(88.5, abs=1e-7)
+                    assert currency.get_rate_to_rub("USD", config_loader=dict) == pytest.approx(88.5, abs=1e-7)
 
     def test_manual_override_and_unconverted_foreign_profit_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,7 +174,7 @@ class CurrencyTests:
                     500.0,
                     2.0,
                     "USD",
-                    config_loader=lambda: {},
+                    config_loader=dict,
                 )
                 assert unknown["spent_rub"] is None
                 assert unknown["fx_rate_to_rub"] is None
@@ -208,7 +208,7 @@ class CurrencyTests:
         ).encode("windows-1251")
         with tempfile.TemporaryDirectory() as tmp:
             db_path = str(Path(tmp) / "autosmm.db")
-            service = fx_rates.FxRateService(persisted_loader=lambda: {})
+            service = fx_rates.FxRateService(persisted_loader=dict)
 
             fetch_calls = []
             fetch_lock = threading.Lock()
@@ -246,7 +246,7 @@ class CurrencyTests:
             def worker():
                 try:
                     barrier.wait(timeout=2.0)
-                    quote = service.get_quote("USD", http_get=fake_get, now_ts=5000.0, config_loader=lambda: {})
+                    quote = service.get_quote("USD", http_get=fake_get, now_ts=5000.0, config_loader=dict)
                     results.append(quote)
                 except Exception as exc:
                     errors.append(exc)
@@ -302,7 +302,7 @@ class CurrencyTests:
                 allow_network=False,
                 now_ts=5000.0,
                 ttl_seconds=600,
-                config_loader=lambda: {},
+                config_loader=dict,
             )
             assert quote is not None
             assert quote is not None
@@ -313,7 +313,7 @@ class CurrencyTests:
     def test_singleflight_leader_failure_unblocks_followers_and_arms_negative_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = str(Path(tmp) / "autosmm.db")
-            service = fx_rates.FxRateService(persisted_loader=lambda: {})
+            service = fx_rates.FxRateService(persisted_loader=dict)
 
             fetch_calls = []
             fetch_lock = threading.Lock()
@@ -350,7 +350,7 @@ class CurrencyTests:
                 try:
                     barrier.wait(timeout=2.0)
                     results.append(
-                        service.get_quote("USD", http_get=failing_get, now_ts=5000.0, config_loader=lambda: {})
+                        service.get_quote("USD", http_get=failing_get, now_ts=5000.0, config_loader=dict)
                     )
                 except Exception as exc:
                     errors.append(exc)
@@ -384,7 +384,7 @@ class CurrencyTests:
                 "USD",
                 http_get=failing_get,
                 now_ts=5010.0,
-                config_loader=lambda: {},
+                config_loader=dict,
             )
             assert retry_quote is None
             assert len(fetch_calls) == initial_calls
@@ -398,7 +398,7 @@ class CurrencyTests:
             allow_network=False,
             now_ts=1050.0,
             ttl_seconds=3600,
-            config_loader=lambda: {},
+            config_loader=dict,
         )
         assert not quotes["USD"].is_stale
         assert quotes["USD"].rate == Decimal("92.45")
@@ -466,7 +466,7 @@ class CurrencyTests:
                             now_ts=2000.0,
                             ttl_seconds=600,
                             http_get=fake_get,
-                            config_loader=lambda: {},
+                            config_loader=dict,
                         )
                         assert rate == pytest.approx(88.5, abs=1e-7)
                         assert is_stale
@@ -488,7 +488,7 @@ class CurrencyTests:
                     now_ts=2005.0,
                     ttl_seconds=600,
                     http_get=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should use fresh cache")),
-                    config_loader=lambda: {},
+                    config_loader=dict,
                 )
                 assert rate == pytest.approx(93.0, abs=1e-7)
                 assert not is_stale
@@ -515,7 +515,7 @@ class CurrencyTests:
                         "USD",
                         now_ts=3000.0,
                         http_get=fake_get,
-                        config_loader=lambda: {},
+                        config_loader=dict,
                         wait_timeout=0.05,
                     )
                     elapsed = time.monotonic() - t_start
@@ -535,7 +535,7 @@ class CurrencyTests:
                     "USD",
                     now_ts=3005.0,
                     allow_network=False,
-                    config_loader=lambda: {},
+                    config_loader=dict,
                 )
                 assert cached_rate == pytest.approx(95.0, abs=1e-7)
 
@@ -557,7 +557,7 @@ class CurrencyTests:
                     now_ts=4000.0,
                     ttl_seconds=3600,
                     http_get=mock_get,
-                    config_loader=lambda: {},
+                    config_loader=dict,
                     sale_currency="USD",
                 )
                 assert mock_get.call_count == 1
@@ -574,7 +574,7 @@ class CurrencyTests:
                     now_ts=4010.0,
                     ttl_seconds=3600,
                     http_get=mock_get,
-                    config_loader=lambda: {},
+                    config_loader=dict,
                     sale_currency="USD",
                 )
                 assert mock_get.call_count == 1
@@ -587,7 +587,7 @@ class CurrencyTests:
                 100,
                 "RUB",
                 allow_network=False,
-                config_loader=lambda: {},
+                config_loader=dict,
             )
             assert calc["net_profit"] is None
             assert calc["revenue_rub"] is None
@@ -604,7 +604,7 @@ class CurrencyTests:
                 100,
                 "RUB",
                 allow_network=False,
-                config_loader=lambda: {},
+                config_loader=dict,
             )
             assert calc_zero["sale_price_known"]
             assert calc_zero["revenue_rub"] == 0.0
@@ -626,7 +626,7 @@ class CurrencyTests:
             "USD",
             allow_network=False,
             now_ts=2000.0,
-            config_loader=lambda: {},
+            config_loader=dict,
             fx_service=stale_service,
         )
         assert stale_calc["fx_is_stale"]
@@ -640,7 +640,7 @@ class CurrencyTests:
             "USD",
             allow_network=False,
             now_ts=1200.0,
-            config_loader=lambda: {},
+            config_loader=dict,
             fx_service=stale_service,
         )
         assert not fresh_calc["fx_is_stale"]
@@ -651,7 +651,7 @@ class CurrencyTests:
             "USD",
             allow_network=False,
             now_ts=5000.0,
-            config_loader=lambda: {},
+            config_loader=dict,
         )
         assert expired_quote is None
 
@@ -669,7 +669,7 @@ class CurrencyTests:
             "RUB",
             allow_network=False,
             now_ts=1100.0,
-            config_loader=lambda: {},
+            config_loader=dict,
             fx_service=service,
         )
         assert boundary.net_profit == Decimal("0.20")
@@ -680,7 +680,7 @@ class CurrencyTests:
             "RUB",
             allow_network=False,
             now_ts=1100.0,
-            config_loader=lambda: {},
+            config_loader=dict,
             fx_service=service,
         )
         assert half_up.net_profit == Decimal("10.02")
@@ -693,7 +693,7 @@ class CurrencyTests:
                 "RUB",
                 allow_network=False,
                 now_ts=1100.0,
-                config_loader=lambda: {},
+                config_loader=dict,
                 fx_service=service,
             )
             assert row.net_profit is not None
@@ -701,8 +701,8 @@ class CurrencyTests:
         assert total_profit == Decimal("10.00")
 
     def test_fx_rate_service_instances_are_isolated(self):
-        svc_a = fx_rates.FxRateService(persisted_loader=lambda: {})
-        svc_b = fx_rates.FxRateService(persisted_loader=lambda: {})
+        svc_a = fx_rates.FxRateService(persisted_loader=dict)
+        svc_b = fx_rates.FxRateService(persisted_loader=dict)
 
         with mock.patch.object(rt.PATHS, "db_path", ":memory:"):
             svc_a._persisted_saver = lambda *a, **kw: None
@@ -720,8 +720,8 @@ class CurrencyTests:
                 ),
             )
 
-        q_a = svc_a.get_quote("USD", allow_network=False, now_ts=1010.0, config_loader=lambda: {})
-        q_b = svc_b.get_quote("USD", allow_network=False, now_ts=1010.0, config_loader=lambda: {})
+        q_a = svc_a.get_quote("USD", allow_network=False, now_ts=1010.0, config_loader=dict)
+        q_b = svc_b.get_quote("USD", allow_network=False, now_ts=1010.0, config_loader=dict)
         assert q_a is not None and q_b is not None
         assert q_a.rate == Decimal("91.000000")
         assert q_b.rate == Decimal("99.000000")
@@ -740,10 +740,10 @@ class CurrencyTests:
             negative_cache_ttl=60.0,
             wall_clock=lambda: wall_val[0],
             mono_clock=lambda: mono_val[0],
-            persisted_loader=lambda: {},
+            persisted_loader=dict,
             persisted_saver=lambda *a, **kw: None,
         )
-        first = service.get_quote("USD", http_get=good_get, config_loader=lambda: {})
+        first = service.get_quote("USD", http_get=good_get, config_loader=dict)
         assert first is not None
         assert first.rate == Decimal("92.000000")
         assert net_calls[0] == 1
@@ -751,13 +751,13 @@ class CurrencyTests:
         # Shift wall clock backward and far forward; monotonic clock advances only 10s (< 300s TTL)
         wall_val[0] = 100.0
         mono_val[0] = 110.0
-        cached_back = service.get_quote("USD", http_get=good_get, config_loader=lambda: {})
+        cached_back = service.get_quote("USD", http_get=good_get, config_loader=dict)
         assert cached_back is not None and not cached_back.is_stale
         assert net_calls[0] == 1
 
         wall_val[0] = 9_999_999.0
         mono_val[0] = 120.0
-        cached_ahead = service.get_quote("USD", http_get=good_get, config_loader=lambda: {})
+        cached_ahead = service.get_quote("USD", http_get=good_get, config_loader=dict)
         assert cached_ahead is not None and not cached_ahead.is_stale
         assert net_calls[0] == 1
 
@@ -790,7 +790,7 @@ class CurrencyTests:
                 "USD",
                 allow_network=False,
                 now_ts=1000.0,
-                config_loader=lambda: {},
+                config_loader=dict,
             ) is None
 
 

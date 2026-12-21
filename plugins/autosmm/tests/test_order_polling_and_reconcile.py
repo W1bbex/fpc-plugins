@@ -125,7 +125,7 @@ class TestOrderPollingEdges:
         )
         op.check_pending_orders_batch(
             SimpleNamespace(),
-            load_orders_fn=lambda: [],
+            load_orders_fn=list,
             is_mismatched_fn=lambda *_a, **_kw: (False, "", ""),
             mark_unknown_fn=lambda *_a, **_kw: None,
             next_seq_epoch_fn=lambda: (1, 1),
@@ -160,7 +160,7 @@ class TestOrderPollingEdges:
             SimpleNamespace(),
             app_state=stopped,
             load_orders_fn=lambda: [{"order_id": "FP-STOP", "id_zakaz": 56, "status": "pending", "service_number": 1}],
-            config_loader=lambda: {},
+            config_loader=dict,
             is_mismatched_fn=lambda *_a, **_kw: (False, "", ""),
             mark_unknown_fn=lambda *_a, **_kw: None,
             next_seq_epoch_fn=lambda: (1, 1),

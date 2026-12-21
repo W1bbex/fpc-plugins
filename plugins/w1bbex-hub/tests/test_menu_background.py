@@ -73,7 +73,7 @@ def test_controller_opens_main_without_waiting_for_network(isolated_hub, monkeyp
         finished.set()
         return ("9.9.9", True)
     monkeypatch.setattr(hub_api, "fetch_hub_latest_version", slow_version)
-    monkeypatch.setattr(hub_api, "get_plugins", lambda: [])
+    monkeypatch.setattr(hub_api, "get_plugins", list)
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
     cb = SimpleNamespace(id="query", from_user=SimpleNamespace(id=42, username="user"),

@@ -331,7 +331,7 @@ class AnalyticsPeriodAndFxTests:
                 10.0,
                 True,
                 order_store=_Store(),
-                load_log=lambda: [],
+                load_log=list,
                 write_log=lambda _path, _entries: True,
             )
         assert len(saved_batches) == 1

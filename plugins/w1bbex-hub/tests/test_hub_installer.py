@@ -296,7 +296,7 @@ def test_download_free_py_plugin_archives_legacy_w1bbex_duplicates_only(
         'SETTINGS_PAGE = False\n'
         'BIND_TO_DELETE = []\n'
         'MARKER = "v1.0"\n'
-    ).encode("utf-8")
+    ).encode()
 
     def fake_post(url: str, json: dict, timeout: int, proxies: dict):
         assert json["license_key"] == ""
@@ -465,7 +465,7 @@ def test_download_plugin_and_hub_update_fail_closed_when_sha256_missing_or_inval
     target_hub.write_text("# intact hub", encoding="utf-8")
     valid_src = (
         f"VERSION = '9.9.9'\nUUID = {installer.HUB_UUID!r}\nBIND_TO_PRE_INIT = []\n"
-    ).encode("utf-8")
+    ).encode()
     for bad_header in (None, "", "xyz" * 21 + "x"):
         headers = {"Content-Type": "text/plain"}
         if bad_header is not None:

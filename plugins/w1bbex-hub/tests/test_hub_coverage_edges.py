@@ -105,7 +105,7 @@ def test_validate_hub_source_rejects_bad_utf8_json_syntax_missing_meta_and_wrong
     ok, msg = installer_self_update.validate_hub_source(b"VERSION = '1.0'\n")
     assert ok is False and "метаданных" in msg
 
-    wrong = 'VERSION = "1.0"\nUUID = "other-uuid"\nBIND_TO_PRE_INIT = []\n'.encode("utf-8")
+    wrong = b'VERSION = "1.0"\nUUID = "other-uuid"\nBIND_TO_PRE_INIT = []\n'
     ok, msg = installer_self_update.validate_hub_source(wrong)
     assert ok is False and "UUID" in msg
 
@@ -130,7 +130,7 @@ def test_download_and_update_hub_covers_network_http_and_write_errors(
     assert ok is False and "server err" in msg
 
     payload = (
-        f'VERSION = "9.9.9"\nUUID = "{runtime.UUID}"\nBIND_TO_PRE_INIT = []\n'.encode("utf-8")
+        f'VERSION = "9.9.9"\nUUID = "{runtime.UUID}"\nBIND_TO_PRE_INIT = []\n'.encode()
     )
     import hashlib
 

@@ -135,7 +135,7 @@ def test_confirmation_cannot_submit_replaced_link(monkeypatch, replacement, phas
     monkeypatch.setattr(buyer_flow, "apply_refund_gate", replace_link if phase == "buyer" else allow)
     monkeypatch.setattr(panel_submission, "apply_refund_gate", replace_link if phase == "panel" else allow)
     monkeypatch.setattr(panel_submission, "get_panel_balance_for_risk_check", lambda *_: {})
-    monkeypatch.setattr(panel_submission, "load_config", lambda: {})
+    monkeypatch.setattr(panel_submission, "load_config", dict)
     send = Mock(side_effect=AssertionError("unexpected submission"))
     monkeypatch.setattr(panel_submission, "send_order_to_service", send)
     assert buyer_flow._handle_waiting_confirm_message(Mock(), record, "+", 42, 777)
