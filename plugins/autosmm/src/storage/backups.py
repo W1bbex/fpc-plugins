@@ -300,11 +300,11 @@ def _prepare_restored_file_value(file_name: str, raw_value: Any) -> Any:
 
 def _write_restored_files(
     file_map: Mapping[str, str],
-    files: Mapping[str, Any],
+    prepared_values: Mapping[str, Any],
     target_paths: rt.AutoSMMPaths,
 ) -> None:
     for file_name, file_path in file_map.items():
-        value = _prepare_restored_file_value(file_name, files.get(file_name, _backup_default_for_file(file_name)))
+        value = prepared_values[file_name]
         parent = os.path.dirname(file_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -315,12 +315,9 @@ def _write_restored_files(
                 raise OSError("Не удалось обновить auto_lots.json.bak")
 
 
-def _refresh_runtime_after_restore(
-    target_paths: rt.AutoSMMPaths,
+def _reset_runtime_epoch_after_restore(
     target_state: rt.AppState,
     target_ui: rt.UiCache,
-    *,
-    on_orders_restored: Callable[[], Any] | None = None,
 ) -> None:
     rt.clear_memory_contexts(state=target_state, ui=target_ui)
     rt.invalidate_panel_balance_cache(ui=target_ui)
@@ -331,6 +328,16 @@ def _refresh_runtime_after_restore(
         epoch = seq_state.restore_epoch
     with target_state.context_lock:
         target_state.status_restore_epoch = epoch
+
+
+def _refresh_runtime_after_restore(
+    target_paths: rt.AutoSMMPaths,
+    target_state: rt.AppState,
+    target_ui: rt.UiCache,
+    *,
+    on_orders_restored: Callable[[], Any] | None = None,
+) -> None:
+    _reset_runtime_epoch_after_restore(target_state, target_ui)
     if on_orders_restored is not None:
         try:
             on_orders_restored()
@@ -364,18 +371,27 @@ def restore_backup_wrapper(
 
     try:
         file_map = get_backup_file_map(paths=target_paths)
+        prepared_values = {
+            file_name: _prepare_restored_file_value(file_name, files.get(file_name, _backup_default_for_file(file_name)))
+            for file_name in file_map
+        }
+        stripped_state = _strip_local_only_state(state_snapshot)
+        # Create emergency backup outside the outer lock scope so disk fsync and
+        # stale-backup pruning do not hold CONFIG_LOCK/ORDERS_LOCK/STATE_LOCK.
+        if not create_full_backup(reason="before_restore", paths=target_paths):
+            return False, "Не удалось создать аварийный бэкап. Восстановление отменено."
+
+        snapshot_paths = list(file_map.values())
+        if target_paths.config_bak_path:
+            snapshot_paths.append(target_paths.config_bak_path)
+
         with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
-            if not create_full_backup(reason="before_restore", paths=target_paths):
-                return False, "Не удалось создать аварийный бэкап. Восстановление отменено."
-            snapshot_paths = list(file_map.values())
-            if target_paths.config_bak_path:
-                snapshot_paths.append(target_paths.config_bak_path)
             snapshots = _snapshot_files(snapshot_paths)
             try:
-                _write_restored_files(file_map, files, target_paths)
+                _write_restored_files(file_map, prepared_values, target_paths)
                 db_state.restore_snapshot(
                     orders=orders_snapshot,
-                    state=_strip_local_only_state(state_snapshot),
+                    state=stripped_state,
                     event_inbox=payload.get("event_inbox") if version == 2 else None,
                     preserve_state_prefixes=LOCAL_ONLY_STATE_PREFIXES,
                     paths=target_paths,
@@ -384,7 +400,18 @@ def restore_backup_wrapper(
                 _rollback_files(snapshots)
                 raise
 
-            _refresh_runtime_after_restore(target_paths, target_state, target_ui, on_orders_restored=on_orders_restored)
+            _reset_runtime_epoch_after_restore(target_state, target_ui)
+
+        if on_orders_restored is not None:
+            try:
+                on_orders_restored()
+            except Exception as seq_exc:
+                logger.warning(f"Warning syncing status_applied_seq after restore: {seq_exc}")
+        try:
+            load_config(paths=target_paths, state=target_state)
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            logger.warning(f"Warning reloading config after backup restore: {exc}")
+
         return True, (
             "✅ Бэкап AutoSMM восстановлен.\n\n"
             "Рекомендуется перезапустить Cardinal, чтобы все состояния точно перечитались."

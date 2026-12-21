@@ -574,3 +574,52 @@ def test_db_orders_fallback_pair_transitions_and_column_sql_parity(tmp_path):
     assert row3 is not None
     assert "fallback_used" not in row3
     assert "fallback_reason" not in row3
+
+
+def test_restore_backup_runs_emergency_backup_outside_outer_locks(tmp_path, monkeypatch):
+    from src.storage import backups, config_storage, storage
+
+    db_path = str(tmp_path / "autosmm.db")
+    cfg_path = str(tmp_path / "auto_lots.json")
+    bak_path = str(tmp_path / "auto_lots.json.bak")
+    valid_links = str(tmp_path / "valid_link.json")
+    backups_dir = str(tmp_path / "backups")
+
+    monkeypatch.setattr(rt.PATHS, "db_path", db_path)
+    monkeypatch.setattr(rt.PATHS, "config_path", cfg_path)
+    monkeypatch.setattr(rt.PATHS, "config_bak_path", bak_path)
+    monkeypatch.setattr(rt.PATHS, "valid_links_path", valid_links)
+    monkeypatch.setattr(rt.PATHS, "backups_dir", backups_dir)
+
+    config_storage.save_config({"services": {"1": {"name": "Old"}}, "lot_mapping": {}})
+    storage.save_orders_data([])
+    exported = backups._build_full_backup_payload(reason="manual_export")
+
+    lock_held_during_emergency: list[bool] = []
+    orig_create = backups.create_full_backup
+
+    def spy_create(*args, **kwargs):
+        # Verify none of the global locks are held when starting the emergency backup write.
+        cfg_free = config_storage.CONFIG_LOCK.acquire(blocking=False)
+        if cfg_free:
+            config_storage.CONFIG_LOCK.release()
+        lock_held_during_emergency.append(not cfg_free)
+        return orig_create(*args, **kwargs)
+
+    monkeypatch.setattr(backups, "create_full_backup", spy_create)
+    ok, _msg = backups.restore_backup_wrapper(exported)
+    assert ok is True
+    assert lock_held_during_emergency == [False]
+
+    orders_lock_entered = False
+    orig_orders_enter = storage.ORDERS_LOCK.__enter__
+
+    def spy_orders_enter():
+        nonlocal orders_lock_entered
+        orders_lock_entered = True
+        return orig_orders_enter()
+
+    monkeypatch.setattr(storage.ORDERS_LOCK, "__enter__", spy_orders_enter)
+    renamed_ok, _ = storage.rename_panel_service(1, 1, "Renamed Only")
+    assert renamed_ok is True
+    assert orders_lock_entered is False

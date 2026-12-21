@@ -340,12 +340,28 @@ def rename_panel_service(
     target_paths = paths if paths is not None else rt.PATHS
     target_state = state if state is not None else rt.STATE
     old_key, new_key = str(old_service_idx), str(new_service_idx)
+    if new_service_idx == old_service_idx:
+        with CONFIG_LOCK:
+            cfg = load_config(paths=target_paths)
+            services = cfg.get("services", {}) or {}
+            if old_key not in services:
+                return False, "❌ Сервис не найден."
+            service_cfg = dict(services[old_key])
+            service_cfg["panel_uid"] = str(service_cfg.get("panel_uid") or "").strip() or generate_panel_uid()
+            service_cfg["name"] = new_service_name
+            services[new_key] = service_cfg
+            cfg["services"] = dict(sorted(services.items(), key=_service_sort_key))
+            save_config(cfg, paths=target_paths, state=target_state)
+        return True, "OK"
+
+    # Keep CONFIG_LOCK and ORDERS_LOCK across the JSON+SQLite swap for cross-store atomicity,
+    # and update in-memory waiting contexts after releasing both locks.
     with CONFIG_LOCK, ORDERS_LOCK:
         cfg = load_config(paths=target_paths)
         services = cfg.get("services", {}) or {}
         if old_key not in services:
             return False, "❌ Сервис не найден."
-        if new_key != old_key and new_key in services:
+        if new_key in services:
             return False, f"❌ Сервис #{new_service_idx} уже существует."
 
         old_cfg = copy.deepcopy(cfg)
@@ -355,12 +371,8 @@ def rename_panel_service(
         service_cfg["name"] = new_service_name
         services[new_key] = service_cfg
         cfg["services"] = dict(sorted(services.items(), key=_service_sort_key))
-
-        if new_service_idx == old_service_idx:
-            save_config(cfg, paths=target_paths, state=target_state)
-            return True, "OK"
-
         _remap_lot_mapping_service(cfg.get("lot_mapping"), old_service_idx, new_service_idx)
+
         save_config(cfg, paths=target_paths, state=target_state)
         try:
             db_order_claims.rename_orders_service_number(
@@ -379,8 +391,7 @@ def rename_panel_service(
                 logger.exception(f"Failed to roll back config after DB migration failure: {rb_exc}")
             return False, f"❌ Не удалось обновить заказы при смене номера панели: {exc}"
 
-        _remap_waiting_contexts_service(target_state, old_service_idx, new_service_idx)
-
+    _remap_waiting_contexts_service(target_state, old_service_idx, new_service_idx)
     return True, "OK"
 
 
