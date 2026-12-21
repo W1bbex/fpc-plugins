@@ -1,13 +1,12 @@
 <div align="center">
 
-# 👨‍💻 W1bbex Hub
+# W1bbex Hub
 
 **Официальный менеджер, каталог и автообновление плагинов `@W1bbex` для FunPay Cardinal**
 
-[![Version](https://img.shields.io/badge/Version-0.6.1-22C55E?style=for-the-badge)](../../W1bbexHub.py)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/fpc-plugins-w1bbex-hub.json&style=for-the-badge)](#%EF%B8%8F-%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%B0-%D0%B8-%D1%82%D0%B5%D1%81%D1%82%D1%8B)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](../../LICENSE)
+[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/fpc-plugins-w1bbex-hub.json&style=for-the-badge)](https://github.com/W1bbex/fpc-plugins/actions/workflows/tests.yml)
+[![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](./LICENSE)
 
 </div>
 
@@ -15,7 +14,7 @@
 
 ---
 
-## ✨ Основные возможности
+## Основные возможности
 
 - **🧩 Каталог плагинов** — просмотр доступных плагинов, их статусов (`Установлен`, `Ожидает перезапуск`, `Есть обновление`) и установка в один клик.
 - **🔑 Лицензии и ключи** — сохранение ключей через **«Добавить ключ»** и просмотр сохранённых ключей в разделе **«Ключи»**.
@@ -25,7 +24,7 @@
 
 ---
 
-## 📥 Установка
+## Установка
 
 1. Скачайте собранный файл [**W1bbexHub.py**](../../W1bbexHub.py?raw=1).
 2. Поместите его в папку `plugins/` FunPay Cardinal.
@@ -65,48 +64,35 @@
 
 ---
 
-## 📁 Структура модуля
+## Архитектура
 
-```text
-plugins/w1bbex-hub/
-├── build.py                         # Сборка единого W1bbexHub.py в корень репозитория
-├── README.md                        # Документация плагина
-├── hub/
-│   ├── __init__.py
-│   ├── runtime.py                   # Метаданные, пути, блокировки, константы API и логирования
-│   ├── storage.py                   # Атомарное хранилище настроек, лицензий и очереди очистки
-│   ├── core.py                      # Версионирование (semver), метаданные плагинов и диагностика состояния
-│   ├── hub_api.py                   # HTTP-клиент API каталога/триалов, идентификаторы и агрегация состояний
-│   ├── installer.py                 # Скачивание, проверка SHA-256, лоадеры, архивация дублей и самообновление Hub
-│   ├── manual_updates.py            # Безопасное обнаружение ручных установок
-│   ├── hub_updates.py               # Фоновые уведомления о версиях самого менеджера
-│   ├── catalog.py                   # Статус каталога, кэш и локальный список при сбое
-│   ├── release_notes.py             # Получение списка изменений релиза Hub
-│   ├── menu_background.py           # Фоновое обновление открытых экранов Hub
-│   ├── navigation.py                # Навигация, страницы каталога и настройки
-│   ├── transport.py                 # Telegram-транспорт, авторизация и совместимость иконок
-│   ├── hub_actions.py               # Обработчики активации ключей, установки, удаления и перезапуска
-│   ├── lifecycle.py                 # Планировщик обновлений, пост-рестартные отчёты и хуки жизненного цикла
-│   ├── handlers.py                  # Композиция HubController, регистрация маршрутов и pre_init точка входа
-│   ├── plugin.py                    # Точка входа для FunPay Cardinal (PRE_INIT, POST_INIT, DELETE)
-│   └── ui/
-│       ├── __init__.py              # Публичный интерфейс экранов и утилит разметки
-│       ├── kit.py                   # CardBuilder, KeyboardBuilder, HTML-экранирование
-│       ├── formatters.py            # Бейджи статусов, форматирование версий и команд
-│       ├── icons.py                 # Реестр адаптивных иконок
-│       ├── outcomes.py              # Результаты операций, ключи и уведомления
-│       └── screens.py               # Сводка, каталог, карточка, настройки и диагностика
-└── tests/                           # Модульные и интеграционные тесты (core, storage, UI, устойчивость и сборка бандла)
+| Слой | Назначение |
+| :--- | :--- |
+| `hub/runtime.py`, `plugin.py` | Метаданные, пути, блокировки, логирование и точка входа Cardinal |
+| `hub/core.py`, `catalog.py`, `plugin_inspector.py`, `manual_updates.py` | Версионирование, метаданные плагинов, кэш каталога и обнаружение обновлений |
+| `hub/storage.py` | Атомарное хранилище настроек, ключей и очереди отложенного удаления |
+| `hub/hub_api.py`, `installer*.py` | Клиент API каталога, проверка SHA-256/UUID, установка, загрузчики и self-update |
+| `hub/handlers.py`, `hub_*actions.py`, `navigation.py`, `transport.py`, `lifecycle.py`, `post_restart.py` | Маршрутизация, Telegram-транспорт, действия, планировщик и post-restart отчёты |
+| `hub/ui/` | Чистые форматтеры, экраны, карточки и клавиатуры (без `os` и I/O) |
+| `tests/` | Модульные и интеграционные pytest-тесты |
+
+---
+
+## Сборка и проверка
+
+```bash
+# Собрать W1bbexHub.py (выходной файл — ../../W1bbexHub.py)
+python plugins/w1bbex-hub/build.py
+
+# Проверка линтером, типами и branch-покрытием (>=85%) из корня репозитория
+ruff check --no-cache .
+mypy --config-file pyproject.toml plugins/w1bbex-hub/hub plugins/w1bbex-hub/build.py
+python -u scripts/verify_bundles.py
+python -u scripts/run_tests.py --plugin w1bbex-hub --check-coverage
 ```
 
 ---
 
-## ⚙️ Сборка и тесты
+## Лицензия
 
-```bash
-# Собрать W1bbexHub.py (выходной файл — ../../W1bbexHub.py)
-python build.py
-
-# Запустить все тесты
-python -m pytest tests -q
-```
+Плагин распространяется под лицензией [MIT](./LICENSE).

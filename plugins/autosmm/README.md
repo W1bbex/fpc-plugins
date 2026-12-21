@@ -1,12 +1,11 @@
 <div align="center">
 
-# ⚡ AutoSMM
+# AutoSMM
 
 **Плагин автоматической обработки SMM-заказов для FunPay Cardinal**
 
-[![Version](https://img.shields.io/badge/Version-1.1.1-F59E0B?style=for-the-badge)](./AutoSMM.py)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/fpc-plugins-autosmm.json&style=for-the-badge)](#%EF%B8%8F-%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%B0-%D0%B8-%D1%82%D0%B5%D1%81%D1%82%D1%8B)
+[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/fpc-plugins-autosmm.json&style=for-the-badge)](https://github.com/W1bbex/fpc-plugins/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](./LICENSE)
 
 </div>
@@ -15,7 +14,7 @@
 
 ---
 
-## ✨ Основные возможности
+## Основные возможности
 
 - **🔌 Поддержка SMM-панелей** — подключение панелей по API (`PerfectPanel` / `Peakerr`), гибкие API-ключи, проверка баланса и статуса заказов.
 - **💬 Диалог с покупателем** — настраиваемые шаблоны ответов, валидация ссылок и `@username`, поддержка отмены и повторного ввода.
@@ -27,7 +26,7 @@
 
 ---
 
-## 📥 Установка через W1bbex Hub (рекомендуется)
+## Установка через W1bbex Hub (рекомендуется)
 
 1. Скачайте [W1bbexHub.py](../../W1bbexHub.py?raw=1), поместите в папку `plugins/` FunPay Cardinal и перезапустите Cardinal.
 2. В управляющем Telegram-боте отправьте `/hub` и откройте **`🧩 Каталог плагинов`**.
@@ -36,7 +35,7 @@
 
 ---
 
-## 🛠 Установка и сборка из исходников
+## Установка и сборка из исходников
 
 1. Скачайте репозиторий (**Code → Download ZIP**) и распакуйте архив, либо клонируйте его.
 2. Откройте терминал в папке `plugins/autosmm`.
@@ -49,41 +48,40 @@
 
 ---
 
-## 📁 Структура плагина
+## Архитектура
 
-```text
-plugins/autosmm/
-├── AutoSMM.py                       # Готовый однофайловый бандл (v1.1.1)
-├── build.py                         # Сборщик AutoSMM.py из src/
-├── CHANGELOG.md                     # История изменений
-├── LICENSE                          # Лицензия MIT
-├── README.md                        # Документация плагина
-├── requirements.txt                 # Зависимости Python
-├── src/
-│   ├── runtime.py                   # Метаданные версии, пути и общие блокировки
-│   ├── models.py                    # Модели данных заказов и конфигурации
-│   ├── plugin.py                    # Регистрация команд (/autosmm, /chatid) и хуков Cardinal
-│   ├── core/                        # Бизнес-логика: buyer_commands, buyer_flow, buyer_recovery, buyer_state, engine, links, orders, panel_api, panel_http, panel_errors, panel_status_parser, panel_submission, panel_submission_outcomes, panel_submission_store, refunds
-│   ├── services/                    # analytics, currency, notifications, telemetry
-│   ├── storage/                     # SQLite (db, db_orders, db_state), config_storage, order_log, migrations, backups, defaults
-│   └── tg/                          # Telegram UI и обработчики (lots, lot_editor, panels, settings, callback asmm:)
-└── tests/                           # Модульные и интеграционные тесты
-```
+| Слой | Назначение |
+| :--- | :--- |
+| `src/runtime.py`, `models.py`, `plugin.py` | Пути, метаданные, модели данных, регистрация команд (`/autosmm`, `/chatid`) и хуков Cardinal |
+| `src/core/` | Логика диалога, матчинг лотов, отправка и поллинг панелей, очередь событий и возвраты |
+| `src/services/` | Аналитика, курсы валют, уведомления и телеметрия |
+| `src/storage/` | SQLite WAL (`autosmm.db`), атомарные JSON-конфиги, миграции и бэкапы |
+| `src/tg/` | Telegram UI и callback-обработчики (`asmm:`) |
+| `tests/` | Модульные и интеграционные pytest-тесты |
 
 ---
 
-## ⚙️ Сборка и тесты
+## Сборка и проверка
 
 ```bash
 # Пересобрать AutoSMM.py
-python build.py
+python plugins/autosmm/build.py
 
-# Запустить тесты AutoSMM
-python -m pytest tests -q
+# Проверка линтером, типами и branch-покрытием (>=85%) из корня репозитория
+ruff check --no-cache .
+mypy --config-file pyproject.toml plugins/autosmm/src plugins/autosmm/build.py
+python -u scripts/verify_bundles.py
+python -u scripts/run_tests.py --plugin autosmm --check-coverage
 ```
 
 ---
 
-## 🔒 Приватность и телеметрия
+## Приватность и телеметрия
 
 - Псевдонимизированный идентификатор `anonymous_install_id` вычисляется как первые 16 hex-символов детерминированного `SHA-256` от строки `autosmm:v1:<username>:<user_id>` (без секретной соли) и передаётся на сервер телеметрии только после явного согласия пользователя (или после завершения ознакомительного периода при включении отправки).
+
+---
+
+## Лицензия
+
+Плагин распространяется под лицензией [MIT](./LICENSE).
