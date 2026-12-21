@@ -148,3 +148,24 @@ class EngineConcurrencyTests:
             assert status == "fallback_not_configured"
             assert not stop_retry
 
+    def test_engine_state_step_and_fallback_reason_mappings(self):
+        assert engine.detect_fallback_reason("service_inactive") == "service_inactive"
+        assert engine.detect_fallback_reason("validation_error") == "validation_error"
+        assert engine.detect_fallback_reason("unsupported_action") == "unsupported_action"
+        assert engine.detect_fallback_reason("timeout", probe_state="down") == "down"
+
+        assert engine.state_from_step("await_confirm") == engine.BUYER_STATE_WAITING_CONFIRM
+        assert engine.state_from_step("paused") == engine.BUYER_STATE_LINK_PAUSED
+        assert engine.state_from_step("other") == engine.BUYER_STATE_WAITING_LINK
+        assert engine.step_from_state(engine.BUYER_STATE_WAITING_CONFIRM) == "await_confirm"
+        assert engine.step_from_state(engine.BUYER_STATE_LINK_PAUSED) == "paused"
+        assert engine.step_from_state(engine.BUYER_STATE_WAITING_LINK) == "await_link"
+
+        assert engine.get_buyer_flow_state(None) == engine.BUYER_STATE_WAITING_LINK
+        assert engine.get_buyer_flow_state({"funpay_status": "refunded"}) == engine.BUYER_STATE_REFUNDED
+        assert engine.get_buyer_flow_state({"id_zakaz": 5, "status": "completed"}) == engine.BUYER_STATE_COMPLETED
+        assert engine.get_buyer_flow_state({"id_zakaz": 5, "status": "canceled"}) == engine.BUYER_STATE_FAILED
+        assert engine.get_buyer_flow_state({"id_zakaz": 5, "status": "pending"}) == engine.BUYER_STATE_PANEL_CREATED
+        assert engine.get_buyer_flow_state({"buyer_flow_state": engine.BUYER_STATE_LINK_PAUSED}) == engine.BUYER_STATE_LINK_PAUSED
+        assert engine.get_buyer_flow_state({"step": "await_confirm"}) == engine.BUYER_STATE_WAITING_CONFIRM
+

@@ -21,7 +21,7 @@ LEGACY_OVERSIZED_ALLOWLIST: frozenset[str] = frozenset()
 LEGACY_PRIVATE_IMPORT_ALLOWLIST: frozenset[str] = frozenset()
 LEGACY_UNITTEST_ALLOWLIST: frozenset[str] = frozenset()
 # Ratchet-only: keep empty for new catch-all test files.
-LEGACY_HYGIENE_ALLOWLIST: frozenset[str] = frozenset({"tests/test_storage_resilience.py"})
+LEGACY_HYGIENE_ALLOWLIST: frozenset[str] = frozenset()
 FORBIDDEN_LAYER_IMPORTS: dict[str, tuple[str, ...]] = {
     "storage": ("tg", "core", "services"),
     "services": ("tg",),

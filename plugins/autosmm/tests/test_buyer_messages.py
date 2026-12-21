@@ -49,3 +49,14 @@ class BuyerMessagesFormattingTests:
         )
         assert rendered == "sum=0;amt=0;id=FP-ZERO-1"
 
+    def test_format_buyer_lot_title_progress_and_status_helpers(self):
+        assert buyer_messages.format_buyer_lot_title({"lot_title": "Telegram, подписчики без списаний"}) == "Telegram — подписчики без списаний"
+        assert buyer_messages.format_buyer_lot_title({"lot_title": "Instagram ⭐ лайки"}) == "Instagram — лайки"
+        assert buyer_messages.format_buyer_lot_title({"lot_title": "Обычный лот"}) == "Обычный лот"
+        assert len(buyer_messages.format_buyer_lot_title({"lot_title": "X" * 100}, max_len=20)) <= 20
+        assert buyer_messages._human_funpay_status("open") == "оплачен"
+        assert buyer_messages._human_funpay_status("refunded") == "возврат"
+        assert buyer_messages._human_funpay_status("unknown") == "неизвестно"
+        assert buyer_messages.format_buyer_progress({"total_quantity": 100, "done_quantity": 25}) == "25/100"
+        assert buyer_messages.format_buyer_progress({"total_quantity": 0}) == "ожидается"
+

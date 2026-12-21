@@ -523,5 +523,67 @@ class MissedSalesTests:
                 assert seen == ["https://t.me/ok"]
                 assert db_inbox.list_pending_inbox_events() == []
 
+    def test_event_inbox_sync_serializers_and_dead_letter_notify_guards(self):
+        from datetime import datetime
+
+        from src.core import event_inbox_sync
+
+        assert event_inbox_sync.sale_timestamp("bad-date") is None
+        assert event_inbox_sync.sale_timestamp(datetime(2025, 1, 1, 0, 0, 0)) is not None
+        assert event_inbox_sync.sale_timestamp(10**12) is None
+        assert event_inbox_sync.sale_currency(SimpleNamespace(currency=None)) is None
+        assert event_inbox_sync.sale_currency(SimpleNamespace(currency=SimpleNamespace(code="USD"))) == "USD"
+        assert event_inbox_sync.json_scalar(SimpleNamespace(name="PAID")) == "PAID"
+        assert event_inbox_sync.json_scalar(object()).startswith("<object")
+
+        assert event_inbox_sync.serialize_critical_event(
+            _NewOrderEvent(SimpleNamespace(id="")),
+            new_order_cls=_NewOrderEvent,
+            order_status_cls=_OrderStatusChangedEvent,
+            new_message_cls=_NewMessageEvent,
+        ) is None
+        assert event_inbox_sync.serialize_critical_event(
+            _OrderStatusChangedEvent(SimpleNamespace(id="")),
+            new_order_cls=_NewOrderEvent,
+            order_status_cls=_OrderStatusChangedEvent,
+            new_message_cls=_NewMessageEvent,
+        ) is None
+        assert event_inbox_sync.serialize_critical_event(
+            _NewMessageEvent(SimpleNamespace(author_id=0, i_am_seller=True, type=None, text="x")),
+            new_order_cls=_NewOrderEvent,
+            order_status_cls=_OrderStatusChangedEvent,
+            new_message_cls=_NewMessageEvent,
+        ) is None
+        sys_evt = event_inbox_sync.serialize_critical_event(
+            _NewMessageEvent(SimpleNamespace(id=None, author_id=0, i_am_seller=True, type="ORDER_CONFIRMED", text="ok", chat_id=5)),
+            new_order_cls=_NewOrderEvent,
+            order_status_cls=_OrderStatusChangedEvent,
+            new_message_cls=_NewMessageEvent,
+        )
+        assert sys_evt is not None and sys_evt[0].startswith("sys_msg:")
+
+        assert event_inbox_sync.serialize_buyer_message_event("not-msg", new_message_cls=_NewMessageEvent) is None
+        assert event_inbox_sync.serialize_buyer_message_event(_NewMessageEvent(None), new_message_cls=_NewMessageEvent) is None
+        assert event_inbox_sync.serialize_buyer_message_event(
+            _NewMessageEvent(SimpleNamespace(author_id=0, text="sys")), new_message_cls=_NewMessageEvent
+        ) is None
+        buyer_evt = event_inbox_sync.serialize_buyer_message_event(
+            _NewMessageEvent(SimpleNamespace(id=None, author_id=77, author="u", text="hi", chat_id=9)),
+            my_id=99,
+            new_message_cls=_NewMessageEvent,
+        )
+        assert buyer_evt is not None and buyer_evt[0].startswith("buyer_msg:")
+
+        # Dead-letter notification guards: no callback, missing chat, exception inside notify_fn
+        event_inbox_sync.notify_admin_dead_letter("k", "err", notify_fn=None)
+        event_inbox_sync.notify_admin_dead_letter("k", "err", config_loader=dict, notify_fn=lambda *a: None)
+        with mock.patch.object(rt.STATE, "bot", SimpleNamespace()):
+            event_inbox_sync.notify_admin_dead_letter(
+                "k",
+                "err",
+                config_loader=lambda: {"notification_chat_id": 123},
+                notify_fn=lambda *a: (_ for _ in ()).throw(RuntimeError("boom")),
+            )
+
 
 

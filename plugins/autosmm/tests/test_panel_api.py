@@ -88,7 +88,7 @@ class PanelApiTests:
         assert panel_status_parser.build_status_result_from_entry(result["123"])["status"] == "completed"
 
     def test_add_uses_get_when_post_method_is_rejected(self):
-        rejected = SimpleNamespace(status_code=405, text="", json=lambda: {})
+        rejected = SimpleNamespace(status_code=405, text="", json=dict)
         accepted = SimpleNamespace(status_code=200, text="", json=lambda: {"order": 42})
         with patch.object(panel_http.requests, "post", return_value=rejected), patch.object(panel_http.requests, "get", return_value=accepted) as get:
             assert panel_http._panel_api_request("https://example.invalid", {"action": "add"}) is accepted
@@ -356,7 +356,7 @@ class PanelApiHardeningTests:
     def test_refill_and_cancel_use_get_only_when_post_method_is_rejected(self):
         for action in ("refill", "cancel"):
             for status_code in (405, 501):
-                rejected = SimpleNamespace(status_code=status_code, text="", json=lambda: {})
+                rejected = SimpleNamespace(status_code=status_code, text="", json=dict)
                 accepted = SimpleNamespace(status_code=200, text='{"ok": true}', json=lambda: {"ok": True})
                 with (
                     patch.object(panel_http.requests, "post", return_value=rejected),
@@ -498,4 +498,47 @@ class PanelApiHardeningTests:
         )
         assert same_code == "manual_check_balance_unchanged"
         assert "Разница: 0" in same_note
+
+    def test_panel_api_send_single_and_batch_error_and_parse_paths(self):
+        from unittest import mock
+
+        import requests as _req
+
+        empty_cfg = {"services": {}}
+        ok_send, oid, detail = panel_api._panel_send_order(None, 1, 10, "https://x", 100, config=empty_cfg)
+        assert not ok_send and oid is None and detail["error"] == "service_inactive"
+
+        bad_key_cfg = {"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "short"}}}
+        ok_send2, _, detail2 = panel_api._panel_send_order(None, 1, 10, "https://x", 100, config=bad_key_cfg)
+        assert not ok_send2 and detail2["error"] == "user_inactive"
+
+        valid_cfg = {"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "valid_api_key_123456"}}}
+        resp_ok = mock.MagicMock(status_code=200)
+        with mock.patch.object(panel_api, "panel_api_json", return_value=(resp_ok, {"order": "not-an-int"}, "", False)):
+            ok_parse, oid_parse, detail_parse = panel_api._panel_send_order(None, 1, 10, "https://x", 100, config=valid_cfg)
+            assert not ok_parse and oid_parse is None and detail_parse["error"] == "unknown"
+
+        with mock.patch.object(panel_api, "panel_api_json", side_effect=_req.exceptions.Timeout("timed out")):
+            ok_to, _, detail_to = panel_api._panel_send_order(None, 1, 10, "https://x", 100, config=valid_cfg)
+            assert not ok_to and detail_to["error"] == "timeout"
+            assert panel_api._panel_single_status(1, 55, config=valid_cfg)["error"] == "timeout"
+
+        with mock.patch.object(panel_api, "panel_api_json", side_effect=_req.exceptions.ConnectionError("down")):
+            assert panel_api._panel_single_status(1, 55, config=valid_cfg)["error"] == "network_error"
+
+        with mock.patch.object(panel_api, "panel_api_json", side_effect=ValueError("bad value")):
+            assert panel_api._panel_single_status(1, 55, config=valid_cfg)["error"] == "unknown"
+
+        assert panel_api._panel_single_status(1, 55, config=empty_cfg)["error"] == "service_inactive"
+        assert panel_api._panel_single_status(1, 55, config=bad_key_cfg)["error"] == "user_inactive"
+        assert panel_api._panel_batch_status(1, [55, 56], config=empty_cfg)["error"] == "service_inactive"
+        assert panel_api._panel_batch_status(1, [55, 56], config=bad_key_cfg)["error"] == "user_inactive"
+
+        with mock.patch.object(panel_api, "panel_api_json", return_value=(resp_ok, {"error": "Incorrect order ID"}, "Incorrect order ID", False)):
+            assert panel_api._panel_single_status(1, 55, config=valid_cfg)["error"] == "incorrect_order_id"
+            assert panel_api._panel_batch_status(1, [55, 56], config=valid_cfg)["error"] == "incorrect_order_id"
+
+        with mock.patch.object(panel_api, "panel_api_json", return_value=(resp_ok, {"error": "Rate limit exceeded"}, "Rate limit exceeded", False)):
+            assert panel_api._panel_single_status(1, 55, config=valid_cfg)["ok"] is False
+            assert panel_api._panel_batch_status(1, [55, 56], config=valid_cfg)["ok"] is False
 

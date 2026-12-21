@@ -239,3 +239,69 @@ class TelemetryIdentityTests:
 
                 text_value, _ = tg_settings.build_main_menu_text_and_kb(storage.load_config())
                 assert "Гостевой режим" not in text_value
+
+    def test_identity_helpers_guest_formatting_and_state_edge_paths(self):
+        assert telemetry._looks_like_funpay_username("") is False
+        assert telemetry._looks_like_funpay_username("a" * 65) is False
+        assert telemetry._looks_like_funpay_username("<invalid>") is False
+        assert telemetry._looks_like_funpay_username("valid_user") is True
+
+        assert telemetry._safe_get_identity_field(None, "id") is None
+        assert telemetry._safe_get_identity_field({"id": 1234}, "id") == 1234
+        assert telemetry._safe_get_identity_field(SimpleNamespace(id=lambda: 1), "id") is None
+
+        class _BoomAttr:
+            @property
+            def id(self):
+                raise RuntimeError("boom")
+
+        assert telemetry._safe_get_identity_field(_BoomAttr(), "id") is None
+        assert telemetry._extract_identity_pair_from_obj(None, "src") is None
+        assert telemetry._extract_identity_pair_from_obj({"username": "only_name"}, "src") is None
+        pair = telemetry._extract_identity_pair_from_obj({"username": "Seller", "id": 123456}, "account")
+        assert pair == {"source": "account", "username": "seller", "user_id": "123456"}
+
+        assert telemetry._parse_autosmm_dt("") is None
+        assert telemetry._parse_autosmm_dt("invalid") is None
+        assert telemetry._parse_autosmm_dt("2025-01-01T12:00:00.123456") is not None
+        assert telemetry._parse_autosmm_dt("2025-01-01T12:00:00+00:00") is not None
+
+        assert telemetry.format_telemetry_guest_remaining(3600) == "1ч"
+        assert telemetry.format_telemetry_guest_remaining(3660) == "1ч 1мин"
+        assert telemetry.format_telemetry_guest_remaining(300) == "5мин"
+        assert telemetry.format_telemetry_guest_remaining(2 * 86400) == "2д"
+
+        with pytest.raises(ValueError):
+            telemetry.build_anonymous_install_id("", "12345")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "telemetry_edge.db"
+            cfg_path = Path(tmp) / "auto_lots.json"
+            bak_path = Path(tmp) / "auto_lots.json.bak"
+            cfg_path.write_text("{}", encoding="utf-8")
+            with (
+                mock.patch.object(rt.PATHS, "db_path", str(db_path)),
+                mock.patch.object(rt.PATHS, "config_path", str(cfg_path)),
+                mock.patch.object(rt.PATHS, "config_bak_path", str(bak_path)),
+            ):
+                telemetry.remember_telemetry_chat_id(None)
+                telemetry.remember_telemetry_chat_id("bad")
+                telemetry.remember_telemetry_chat_id(4242)
+                telemetry.remember_telemetry_chat_id(4242)
+                assert storage.load_autosmm_state()["telemetry_guest_chat_id"] == 4242
+
+                telemetry.set_telemetry_consent(True)
+                assert telemetry.telemetry_consent_accepted() is True
+                assert telemetry.activate_telemetry_guest_7d() is True
+                assert telemetry.maybe_notify_telemetry_guest_expiring() is None
+
+                telemetry.set_telemetry_consent(False)
+                assert telemetry.get_telemetry_consent_state() is False
+                assert telemetry.get_telemetry_guest_remaining_seconds() is None
+                assert telemetry.telemetry_guest_active() is False
+
+                storage.update_state_fields(telemetry_identity_hash="not-a-hash")
+                fake_c = SimpleNamespace(account=SimpleNamespace(username="shop", id=987654))
+                install_id = telemetry.get_anonymous_install_id(fake_c)
+                assert len(install_id) == 16
+                assert telemetry._telemetry_get_funpay_identity(None, fallback=SimpleNamespace(account=None)) == ("", "", "unavailable")

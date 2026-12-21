@@ -623,3 +623,36 @@ def test_restore_backup_runs_emergency_backup_outside_outer_locks(tmp_path, monk
     renamed_ok, _ = storage.rename_panel_service(1, 1, "Renamed Only")
     assert renamed_ok is True
     assert orders_lock_entered is False
+
+
+def test_maintenance_and_valid_links_edge_paths(tmp_path, monkeypatch):
+    from src.storage import db, maintenance, valid_links
+
+    db_path = str(tmp_path / "links.db")
+    db.init_db(db_path)
+    links_path = tmp_path / "valid_link.json"
+    monkeypatch.setattr(rt.PATHS, "db_path", db_path)
+    monkeypatch.setattr(rt.PATHS, "valid_links_path", str(links_path))
+
+    # Missing log export raises FileNotFoundError; existing log snapshots cleanly
+    with pytest.raises(FileNotFoundError):
+        maintenance.read_log_export_bytes(log_path=str(tmp_path / "missing.log"))
+    log_file = tmp_path / "auto_smm.log"
+    log_file.write_bytes(b"hello log\n")
+    fname, content, size_kb = maintenance.read_log_export_bytes(log_path=str(log_file))
+    assert fname == "auto_smm.log" and content == b"hello log\n" and size_kb >= 0.0
+
+    # Wipe handles OSError gracefully and reports failed path
+    monkeypatch.setattr(maintenance.os, "remove", lambda _p: (_ for _ in ()).throw(PermissionError("locked")))
+    _removed, failed = maintenance.wipe_all_autosmm_data()
+    assert str(db_path) in failed
+
+    # valid_links: normalize string, empty/legacy detection, reset to defaults
+    assert valid_links._normalize_valid_links_list("https://t.me/channel", include_defaults=True)
+    assert valid_links._looks_like_legacy_default_whitelist([]) is False
+    loaded = valid_links.load_valid_links()
+    assert isinstance(loaded, list) and loaded
+    links_path.write_text('"not-a-list"', encoding="utf-8")
+    assert isinstance(valid_links.load_valid_links(), list)
+    monkeypatch.setattr(valid_links, "save_valid_links", lambda *_a, **_kw: False)
+    assert valid_links.reset_valid_links_to_defaults() == []

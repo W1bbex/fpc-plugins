@@ -472,3 +472,55 @@ class BuyerFlowTests:
         assert (stored["summa"]) == (0.0)
         assert (stored["order_price"]) == (0.0)
 
+    def test_buyer_flow_reminder_invalid_scheme_and_no_confirm_submission(self):
+        from src.core import buyer_flow
+
+        assert buyer_flow._normalize_buyer_confirm_action("  ДА!  ") == "да"
+        sent: list[str] = []
+        with (
+            mock.patch.object(buyer_flow, "send_buyer_message", side_effect=lambda _c, _cid, txt: sent.append(txt)),
+            mock.patch.object(buyer_flow, "update_order_fields") as upd_spy,
+        ):
+            assert buyer_flow._maybe_send_confirm_reminder(SimpleNamespace(), 10, {"order_id": "REM1", "last_prompt_ts": None}) is True
+            upd_spy.assert_called_once()
+            assert buyer_flow._maybe_send_confirm_reminder(SimpleNamespace(), 10, {"order_id": "REM1", "last_prompt_ts": rt.now_str()}) is False
+
+        sent.clear()
+        with (
+            mock.patch.object(buyer_flow, "extract_buyer_target", return_value=None),
+            mock.patch.object(buyer_flow, "looks_like_link_without_https", return_value=True),
+            mock.patch.object(buyer_flow, "send_buyer_message", side_effect=lambda _c, _cid, txt: sent.append(txt)),
+        ):
+            assert buyer_flow._handle_waiting_link_message(SimpleNamespace(), {"order_id": "L1"}, "example.com/post", 1, 10) is True
+            assert len(sent) == 1
+        with (
+            mock.patch.object(buyer_flow, "extract_buyer_target", return_value=None),
+            mock.patch.object(buyer_flow, "looks_like_link_without_https", return_value=False),
+            mock.patch.object(buyer_flow, "send_buyer_message", side_effect=lambda _c, _cid, txt: sent.append(txt)),
+        ):
+            assert buyer_flow._handle_waiting_link_message(SimpleNamespace(), {"order_id": "L1"}, "just hello", 1, 10) is False
+
+        # Order already sent to panel blocks new link input
+        sent.clear()
+        with (
+            mock.patch.object(buyer_flow, "apply_refund_gate", return_value=False),
+            mock.patch.object(buyer_flow, "get_order_data", return_value={"order_id": "L2", "panel_add_submitted": True}),
+            mock.patch.object(buyer_flow, "send_buyer_message", side_effect=lambda _c, _cid, txt: sent.append(txt)),
+        ):
+            rec, ctx, st = buyer_flow._prepare_waiting_order_context(SimpleNamespace(), {"order_id": "L2"}, "L2", 1, 10, rt.STATE)
+            assert rec is None and ctx is None and st == ""
+            assert len(sent) == 1
+
+        # confirm_link=False submits immediately without confirmation prompt
+        with (
+            mock.patch.object(buyer_flow, "apply_refund_gate", return_value=False),
+            mock.patch.object(buyer_flow, "get_order_data", return_value={"order_id": "L3", "buyer_flow_state": engine.BUYER_STATE_WAITING_LINK}),
+            mock.patch.object(buyer_flow, "load_config", return_value={"confirm_link": False}),
+            mock.patch.object(buyer_flow, "is_valid_buyer_target", return_value=(True, "")),
+            mock.patch.object(buyer_flow, "save_waiting_context", return_value=True),
+            mock.patch.object(buyer_flow, "process_link_without_confirmation") as proc_spy,
+            mock.patch.object(buyer_flow, "build_waiting_context_from_order", return_value={"order_id_funpay": "L3"}),
+        ):
+            assert buyer_flow._handle_waiting_link_message(SimpleNamespace(), {"order_id": "L3"}, "https://t.me/ok", 1, 10) is True
+            proc_spy.assert_called_once()
+

@@ -158,6 +158,40 @@ class TestTgTemplates:
         tg_templates.edit_msg_link_confirm(_call("asmm:edit_msg_link_confirm"))
         tg_templates.edit_msg_completion(_call("asmm:edit_msg_completion"))
         tg_templates._nav_template_view(_call("asmm:template_view_after_payment"), "asmm:template_view_after_payment")
+
+
+class TestTgWebsites:
+    def test_websites_crud_pagination_and_grace_delete(self, tmp_path, monkeypatch):
+        from src.tg import websites as tg_websites
+
+        sent, edited, answered = [], [], []
+        monkeypatch.setattr(rt.PATHS, "valid_links_path", str(tmp_path / "valid_link.json"))
+        monkeypatch.setattr(rt.PATHS, "db_path", str(tmp_path / "sites.db"))
+        monkeypatch.setattr(rt.STATE, "bot", _make_bot(sent, edited, answered))
+
+        tg_websites.manage_websites(_call("asmm:manage_websites"))
+        tg_websites.add_website(SimpleNamespace(chat=SimpleNamespace(id=10)), "not a domain")
+        tg_websites.add_website(SimpleNamespace(chat=SimpleNamespace(id=10)), "example.org")
+        tg_websites.add_website(SimpleNamespace(chat=SimpleNamespace(id=10)), "example.org")
+        assert any("уже есть" in txt for _, txt, _ in sent)
+
+        tg_websites.reset_valid_links_prompt(_call("asmm:reset_valid_links_prompt"))
+        tg_websites.reset_valid_links_confirm(_call("asmm:reset_valid_links_confirm"))
+        tg_websites.show_allowed_websites_list(_call("asmm:show_allowed_websites_list"))
+        tg_websites.allowed_websites_page_callback(_call("asmm:sites_page_curr"))
+        tg_websites.allowed_websites_page_callback(_call("asmm:sites_page_bad"))
+        tg_websites._nav_sites_page(_call("asmm:sites_page_curr"), "asmm:sites_page_curr")
+        tg_websites._nav_sites_page(_call("asmm:sites_page_bad"), "asmm:sites_page_bad")
+
+        tg_websites.process_add_website(SimpleNamespace(chat=SimpleNamespace(id=10), text="   "))
+        tg_websites.process_add_website(SimpleNamespace(chat=SimpleNamespace(id=10), text="bad"))
+        tg_websites.process_add_website(SimpleNamespace(chat=SimpleNamespace(id=10), text="example.net"))
+
+        tg_websites.remove_website_prompt(_call("asmm:delete_website_"))
+        tg_websites.remove_website_prompt(_call("asmm:delete_website_example.net"))
+        tg_websites.confirm_delete_website_callback(_call("asmm:confirm_delete_website_example.net"))
+        # Within grace window, delete executes directly without prompt
+        tg_websites.remove_website_prompt(_call("asmm:delete_website_example.net"))
         tg_templates.reset_message_texts_prompt(_call("asmm:reset_message_texts_prompt"))
         assert "Сбросить стандартные тексты" in edited[-1][2]
         with mock.patch.object(tg_templates, "edit_messages_menu") as menu_mock:

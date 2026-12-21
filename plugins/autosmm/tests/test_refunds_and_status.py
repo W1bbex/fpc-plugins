@@ -308,4 +308,39 @@ class RefundsAndStatusTests:
             assert not res
             mock_claim.assert_not_called()
 
+    def test_resolve_panel_cancel_and_mark_order_refunded_edge_paths(self):
+        assert refunds._resolve_panel_cancel_target(None, "src") is None
+        assert refunds._resolve_panel_cancel_target({"order_id": "O1", "funpay_status": "open"}, "src") is None
+
+        with mock.patch("src.core.refunds.load_config", return_value={"try_panel_cancel_after_funpay_refund": False}):
+            assert refunds._resolve_panel_cancel_target({"order_id": "O1", "funpay_status": "refunded"}, "src") is None
+
+        cfg_on = {
+            "try_panel_cancel_after_funpay_refund": True,
+            "services": {"1": {"api_url": "https://validpanel.com/api/v2", "api_key": "valid_api_key_123456"}},
+        }
+        with mock.patch("src.core.refunds.load_config", return_value=cfg_on):
+            assert refunds._resolve_panel_cancel_target(
+                {"order_id": "O1", "funpay_status": "refunded", "panel_refund_cancel_attempted_at": "ts"}, "src"
+            ) is None
+            assert refunds._resolve_panel_cancel_target(
+                {"order_id": "O1", "funpay_status": "refunded", "id_zakaz": None, "service_number": 1}, "src"
+            ) is None
+            assert refunds._resolve_panel_cancel_target(
+                {"order_id": "O1", "funpay_status": "refunded", "id_zakaz": 5, "service_number": 99}, "src"
+            ) is None
+
+            rec = {"order_id": "O_CAN_ERR", "funpay_status": "refunded", "id_zakaz": 55, "service_number": 1}
+            with (
+                mock.patch("src.core.refunds.claim_panel_refund_cancel", return_value=True),
+                mock.patch("src.core.refunds.panel_api_json", side_effect=OSError("net fail")),
+                mock.patch("src.core.refunds.update_order_fields", side_effect=sqlite3.OperationalError("locked")),
+            ):
+                assert refunds.attempt_panel_cancel_after_funpay_refund(rec, source="test") is False
+
+        with mock.patch("src.core.refunds.db_order_claims.mark_order_refunded_atomic", return_value=(False, None, False)):
+            assert refunds.mark_order_refunded("MISSING_ORD") is False
+        with mock.patch("src.core.refunds.db_order_claims.mark_order_refunded_atomic", return_value=(False, {}, True)):
+            assert refunds.mark_order_refunded("ALREADY_REF") is False
+
 
