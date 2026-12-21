@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -566,3 +567,44 @@ def test_post_init_cardinal_automatically_retries_notice_after_telegram_recovery
     assert cleared.wait(timeout=2.0)
     assert attempts == 3
     assert storage.peek_pending_restart(300) is None
+
+
+def test_stop_hub_joins_update_and_fallback_threads_before_closing_logs(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+    update_started = threading.Event()
+    fallback_started = threading.Event()
+
+    def slow_update_worker() -> None:
+        update_started.set()
+        time.sleep(0.08)
+        events.append("update_done")
+
+    def slow_fallback_worker() -> None:
+        fallback_started.set()
+        time.sleep(0.08)
+        events.append("fallback_done")
+
+    update_thread = threading.Thread(target=slow_update_worker, daemon=True)
+    fallback_thread = threading.Thread(target=slow_fallback_worker, daemon=True)
+    update_thread.start()
+    fallback_thread.start()
+    assert update_started.wait(1.0)
+    assert fallback_started.wait(1.0)
+
+    lifecycle._STATE.update_thread = update_thread
+    lifecycle._STATE.update_stop_event = threading.Event()
+    lifecycle._STATE.update_wake_event = threading.Event()
+    pr_state = post_restart.get_post_restart_state()
+    pr_state.fallback_thread = fallback_thread
+    pr_state.fallback_stop_event = threading.Event()
+
+    monkeypatch.setattr(lifecycle, "close_file_logging", lambda: events.append("logs_closed"))
+
+    lifecycle.stop_hub(timeout=2.0)
+
+    assert not update_thread.is_alive()
+    assert not fallback_thread.is_alive()
+    assert events.index("update_done") < events.index("logs_closed")
+    assert events.index("fallback_done") < events.index("logs_closed")

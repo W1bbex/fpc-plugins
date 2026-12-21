@@ -183,16 +183,30 @@ def start_lifecycle_workers(cardinal: Any, *, arm_fallback: bool) -> None:
         arm_post_restart_fallback(cardinal, stop_event=run_stop)
 
 
-def stop_hub(*_args: Any, **_kwargs: Any) -> None:
-    """Cardinal BIND_TO_DELETE entry point signaling background loops to stop."""
+def stop_hub(*_args: Any, timeout: float = 5.0, **_kwargs: Any) -> None:
+    """Cardinal BIND_TO_DELETE entry point signaling background loops to stop and joining them."""
     STOP_EVENT.set()
     with _STATE.update_thread_lock:
         if _STATE.update_stop_event is not None:
             _STATE.update_stop_event.set()
         if _STATE.update_wake_event is not None:
             _STATE.update_wake_event.set()
+        update_thread = _STATE.update_thread
     UPDATE_WAKE_EVENT.set()
-    stop_post_restart_workers()
+    if (
+        update_thread is not None
+        and update_thread is not threading.current_thread()
+        and update_thread.is_alive()
+    ):
+        update_thread.join(timeout=max(0.0, float(timeout)))
+        if update_thread.is_alive():
+            logger.warning("W1bbex Hub update thread did not stop within %.1fs", timeout)
+    with _STATE.update_thread_lock:
+        if _STATE.update_thread is update_thread and (update_thread is None or not update_thread.is_alive()):
+            _STATE.update_thread = None
+            _STATE.update_stop_event = None
+            _STATE.update_wake_event = None
+    stop_post_restart_workers(timeout=timeout)
     close_file_logging()
 
 

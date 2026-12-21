@@ -391,13 +391,26 @@ def reset_post_restart_state() -> None:
     _STATE.post_restart_wake_event.clear()
 
 
-def stop_post_restart_workers() -> None:
-    """Signal fallback watcher and cancel pending post-restart timer."""
+def stop_post_restart_workers(timeout: float = 5.0) -> None:
+    """Signal fallback watcher, cancel pending timer, and join the watcher thread."""
     with _STATE.fallback_thread_lock:
         if _STATE.fallback_stop_event is not None:
             _STATE.fallback_stop_event.set()
+        fallback_thread = _STATE.fallback_thread
     with _STATE.post_restart_lock:
         if _STATE.post_restart_timer is not None:
             _STATE.post_restart_timer.cancel()
             _STATE.post_restart_timer = None
     _STATE.post_restart_wake_event.set()
+    if (
+        fallback_thread is not None
+        and fallback_thread is not threading.current_thread()
+        and fallback_thread.is_alive()
+    ):
+        fallback_thread.join(timeout=max(0.0, float(timeout)))
+        if fallback_thread.is_alive():
+            logger.warning("W1bbex Hub fallback watcher did not stop within %.1fs", timeout)
+    with _STATE.fallback_thread_lock:
+        if _STATE.fallback_thread is fallback_thread and (fallback_thread is None or not fallback_thread.is_alive()):
+            _STATE.fallback_thread = None
+            _STATE.fallback_stop_event = None
