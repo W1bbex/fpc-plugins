@@ -65,6 +65,12 @@ def format_primary_command(commands: list[tuple[str, str]]) -> str | None:
     return f"/{cmd}" if cmd else None
 
 
+def basename_label(raw_path: str) -> str:
+    """Extract the final path segment purely without importing os in UI."""
+    cleaned = str(raw_path or "").replace("\\", "/").rstrip("/")
+    return cleaned.rsplit("/", 1)[-1]
+
+
 def catalog_caption(state: dict[str, Any]) -> str:
     if state.get("has_update") and not state.get("needs_restart"):
         return f"Обновление {state.get('latest_version') or ''}"

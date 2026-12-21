@@ -6,7 +6,8 @@ import ast
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-PROD_TARGETS: tuple[Path, ...] = (PLUGIN_ROOT / "hub",)
+REPO_ROOT = PLUGIN_ROOT.parent.parent
+PROD_TARGETS: tuple[Path, ...] = (PLUGIN_ROOT / "hub", PLUGIN_ROOT / "build.py", REPO_ROOT / "scripts")
 INTERNAL_PACKAGES: frozenset[str] = frozenset({"hub", "ui"})
 TESTS_ROOT = PLUGIN_ROOT / "tests"
 MAX_MODULE_LOC = 500
@@ -14,11 +15,23 @@ MAX_FUNCTION_LOC = 80
 MAX_TEST_FILE_LOC = 800
 _SKIP_PARTS = {".venv", "venv", "__pycache__", ".git", ".cache", "build", "dist"}
 
-CLI_PRINT_ALLOWLIST: frozenset[str] = frozenset()
-ENV_READ_ALLOWLIST: frozenset[str] = frozenset()
+CLI_PRINT_ALLOWLIST: frozenset[str] = frozenset({"scripts/run_tests.py", "scripts/verify_bundles.py"})
+ENV_READ_ALLOWLIST: frozenset[str] = frozenset({"scripts/run_tests.py"})
 
 FORBIDDEN_LAYER_IMPORTS: dict[str, tuple[str, ...]] = {
-    "ui": ("handlers", "installer", "installer_fs", "installer_loader", "installer_self_update", "installer_verify", "storage"),
+    "ui": (
+        "handlers",
+        "installer",
+        "installer_fs",
+        "installer_loader",
+        "installer_self_update",
+        "installer_verify",
+        "os",
+        "requests",
+        "shutil",
+        "sqlite3",
+        "storage",
+    ),
 }
 FORBIDDEN_MODULE_IMPORTS: dict[str, tuple[str, ...]] = {
     "hub/core.py": ("ui", "hub.ui", "handlers", "hub.handlers"),
@@ -40,10 +53,17 @@ def _iter_prod_files() -> list[Path]:
     return sorted(set(files))
 
 
+def _rel_path(path: Path) -> str:
+    try:
+        return path.relative_to(PLUGIN_ROOT).as_posix()
+    except ValueError:
+        return path.relative_to(REPO_ROOT).as_posix()
+
+
 def test_no_cross_module_private_imports() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom):
@@ -62,7 +82,7 @@ def test_no_cross_module_private_imports() -> None:
 def test_no_disallowed_print_calls() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         if rel in CLI_PRINT_ALLOWLIST:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -75,7 +95,7 @@ def test_no_disallowed_print_calls() -> None:
 def test_env_reads_confined_to_config() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         if rel in ENV_READ_ALLOWLIST:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -99,7 +119,7 @@ def test_no_unittest_testcase_in_tests() -> None:
                 for base in node.bases:
                     base_name = base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
                     if base_name == "TestCase":
-                        violations.append(f"{path.relative_to(PLUGIN_ROOT).as_posix()}:{node.lineno} {node.name}")
+                        violations.append(f"{_rel_path(path)}:{node.lineno} {node.name}")
     assert not violations, f"Use pure pytest instead of unittest.TestCase: {violations}"
 
 
@@ -107,7 +127,7 @@ def test_module_and_function_size_within_limit() -> None:
     mod_violations: list[str] = []
     fn_violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
+        rel = _rel_path(path)
         text = path.read_text(encoding="utf-8")
         loc = len(text.splitlines())
         if loc > MAX_MODULE_LOC:
@@ -125,8 +145,8 @@ def test_module_and_function_size_within_limit() -> None:
 def test_layer_import_boundaries() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
-        rel = path.relative_to(PLUGIN_ROOT).as_posix()
-        parts = path.relative_to(PLUGIN_ROOT).parts
+        rel = _rel_path(path)
+        parts = Path(rel).parts
         layer = next((part for part in parts[:-1] if part in FORBIDDEN_LAYER_IMPORTS), None)
         forbidden = FORBIDDEN_LAYER_IMPORTS.get(layer, ()) if layer else ()
         forbidden = (*forbidden, *FORBIDDEN_MODULE_IMPORTS.get(rel, ()))

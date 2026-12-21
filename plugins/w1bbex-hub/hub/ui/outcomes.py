@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any
 
 from telebot.types import InlineKeyboardMarkup
 
 from ..runtime import DEFAULT_CHANNEL_URL, GITHUB_URL, SUPPORT_URL
-from .formatters import format_command_lines, format_primary_command, mask_key
+from .formatters import basename_label, format_command_lines, format_primary_command, mask_key
 from .icons import tg_icon
 from .kit import Btn, CardBuilder, KeyboardBuilder, bold, code, esc
 
@@ -20,8 +19,8 @@ def render_delete_confirm(state: dict[str, Any]) -> tuple[str, InlineKeyboardMar
     """Render two-step confirmation card before removing a plugin from disk."""
     pid = str(state["id"])
     name = str(state["name"])
-    stub_name = os.path.basename(str(state.get("stub_path") or f"{pid}.py"))
-    bin_dir_name = os.path.basename(str(state.get("bin_dir") or name))
+    stub_name = basename_label(str(state.get("stub_path") or f"{pid}.py"))
+    bin_dir_name = basename_label(str(state.get("bin_dir") or name))
 
     card = CardBuilder(tg_icon("alert"), f"Удалить плагин {name}?")
     card.tree(

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any, Literal
 
 from telebot.types import InlineKeyboardMarkup
 
 from ..runtime import VERSION
-from .formatters import catalog_caption, format_command_lines
+from .formatters import basename_label, catalog_caption, format_command_lines
 from .icons import tg_icon
 from .kit import Btn, CardBuilder, KeyboardBuilder, code, esc
 
@@ -203,7 +202,7 @@ def render_plugin_diagnostics(state: dict[str, Any]) -> tuple[str, InlineKeyboar
                f"В каталоге: {code(state.get('latest_version') or 'неизвестно')}"]
     files = state.get("manual_files") or []
     if files:
-        details.append("Ручные копии: " + ", ".join(code(os.path.basename(str(item.get("path", "")))) for item in files[:3]))
+        details.append("Ручные копии: " + ", ".join(code(basename_label(str(item.get("path", "")))) for item in files[:3]))
     if state.get("storage_dir_exists"):
         details.append("Настройки и база сохраняются при удалении")
     card.tree("<b>Версии и файлы</b>", details)
