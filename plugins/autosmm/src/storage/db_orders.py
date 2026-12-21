@@ -357,7 +357,7 @@ def get_max_status_applied_seq(
 ) -> int:
     """Return the highest persisted status_applied_seq across all orders."""
     max_seq = 0
-    with connect(db_path, paths=paths) as conn:
+    with connect(db_path, read_only=True, paths=paths) as conn:
         rows = conn.execute(
             "SELECT extra_json FROM orders WHERE extra_json LIKE '%status_applied_seq%'"
         ).fetchall()

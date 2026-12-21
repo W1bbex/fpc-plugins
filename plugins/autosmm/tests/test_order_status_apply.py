@@ -568,3 +568,74 @@ class OrdersStatusApplyTests:
                     call_currency = profit_spy.call_args[0][2]
                     assert call_currency == "USD"
 
+    def test_seq_state_lock_is_leaf_lock_and_avoids_abba_deadlock(self):
+        import os
+
+        from src.storage import db, db_orders
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            test_db = os.path.join(tmp_dir, "seq_lock.db")
+            db.init_db(test_db)
+            with mock.patch.object(rt.PATHS, "db_path", test_db):
+                db_orders.upsert_order(
+                    chat_id=10,
+                    order_id="SEQ_LOCK_1",
+                    panel_order_id=1,
+                    status="pending",
+                    chistota=0.0,
+                    customer_url="https://example.com",
+                    quantity=10,
+                    service_number=1,
+                    status_applied_seq=42,
+                )
+                seq_state = rt.STATE.order_seq
+                seq_state.seeded_db = None
+                seq_state.counter = 0
+
+                db_entered = threading.Event()
+                allow_db_finish = threading.Event()
+                orig_get_max = order_status_apply.get_max_status_applied_seq
+                lock_state_in_db: list[bool] = []
+                errors: list[Exception] = []
+
+                def slow_get_max(*args, **kwargs):
+                    # Verify seq_state.lock is NOT held when reading the database.
+                    acquired = seq_state.lock.acquire(blocking=False)
+                    if acquired:
+                        seq_state.lock.release()
+                    lock_state_in_db.append(not acquired)
+                    db_entered.set()
+                    allow_db_finish.wait(timeout=2.0)
+                    return orig_get_max(*args, **kwargs)
+
+                def worker_restore():
+                    try:
+                        order_status_apply.notify_orders_restored()
+                    except Exception as exc:
+                        errors.append(exc)
+
+                def worker_apply():
+                    try:
+                        assert db_entered.wait(timeout=2.0)
+                        with order_status_apply.ORDERS_LOCK:
+                            seq = order_status_apply.next_order_status_seq()
+                            assert seq >= 1
+                        allow_db_finish.set()
+                    except Exception as exc:
+                        allow_db_finish.set()
+                        errors.append(exc)
+
+                with mock.patch.object(order_status_apply, "get_max_status_applied_seq", side_effect=slow_get_max):
+                    t_restore = threading.Thread(target=worker_restore)
+                    t_apply = threading.Thread(target=worker_apply)
+                    t_restore.start()
+                    t_apply.start()
+                    t_restore.join(timeout=3.0)
+                    t_apply.join(timeout=3.0)
+
+                assert not t_restore.is_alive()
+                assert not t_apply.is_alive()
+                assert errors == []
+                assert all(held is False for held in lock_state_in_db)
+                assert seq_state.counter >= 42
+

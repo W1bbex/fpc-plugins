@@ -63,6 +63,15 @@ def current_status_restore_epoch(*, state: rt.AppState | None = None) -> int:
         return seq_state.restore_epoch
 
 
+def _read_max_status_seq(raw_db: Any, target_paths: rt.AutoSMMPaths) -> int | None:
+    """Query the highest persisted status_applied_seq outside seq_state.lock."""
+    try:
+        return get_max_status_applied_seq(db_path=raw_db, paths=target_paths)
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        rt.logger.debug(f"Failed to read max status_applied_seq from DB: {exc}")
+        return None
+
+
 def notify_orders_restored(
     *,
     paths: rt.AutoSMMPaths | None = None,
@@ -70,10 +79,19 @@ def notify_orders_restored(
 ) -> int:
     """Advance the restore epoch and resync status_applied_seq floor right after backup restore."""
     target_state = state if state is not None else rt.STATE
+    target_paths = paths if paths is not None else rt.PATHS
     seq_state = target_state.order_seq
+    raw_db = target_paths.db_path
+    db_key = os.path.normcase(os.path.abspath(str(raw_db))) if raw_db else None
+    max_seq = _read_max_status_seq(raw_db, target_paths) if db_key else None
     with seq_state.lock:
         seq_state.restore_epoch += 1
-        sync_status_seq_floor(force=True, paths=paths, state=target_state)
+        if max_seq is not None:
+            if max_seq > seq_state.counter:
+                seq_state.counter = max_seq
+            seq_state.seeded_db = db_key
+        else:
+            seq_state.seeded_db = None
         epoch = seq_state.restore_epoch
     with target_state.context_lock:
         target_state.status_restore_epoch = epoch
@@ -94,14 +112,17 @@ def sync_status_seq_floor(
     raw_db = db_path if db_path is not None else target_paths.db_path
     db_key = os.path.normcase(os.path.abspath(str(raw_db))) if raw_db else None
     with seq_state.lock:
-        if db_key and (force or seq_state.seeded_db != db_key):
-            try:
-                max_seq = get_max_status_applied_seq(db_path=raw_db, paths=target_paths)
-                if max_seq > seq_state.counter:
-                    seq_state.counter = max_seq
-                seq_state.seeded_db = db_key
-            except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
-                rt.logger.debug(f"Failed to read max status_applied_seq from DB: {exc}")
+        if not db_key or (not force and seq_state.seeded_db == db_key):
+            return seq_state.counter
+        observed_epoch = seq_state.restore_epoch
+    # Keep DB reads strictly outside seq_state.lock so seq_state.lock stays a leaf lock
+    # and cannot form an ABBA cycle with ORDERS_LOCK / db.get_db_lock().
+    max_seq = _read_max_status_seq(raw_db, target_paths)
+    with seq_state.lock:
+        if max_seq is not None and (force or seq_state.seeded_db != db_key or seq_state.restore_epoch == observed_epoch):
+            if max_seq > seq_state.counter:
+                seq_state.counter = max_seq
+            seq_state.seeded_db = db_key
         return seq_state.counter
 
 
@@ -109,8 +130,25 @@ def next_order_status_seq_with_epoch(*, state: rt.AppState | None = None) -> tup
     """Allocate the next monotonic status sequence number paired with the current restore epoch."""
     target_state = state if state is not None else rt.STATE
     seq_state = target_state.order_seq
+    raw_db = rt.PATHS.db_path
+    db_key = os.path.normcase(os.path.abspath(str(raw_db))) if raw_db else None
+    for _attempt in range(3):
+        with seq_state.lock:
+            if not db_key or seq_state.seeded_db == db_key:
+                seq_state.counter += 1
+                return seq_state.counter, seq_state.restore_epoch
+            observed_epoch = seq_state.restore_epoch
+        max_seq = _read_max_status_seq(raw_db, rt.PATHS)
+        with seq_state.lock:
+            if seq_state.restore_epoch != observed_epoch:
+                continue
+            if max_seq is not None:
+                if max_seq > seq_state.counter:
+                    seq_state.counter = max_seq
+                seq_state.seeded_db = db_key
+            seq_state.counter += 1
+            return seq_state.counter, seq_state.restore_epoch
     with seq_state.lock:
-        sync_status_seq_floor(state=target_state)
         seq_state.counter += 1
         return seq_state.counter, seq_state.restore_epoch
 
