@@ -186,6 +186,75 @@ class RefundsAndStatusTests:
                 assert len(cancel_calls) == 1
                 assert storage.get_order_data("FP-PR-RACE")["funpay_status"] == "refunded"
 
+    def test_refund_status_sync_acquires_order_lock_and_releases_before_panel_cancel(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {"order_id": "RFEVT101", "chat_id": 100, "funpay_status": "open", "buyer_flow_state": "waiting_link"},
+                        {"order_id": "RFORD202", "chat_id": 101, "funpay_status": "open", "buyer_flow_state": "waiting_link"},
+                    ]
+                )
+                events: list[str] = []
+                lock_held = False
+
+                class TrackingLock:
+                    def __enter__(self):
+                        nonlocal lock_held
+                        lock_held = True
+                        events.append("enter")
+                        return self
+
+                    def __exit__(self, *args):
+                        nonlocal lock_held
+                        lock_held = False
+                        events.append("exit")
+
+                cancel_lock_states: list[bool] = []
+
+                def fake_cancel(*args, **kwargs):
+                    cancel_lock_states.append(lock_held)
+                    events.append("cancel")
+
+                refund_type = "REFUND"
+                refunded_status = "REFUNDED"
+                with (
+                    mock.patch.object(rt, "get_order_lock", return_value=TrackingLock()),
+                    mock.patch.object(funpay_sync, "_cancel_panel_after_refund", side_effect=fake_cancel),
+                    mock.patch.object(
+                        funpay_sync,
+                        "enums",
+                        SimpleNamespace(
+                            MessageTypes=SimpleNamespace(REFUND=refund_type),
+                            OrderStatuses=SimpleNamespace(REFUNDED=refunded_status),
+                        ),
+                    ),
+                ):
+                    msg = SimpleNamespace(
+                        author_id=0,
+                        author="FunPay",
+                        chat_id=100,
+                        type=refund_type,
+                        i_am_seller=True,
+                        text="Покупатель оформил возврат по заказу #RFEVT101.",
+                    )
+                    assert funpay_sync.sync_funpay_status_from_event(None, msg) is True
+                    assert events == ["enter", "exit", "cancel"]
+                    assert cancel_lock_states == [False]
+
+                    events.clear()
+                    cancel_lock_states.clear()
+                    full_order = SimpleNamespace(id="RFORD202", status=refunded_status)
+                    cardinal = SimpleNamespace(account=SimpleNamespace(id=777, get_order=lambda oid: full_order))
+                    ord_event = SimpleNamespace(order=SimpleNamespace(id="RFORD202", status=refunded_status))
+                    assert funpay_sync.sync_funpay_status_from_order_event(cardinal, ord_event) is True
+                    assert events == ["enter", "exit", "cancel"]
+                    assert cancel_lock_states == [False]
+
     def test_refund_order_survives_sqlite_error_and_cleans_waiting_for_link(self):
         c = mock.MagicMock()
         order_id = "REFUND_DB_ERR"

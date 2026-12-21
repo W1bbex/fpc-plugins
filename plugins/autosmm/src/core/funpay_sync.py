@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from contextlib import nullcontext
+from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -174,6 +174,7 @@ def apply_funpay_status_update(
     source: str,
     refund_source: str,
     swallow_save_error: bool = False,
+    on_refund_cancel: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Persist verified FunPay order status and trigger optional panel cancellation on full refund."""
     normalized_status = _normalize_funpay_status(new_funpay_status)
@@ -217,7 +218,10 @@ def apply_funpay_status_update(
         updated_order.update(fields)
 
     if normalized_status == "refunded" and previous_status != "refunded":
-        _cancel_panel_after_refund(updated_order, order_id_funpay, source)
+        if on_refund_cancel is not None:
+            on_refund_cancel(updated_order)
+        else:
+            _cancel_panel_after_refund(updated_order, order_id_funpay, source)
     return updated_order
 
 
@@ -228,7 +232,13 @@ def sync_funpay_status_from_event(c: Cardinal | None, message: Any) -> bool:
     if not funpay_status or not order_id:
         return False
 
-    with nullcontext() if funpay_status == "refunded" else rt.get_order_lock(order_id):
+    cancel_payload: dict[str, Any] | None = None
+
+    def _defer_cancel(payload: dict[str, Any]) -> None:
+        nonlocal cancel_payload
+        cancel_payload = payload
+
+    with rt.get_order_lock(order_id):
         order_data = get_order_data(order_id)
         if not order_data:
             rt.logger.info(f"FUNPAY STATUS LIVE: order #{order_id} not found in AutoSMM DB (status={funpay_status})")
@@ -250,9 +260,13 @@ def sync_funpay_status_from_event(c: Cardinal | None, message: Any) -> bool:
             checked_at=rt.now_str(),
             source="funpay_live",
             refund_source="funpay_message",
+            on_refund_cancel=_defer_cancel,
         )
         rt.logger.info(f"FUNPAY STATUS LIVE: order #{order_id} updated to '{funpay_status}'")
-        return True
+
+    if cancel_payload is not None:
+        _cancel_panel_after_refund(cancel_payload, order_id, "funpay_live")
+    return True
 
 
 def sync_funpay_status_from_order_event(
@@ -292,17 +306,28 @@ def sync_funpay_status_from_order_event(
             return False
         mapped_status = str(confirm.get("funpay_status") or mapped_status)
 
-    with nullcontext() if mapped_status == "refunded" else rt.get_order_lock(order_id):
+    cancel_payload: dict[str, Any] | None = None
+
+    def _defer_cancel(payload: dict[str, Any]) -> None:
+        nonlocal cancel_payload
+        cancel_payload = payload
+
+    with rt.get_order_lock(order_id):
+        fresh_order_data = get_order_data(order_id) or order_data
         apply_funpay_status_update(
             order_id,
-            order_data,
+            fresh_order_data,
             mapped_status,
             checked_at=rt.now_str(),
             source="order_status_event",
             refund_source="order_status_event",
+            on_refund_cancel=_defer_cancel,
         )
         rt.logger.info(f"FUNPAY ORDER STATUS EVENT: order #{order_id} updated to '{mapped_status}'")
-        return True
+
+    if cancel_payload is not None:
+        _cancel_panel_after_refund(cancel_payload, order_id, "order_status_event")
+    return True
 
 
 def map_cardinal_order_status_to_funpay_status(order_status: Any) -> str | None:
