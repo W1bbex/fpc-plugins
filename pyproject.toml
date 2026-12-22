@@ -69,7 +69,7 @@ warn_unused_configs = true
 exclude = ["^W1bbexHub\\.py$", "^plugins/autosmm/AutoSMM\\.py$"]
 
 [[tool.mypy.overrides]]
-module = ["FunPayAPI", "FunPayAPI.*", "Utils", "Utils.*", "cardinal", "cardinal.*"]
+module = ["FunPayAPI", "FunPayAPI.*", "Utils.*", "cardinal"]
 ignore_missing_imports = true
 
 [tool.coverage.run]

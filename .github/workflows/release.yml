@@ -100,7 +100,7 @@ jobs:
                   section = re.sub(r"(?:\r?\n---\s*)+\Z", "", match.group(1).strip())
                   if section:
                       notes_parts.append(section)
-          elif runtime_meta.get("RELEASE_NOTES"):
+          if not notes_parts and runtime_meta.get("RELEASE_NOTES"):
               notes_parts.append(str(runtime_meta["RELEASE_NOTES"]).strip())
 
           asset_path = cfg["asset"]
@@ -110,7 +110,9 @@ jobs:
           sha256 = hashlib.sha256(asset_path.read_bytes()).hexdigest()
           notes_parts.append(f"**SHA-256 (`{asset_path.name}`):** `{sha256}`")
 
-          notes_file = Path("release_notes.md")
+          runner_temp = Path(os.environ["RUNNER_TEMP"])
+          runner_temp.mkdir(parents=True, exist_ok=True)
+          notes_file = runner_temp / "release_notes.md"
           notes_file.write_text("\n\n".join(notes_parts) + "\n", encoding="utf-8")
 
           output_path = Path(os.environ["GITHUB_OUTPUT"])
@@ -136,17 +138,17 @@ jobs:
           NOTES_FILE: ${{ steps.meta.outputs.notes_file }}
           IS_PRE: ${{ steps.meta.outputs.prerelease }}
         run: |
+          PRE_FLAG=()
+          if [ "$IS_PRE" = "true" ]; then
+            PRE_FLAG=(--prerelease)
+          fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release edit "$TAG_NAME" --title "$TITLE" --notes-file "$NOTES_FILE"
+            gh release edit "$TAG_NAME" --title "$TITLE" --notes-file "$NOTES_FILE" "${PRE_FLAG[@]}"
             gh release upload "$TAG_NAME" "$ASSET_PATH" --clobber
           else
-            PRE_FLAG=""
-            if [ "$IS_PRE" = "true" ]; then
-              PRE_FLAG="--prerelease"
-            fi
             gh release create "$TAG_NAME" "$ASSET_PATH" \
               --title "$TITLE" \
               --notes-file "$NOTES_FILE" \
               --verify-tag \
-              $PRE_FLAG
+              "${PRE_FLAG[@]}"
           fi

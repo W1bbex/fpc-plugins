@@ -56,10 +56,12 @@ jobs:
         run: python -m pytest --collect-only -q plugins
 
       - name: Run AutoSMM tests
+        id: autosmm_tests
         run: |
           python -u scripts/run_tests.py --plugin autosmm --check-coverage -q --cov-report=term-missing:skip-covered --junitxml=junit.xml
 
       - name: Run W1bbex Hub tests
+        id: hub_tests
         if: ${{ !cancelled() }}
         run: |
           python -u scripts/run_tests.py --plugin w1bbex-hub --check-coverage -q --cov-report=term-missing:skip-covered --junitxml=junit.xml
@@ -68,6 +70,9 @@ jobs:
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         env:
           GIST_SECRET: ${{ secrets.GIST_SECRET }}
+          JOB_STATUS: ${{ job.status }}
+          AUTOSMM_OUTCOME: ${{ steps.autosmm_tests.outcome }}
+          HUB_OUTCOME: ${{ steps.hub_tests.outcome }}
         shell: python
         run: |
           import json
@@ -80,24 +85,25 @@ jobs:
           if not token:
               print("GIST_SECRET is not set; skipping badge update")
               sys.exit(0)
+          if os.environ.get("JOB_STATUS") == "cancelled":
+              print("Job cancelled; preserving existing badges")
+              sys.exit(0)
 
           targets = [
-              ("plugins/autosmm/junit.xml", "fpc-plugins-autosmm.json"),
-              ("plugins/w1bbex-hub/junit.xml", "fpc-plugins-w1bbex-hub.json"),
+              ("plugins/autosmm/junit.xml", "fpc-plugins-autosmm.json", os.environ.get("AUTOSMM_OUTCOME", "")),
+              ("plugins/w1bbex-hub/junit.xml", "fpc-plugins-w1bbex-hub.json", os.environ.get("HUB_OUTCOME", "")),
           ]
           files = {}
-          for junit_path, gist_file in targets:
+          for junit_path, gist_file, outcome in targets:
+              if outcome == "cancelled":
+                  continue
               if not os.path.exists(junit_path):
-                  files[gist_file] = {
-                      "content": json.dumps(
-                          {
-                              "schemaVersion": 1,
-                              "label": "tests",
-                              "message": "not run",
-                              "color": "64748B",
-                          }
-                      )
-                  }
+                  if outcome == "failure":
+                      files[gist_file] = {
+                          "content": json.dumps(
+                              {"schemaVersion": 1, "label": "tests", "message": "failed", "color": "EF4444"}
+                          )
+                      }
                   continue
               try:
                   root = ET.parse(junit_path).getroot()
@@ -110,12 +116,24 @@ jobs:
                   skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
                   failed = failures + errors
                   passed = max(0, total - failed - skipped)
-                  payload = {
-                      "schemaVersion": 1,
-                      "label": "tests",
-                      "message": f"{passed} passed" if failed == 0 else f"{passed} passed, {failed} failed",
-                      "color": "22C55E" if failed == 0 else "EF4444",
-                  }
+                  if total == 0:
+                      payload = {"schemaVersion": 1, "label": "tests", "message": "no tests", "color": "EF4444"}
+                  elif failed > 0:
+                      payload = {
+                          "schemaVersion": 1,
+                          "label": "tests",
+                          "message": f"{passed} passed, {failed} failed",
+                          "color": "EF4444",
+                      }
+                  elif outcome != "success":
+                      payload = {
+                          "schemaVersion": 1,
+                          "label": "tests",
+                          "message": f"{passed} passed, checks failed",
+                          "color": "EF4444",
+                      }
+                  else:
+                      payload = {"schemaVersion": 1, "label": "tests", "message": f"{passed} passed", "color": "22C55E"}
               except (ET.ParseError, OSError, ValueError, TypeError) as exc:
                   print(f"::warning::Failed to parse {junit_path}: {exc}")
                   payload = {

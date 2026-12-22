@@ -163,7 +163,7 @@ def _run_plugin(spec: PluginSpec, pytest_args: list[str], *, check_coverage: boo
         tmp_path = Path(tmp_dir)
         cov_json = tmp_path / "coverage.json"
         env = os.environ.copy()
-        env.setdefault("COVERAGE_FILE", str(tmp_path / ".coverage"))
+        env["COVERAGE_FILE"] = str(tmp_path / ".coverage")
         cmd = [
             sys.executable,
             "-m",
@@ -173,7 +173,7 @@ def _run_plugin(spec: PluginSpec, pytest_args: list[str], *, check_coverage: boo
             f"--cov-config={COV_CONFIG_PATH}",
             "--cov-branch",
             f"--cov-report=json:{cov_json}",
-            f"--cov-fail-under={int(spec.overall_floor)}",
+            f"--cov-fail-under={spec.overall_floor}",
         ]
         proc = subprocess.run(cmd, cwd=str(spec.path), env=env, check=False)
         if proc.returncode != 0:
@@ -194,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--plugin",
-        choices=("all", "autosmm", "w1bbex-hub"),
+        choices=("all", *(spec.name for spec in PLUGINS)),
         default="all",
         help="Select which plugin suite to run (default: all).",
     )

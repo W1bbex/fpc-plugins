@@ -5,8 +5,7 @@ config.json
 *.db
 *.db-wal
 *.db-shm
-*.sqlite
-*.sqlite3
+*.sqlite*
 *.session
 *.log
 __pycache__/
@@ -18,6 +17,14 @@ logs/
 .pytest_cache/
 .pytest_tmp/
 .coverage
+.coverage.*
+coverage.json
+junit.xml
+release_notes.md
+*.bak
+*.pem
+*.key
+secrets.h
 scratch/
 
 # Internal agent & audit artifacts (DO NOT PUBLISH)
