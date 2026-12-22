@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import os
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from .core import (
     extract_py_plugin_metadata,
@@ -342,8 +342,9 @@ def _find_command_handler(handlers: list[Any], cmd: str) -> Callable[[Any], Any]
             continue
         cmds = (entry.get("filters") or {}).get("commands") or ()
         norm_cmds = {str(c).lstrip("/").lower() for c in cmds}
-        if target in norm_cmds and callable(entry.get("function")):
-            return entry["function"]
+        fn = entry.get("function")
+        if target in norm_cmds and callable(fn):
+            return cast(Callable[[Any], Any], fn)
     return None
 
 

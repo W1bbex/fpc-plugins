@@ -233,7 +233,7 @@ class HubNavigation:
         def redraw() -> None:
             current, _ = self._states(cached_only=True)
             body, keyboard = render_plugins_menu(current, page, view, catalog_status())
-            if body != text or keyboard.to_json() != markup.to_json():
+            if body != text or keyboard.to_json() != markup.to_json():  # type: ignore[no-untyped-call]
                 self.transport.edit_html(body, callback.message.chat.id, callback.message.id, reply_markup=keyboard)
 
         if view == "all" or catalog_status().get("loading") or not catalog_status().get("available", True):

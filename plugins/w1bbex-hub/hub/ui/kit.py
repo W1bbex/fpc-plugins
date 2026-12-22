@@ -228,7 +228,7 @@ class StyledButton(InlineKeyboardButton):
         self.icon_custom_emoji_id = icon_custom_emoji_id
 
     def to_dict(self) -> dict[str, Any]:
-        payload = super().to_dict()
+        payload: dict[str, Any] = super().to_dict()  # type: ignore[no-untyped-call]
         if self.style:
             payload["style"] = self.style
         if self.icon_custom_emoji_id:
