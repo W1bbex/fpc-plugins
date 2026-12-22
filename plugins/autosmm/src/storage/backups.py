@@ -15,7 +15,7 @@ from typing import Any
 
 from .. import runtime as rt
 from ..models import normalize_api_url
-from . import db_state, migrations
+from . import db, db_state, migrations
 from .backup_validation import (
     AUTOSMM_BACKUP_DEFAULTS,
     BACKUP_FILE_EXPECTED_TYPES,
@@ -24,10 +24,9 @@ from .backup_validation import (
     validate_backup_wrapper,
 )
 from .config_storage import safe_write_json, write_bytes_atomic
+from .defaults import ensure_config_defaults
 from .storage import (
     CONFIG_LOCK,
-    ORDERS_LOCK,
-    STATE_LOCK,
     load_config,
 )
 
@@ -148,7 +147,7 @@ def _build_full_backup_payload(
     paths: rt.AutoSMMPaths | None = None,
 ) -> dict[str, Any]:
     target_paths = paths if paths is not None else rt.PATHS
-    with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
+    with CONFIG_LOCK, db.get_db_lock(paths=target_paths):
         snapshot = db_state.export_snapshot(paths=target_paths, strict=(reason != "before_restore"))
         files: dict[str, Any] = {}
         invalid_files: dict[str, str] = {}
@@ -190,9 +189,15 @@ def _prune_old_backups(backups_dir: str, max_keep: int = MAX_BACKUP_FILES_TO_KEE
             for name in os.listdir(backups_dir)
             if name.startswith(("autosmm_backup_", "autosmm_emergency_backup_")) and name.endswith(".json")
         ]
-        entries = [path for path in entries if os.path.isfile(path)]
-        entries.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-        for stale_path in entries[max_keep:]:
+        dated_entries: list[tuple[float, str]] = []
+        for path in entries:
+            try:
+                if os.path.isfile(path):
+                    dated_entries.append((os.path.getmtime(path), path))
+            except OSError:
+                continue
+        dated_entries.sort(key=lambda item: item[0], reverse=True)
+        for _mtime, stale_path in dated_entries[max_keep:]:
             try:
                 os.remove(stale_path)
             except OSError:
@@ -249,7 +254,7 @@ def _extract_restore_snapshots(
     version: Any,
     files: Mapping[str, Any],
 ) -> tuple[bool, str, list[Any], dict[str, Any]]:
-    if version != 1:
+    if not (type(version) is int and version == 1):
         orders_snapshot = list(payload.get("orders") or [])
         state_val = payload.get("state")
         return True, "", orders_snapshot, (dict(state_val) if isinstance(state_val, dict) else {})
@@ -288,6 +293,7 @@ def _prepare_restored_file_value(file_name: str, raw_value: Any) -> Any:
     if file_name != "auto_lots.json" or not isinstance(raw_value, dict):
         return raw_value
     copied = copy.deepcopy(raw_value)
+    ensure_config_defaults(copied)
     services_map = copied.get("services")
     if isinstance(services_map, dict):
         for srv_cfg in services_map.values():
@@ -330,25 +336,6 @@ def _reset_runtime_epoch_after_restore(
         target_state.status_restore_epoch = epoch
 
 
-def _refresh_runtime_after_restore(
-    target_paths: rt.AutoSMMPaths,
-    target_state: rt.AppState,
-    target_ui: rt.UiCache,
-    *,
-    on_orders_restored: Callable[[], Any] | None = None,
-) -> None:
-    _reset_runtime_epoch_after_restore(target_state, target_ui)
-    if on_orders_restored is not None:
-        try:
-            on_orders_restored()
-        except Exception as seq_exc:
-            logger.warning(f"Warning syncing status_applied_seq after restore: {seq_exc}")
-    try:
-        load_config(paths=target_paths, state=target_state)
-    except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-        logger.warning(f"Warning reloading config after backup restore: {exc}")
-
-
 def restore_backup_wrapper(
     payload: dict[str, Any],
     *,
@@ -385,7 +372,7 @@ def restore_backup_wrapper(
         if target_paths.config_bak_path:
             snapshot_paths.append(target_paths.config_bak_path)
 
-        with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
+        with CONFIG_LOCK, db.get_db_lock(paths=target_paths):
             snapshots = _snapshot_files(snapshot_paths)
             try:
                 _write_restored_files(file_map, prepared_values, target_paths)
@@ -401,16 +388,16 @@ def restore_backup_wrapper(
                 raise
 
             _reset_runtime_epoch_after_restore(target_state, target_ui)
+            try:
+                load_config(paths=target_paths, state=target_state)
+            except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                logger.warning(f"Warning reloading config after backup restore: {exc}")
 
         if on_orders_restored is not None:
             try:
                 on_orders_restored()
             except Exception as seq_exc:
                 logger.warning(f"Warning syncing status_applied_seq after restore: {seq_exc}")
-        try:
-            load_config(paths=target_paths, state=target_state)
-        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-            logger.warning(f"Warning reloading config after backup restore: {exc}")
 
         return True, (
             "✅ Бэкап AutoSMM восстановлен.\n\n"

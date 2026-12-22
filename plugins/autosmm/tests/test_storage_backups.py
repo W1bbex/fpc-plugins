@@ -361,6 +361,64 @@ def test_restore_backup_wrapper_rolls_back_files_on_base_exception(tmp_path, mon
         assert json.loads(links_path.read_text(encoding="utf-8")) == ["keep.example"]
 
 
+def test_wipe_advances_restore_epoch_and_prune_and_archive_edge_cases(tmp_path, monkeypatch):
+    import dataclasses
+
+    from src.storage import maintenance, migrations
+
+    orig_epoch = rt.STATE.order_seq.restore_epoch
+    rt.STATE.order_seq.seeded_db = str(tmp_path / "old.db")
+    target_paths = dataclasses.replace(
+        rt.PATHS,
+        base_storage_dir=tmp_path,
+        db_path=str(tmp_path / "autosmm.db"),
+        config_path=str(tmp_path / "auto_lots.json"),
+        config_bak_path=str(tmp_path / "auto_lots.json.bak"),
+        valid_links_path=str(tmp_path / "valid_link.json"),
+        orders_path=str(tmp_path / "auto_smm_orders.json"),
+        orders_data_path=str(tmp_path / "orders_data.json"),
+        orders_runtime_path=str(tmp_path / "orders_runtime.json"),
+        autosmm_state_path=str(tmp_path / "auto_smm_state.json"),
+        legacy_config_path=str(tmp_path / "legacy_cfg.json"),
+        legacy_valid_links_path=str(tmp_path / "legacy_links.json"),
+        legacy_orders_path=str(tmp_path / "legacy_orders.json"),
+        legacy_orders_data_path=str(tmp_path / "legacy_data.json"),
+        legacy_orders_runtime_path=str(tmp_path / "legacy_rt.json"),
+        legacy_autosmm_state_path=str(tmp_path / "legacy_state.json"),
+    )
+    maintenance.wipe_all_autosmm_data(paths=target_paths)
+    assert rt.STATE.order_seq.restore_epoch > orig_epoch
+    assert rt.STATE.order_seq.seeded_db is None
+    assert rt.STATE.status_restore_epoch == rt.STATE.order_seq.restore_epoch
+
+    backups_dir = tmp_path / "backups"
+    backups_dir.mkdir()
+    b1 = backups_dir / "autosmm_backup_v1_1.json"
+    b2 = backups_dir / "autosmm_backup_v1_2.json"
+    b1.write_text("{}", encoding="utf-8")
+    b2.write_text("{}", encoding="utf-8")
+    orig_getmtime = backups.os.path.getmtime
+
+    def _vanishing_getmtime(path):
+        if Path(path) == b1:
+            raise FileNotFoundError(path)
+        return orig_getmtime(path)
+
+    with mock.patch.object(backups.os.path, "getmtime", side_effect=_vanishing_getmtime):
+        backups._prune_old_backups(str(backups_dir), max_keep=1)
+    assert b2.exists()
+
+    src_file = tmp_path / "orders_data.json"
+    src_file.write_text("[]", encoding="utf-8")
+    first_bak = tmp_path / "orders_data.json.migrated.bak"
+    first_bak.write_text("old", encoding="utf-8")
+    migrations._archive_migrated_file(str(src_file))
+    archived = [p.name for p in tmp_path.glob("orders_data.json.migrated.*.bak")]
+    assert len(archived) == 1
+    parts = archived[0].split(".")
+    assert len(parts[-2]) == 6
+
+
 def test_restore_backup_preserves_local_telemetry_refusal_and_identity_v2_and_v1(tmp_path):
     db_path = tmp_path / "autosmm.db"
     cfg_path = tmp_path / "auto_lots.json"

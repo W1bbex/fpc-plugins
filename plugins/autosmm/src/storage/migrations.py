@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 import time
+import uuid
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -19,15 +20,20 @@ from . import db, db_state
 logger = logging.getLogger("FPC.autosmm")
 
 
-def _load_json_safe(path: str | None, default: Any) -> Any:
+def _load_json_with_status(path: str | None, default: Any) -> tuple[Any, bool]:
     if not path or not os.path.exists(path):
-        return default
+        return default, True
     try:
         with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+            return json.load(fh), True
     except (OSError, ValueError) as exc:
         logger.warning(f"MIGRATION: failed to read {path}: {exc}")
-        return default
+        return default, False
+
+
+def _load_json_safe(path: str | None, default: Any) -> Any:
+    value, _ok = _load_json_with_status(path, default)
+    return value
 
 
 def _merge_single_log_entry(
@@ -124,7 +130,7 @@ def _archive_migrated_file(path: str) -> None:
         return
     target = f"{path}.migrated.bak"
     if os.path.exists(target):
-        target = f"{path}.migrated.{int(time.time())}.bak"
+        target = f"{path}.migrated.{int(time.time())}.{uuid.uuid4().hex[:6]}.bak"
     try:
         os.replace(path, target)
     except OSError as exc:
@@ -152,16 +158,17 @@ def migrate_legacy_json_to_sqlite(
         db.init_db(db_path, paths=target_paths)
         return False
 
-    raw_orders_val = _load_json_safe(data_file, [])
+    raw_orders_val, ok_orders = _load_json_with_status(data_file, [])
+    runtime_val, ok_runtime = _load_json_with_status(runtime_file, {})
+    log_val, ok_log = _load_json_with_status(log_file, [])
+    state_val, ok_state = _load_json_with_status(state_file, {})
+    if not (ok_orders and ok_runtime and ok_log and ok_state):
+        logger.error("AUTO SMM SQLITE MIGRATION ABORTED: one or more legacy JSON files could not be read.")
+        return False
+
     raw_orders = raw_orders_val if isinstance(raw_orders_val, list) else []
-
-    runtime_val = _load_json_safe(runtime_file, {})
     runtime_map = runtime_val if isinstance(runtime_val, dict) else {}
-
-    log_val = _load_json_safe(log_file, [])
     log_entries = log_val if isinstance(log_val, list) else []
-
-    state_val = _load_json_safe(state_file, {})
     legacy_state = state_val if isinstance(state_val, dict) else {}
 
     merged_orders = merge_legacy_sources(

@@ -165,3 +165,40 @@ def test_failed_migration_rolls_back_schema_and_can_retry(legacy_db, monkeypatch
 
     _initialize_db(legacy_db)
     _assert_migrated(legacy_db)
+
+
+def test_legacy_json_migration_aborts_without_archiving_unreadable_files(tmp_path) -> None:
+    from src.storage import db, db_state, migrations
+
+    db_path = tmp_path / "autosmm.db"
+    orders_file = tmp_path / "orders_data.json"
+    orders_file.write_text("{broken json", encoding="utf-8")
+    db.init_db(str(db_path))
+
+    migrated = migrations.migrate_legacy_json_to_sqlite(
+        db_path=str(db_path),
+        orders_data_path=str(orders_file),
+        orders_runtime_path=str(tmp_path / "missing_rt.json"),
+        orders_log_path=str(tmp_path / "missing_log.json"),
+        state_path=str(tmp_path / "missing_state.json"),
+    )
+    assert migrated is False
+    assert orders_file.is_file()
+    assert list(tmp_path.glob("orders_data.json.migrated*")) == []
+    assert "legacy_json_migrated_at" not in db_state.load_state(db_path=str(db_path))
+
+
+def test_load_valid_links_does_not_mark_migrated_on_read_error(tmp_path) -> None:
+    from unittest import mock
+
+    from src.storage import db, valid_links
+
+    db_path = tmp_path / "autosmm.db"
+    links_file = tmp_path / "valid_link.json"
+    links_file.write_text('["t.me"]', encoding="utf-8")
+    db.init_db(str(db_path))
+
+    with mock.patch.object(valid_links, "load_json_with_status", return_value=([], False)):
+        loaded = valid_links.load_valid_links(valid_links_path=str(links_file), db_path=str(db_path))
+    assert loaded == []
+    assert not valid_links._valid_links_defaults_migrated(db_path=str(db_path))

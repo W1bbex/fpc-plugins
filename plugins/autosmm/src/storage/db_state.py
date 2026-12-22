@@ -263,11 +263,18 @@ def restore_snapshot(
     state: Mapping[str, Any] | None = None,
     *,
     event_inbox: Iterable[Mapping[str, Any]] | None = None,
+    clear_inbox: bool = True,
     preserve_state_prefixes: tuple[str, ...] = (),
     db_path: str | None = None,
     paths: rt.AutoSMMPaths | None = None,
 ) -> bool:
-    """Replace orders, optional kv_state, and event_inbox atomically from a snapshot."""
+    """Replace orders, optional kv_state, and event_inbox atomically from a snapshot.
+
+    When ``event_inbox`` is provided, the table is replaced with those rows.
+    When ``event_inbox`` is ``None``, existing inbox rows are cleared if
+    ``clear_inbox`` is True (default, matching v2-without-inbox restores) or
+    preserved untouched if ``clear_inbox`` is False.
+    """
     ts_now = rt.now_str()
     prefixes = tuple(str(p) for p in preserve_state_prefixes if p)
     params_list = _prepare_snapshot_orders(orders)
@@ -280,7 +287,8 @@ def restore_snapshot(
             conn.executemany(UPSERT_ORDER_SQL, params_list)
         if rows_to_write is not None:
             _replace_kv_state_rows(conn, rows_to_write, prefixes)
-        conn.execute("DELETE FROM event_inbox")
+        if inbox_rows_to_write is not None or clear_inbox:
+            conn.execute("DELETE FROM event_inbox")
         if inbox_rows_to_write:
             conn.executemany(
                 """
@@ -304,13 +312,18 @@ def import_legacy_snapshot(
     """Insert missing legacy orders and state keys atomically without overwriting newer SQLite rows."""
     with connect(db_path, paths=paths) as conn:
         existing_ids = {str(r[0]) for r in conn.execute("SELECT order_id FROM orders").fetchall()}
-        to_insert = [
-            prepared
-            for order in orders
-            if isinstance(order, Mapping)
-            and str(order.get("order_id") or "").strip() not in existing_ids
-            and (prepared := _prepare_order_params(order)) is not None
-        ]
+        to_insert = []
+        for order in orders:
+            if not isinstance(order, Mapping):
+                continue
+            prepared = _prepare_order_params(order)
+            if prepared is None:
+                continue
+            resolved_id = str(prepared[0])
+            if resolved_id in existing_ids:
+                continue
+            existing_ids.add(resolved_id)
+            to_insert.append(prepared)
         if to_insert:
             conn.executemany(UPSERT_ORDER_SQL, to_insert)
 
@@ -318,6 +331,7 @@ def import_legacy_snapshot(
         for key, value in (legacy_state or {}).items():
             key_str = str(key)
             if key_str not in existing_keys:
+                existing_keys.add(key_str)
                 conn.execute(
                     "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
                     (key_str, json.dumps(value, ensure_ascii=False), migrated_at),

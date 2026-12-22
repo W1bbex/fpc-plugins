@@ -150,7 +150,7 @@ def validate_backup_wrapper(payload: Any, *, allowed_v2_files: set[str] | None =
     if not isinstance(payload, dict):
         return False, "Файл не похож на полный бэкап AutoSMM."
     version = payload.get("autosmm_backup_version")
-    if version not in SUPPORTED_BACKUP_VERSIONS:
+    if type(version) is not int or version not in SUPPORTED_BACKUP_VERSIONS:
         return False, "Неподдерживаемая версия бэкапа AutoSMM."
     files = payload.get("files")
     if not isinstance(files, dict):

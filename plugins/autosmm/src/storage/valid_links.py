@@ -8,7 +8,7 @@ from typing import Any
 from .. import runtime as rt
 from ..models import is_plausible_allowed_domain, normalize_allowed_domain
 from . import db_state
-from .config_storage import CONFIG_LOCK, safe_load_json, safe_write_json
+from .config_storage import CONFIG_LOCK, load_json_with_status, safe_write_json
 from .defaults import DEFAULT_VALID_LINKS, LEGACY_DEFAULT_VALID_LINKS
 
 VALID_LINKS_MIGRATION_STATE_KEY = "valid_links_defaults_migrated"
@@ -85,7 +85,9 @@ def load_valid_links(
                 _set_valid_links_defaults_migrated(db_path=db_path, paths=target_paths)
             return links
 
-        raw_links = safe_load_json(links_file, [])
+        raw_links, read_ok = load_json_with_status(links_file, [])
+        if not read_ok:
+            return []
         links = _normalize_valid_links_list(raw_links, include_defaults=False)
         raw_needs_normalization = not isinstance(raw_links, list) or raw_links != links
 

@@ -244,3 +244,32 @@ def test_backup_validation_requires_complete_sections_and_restores_event_inbox()
             rt.STATE.config.update(orig_config)
             rt.STATE.lot_mapping.clear()
             rt.STATE.lot_mapping.update(orig_lot_mapping)
+
+
+def test_backup_validation_rejects_bool_version_and_normalizes_empty_config():
+    ok_bool, _ = backup_validation.validate_backup_wrapper(
+        {
+            "autosmm_backup_version": True,
+            "files": {"auto_lots.json": {"services": {}}, "valid_link.json": [], "orders_data.json": [], "auto_smm_state.json": {}},
+        }
+    )
+    assert not ok_bool
+
+    prepared = backups._prepare_restored_file_value("auto_lots.json", {})
+    assert isinstance(prepared, dict) and prepared
+    assert isinstance(prepared.get("services"), dict)
+    assert isinstance(prepared.get("lot_mapping"), dict)
+
+
+def test_restore_snapshot_clear_inbox_false_preserves_existing_events(tmp_path):
+    from src.storage import db, db_inbox, db_state
+
+    db_path = str(tmp_path / "autosmm.db")
+    db.init_db(db_path)
+    db_inbox.enqueue_inbox_event("ev-keep-1", "new_order", {"id": "FP-1"}, db_path=db_path)
+
+    db_state.restore_snapshot(orders=[], state={}, event_inbox=None, clear_inbox=False, db_path=db_path)
+    assert [row["event_key"] for row in db_inbox.list_pending_inbox_events(db_path=db_path)] == ["ev-keep-1"]
+
+    db_state.restore_snapshot(orders=[], state={}, event_inbox=None, clear_inbox=True, db_path=db_path)
+    assert db_inbox.list_pending_inbox_events(db_path=db_path) == []

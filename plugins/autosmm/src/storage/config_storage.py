@@ -102,13 +102,13 @@ def _write_json_atomic(path: str, data: Any) -> None:
     write_bytes_atomic(path, encoded)
 
 
-def safe_load_json(path: str, default: Any) -> Any:
-    """Load JSON safely, archiving corrupt files instead of crashing."""
+def load_json_with_status(path: str, default: Any) -> tuple[Any, bool]:
+    """Load JSON returning `(value, ok)` where `ok=False` marks a read or decode failure."""
     if not os.path.exists(path):
-        return default
+        return default, True
     try:
         with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+            return json.load(fh), True
     except json.JSONDecodeError as exc:
         logger.error(f"Failed to read {os.path.basename(path)}: {exc}")
         backup_path = f"{path}.bak.{int(time.time())}"
@@ -117,10 +117,16 @@ def safe_load_json(path: str, default: Any) -> Any:
             logger.info(f"Created backup of corrupted file: {backup_path}")
         except OSError as bak_exc:
             logger.error(f"Failed to create backup of {os.path.basename(path)}: {bak_exc}")
-        return default
+        return default, False
     except OSError as exc:
         logger.error(f"Failed to read {os.path.basename(path)}: {exc}")
-        return default
+        return default, False
+
+
+def safe_load_json(path: str, default: Any) -> Any:
+    """Load JSON safely, archiving corrupt files instead of crashing."""
+    value, _ok = load_json_with_status(path, default)
+    return value
 
 
 def safe_write_json(path: str, data: Any) -> bool:
@@ -321,6 +327,32 @@ def _handle_unreadable_config(
     return cfg
 
 
+def _load_config_locked(
+    cfg_file: str,
+    bak_file: str,
+    *,
+    state: rt.AppState | None,
+) -> tuple[dict[str, Any], OSError | None]:
+    raw_data, read_os_error = _read_config_file(cfg_file)
+    if not isinstance(raw_data, dict) or not raw_data:
+        raw_data = _try_restore_from_backup(
+            cfg_file,
+            bak_file,
+            can_write=read_os_error is None,
+            state=state,
+        )
+    if not isinstance(raw_data, dict) or not raw_data:
+        return _handle_unreadable_config(cfg_file, bak_file, read_os_error, state), read_os_error
+
+    defaults_changed = ensure_config_defaults(raw_data)
+    uids_changed = ensure_service_panel_uids(raw_data)
+    if (defaults_changed or uids_changed) and read_os_error is None:
+        save_config(raw_data, config_path=cfg_file, config_bak_path=bak_file, state=state)
+    elif state is not None:
+        sync_runtime_config_refs(raw_data, state=state)
+    return raw_data, read_os_error
+
+
 def load_config(
     config_path: str | None = None,
     *,
@@ -332,24 +364,8 @@ def load_config(
     logger.debug("Loading configuration file...")
     cfg_file, bak_file = _resolve_config_paths(config_path, config_bak_path, paths)
     with CONFIG_LOCK:
-        raw_data, read_os_error = _read_config_file(cfg_file)
-        if not isinstance(raw_data, dict) or not raw_data:
-            raw_data = _try_restore_from_backup(
-                cfg_file,
-                bak_file,
-                can_write=read_os_error is None,
-                state=state,
-            )
-        if not isinstance(raw_data, dict) or not raw_data:
-            return _handle_unreadable_config(cfg_file, bak_file, read_os_error, state)
-
-        defaults_changed = ensure_config_defaults(raw_data)
-        uids_changed = ensure_service_panel_uids(raw_data)
-        if (defaults_changed or uids_changed) and read_os_error is None:
-            save_config(raw_data, config_path=cfg_file, config_bak_path=bak_file, state=state)
-        elif state is not None:
-            sync_runtime_config_refs(raw_data, state=state)
-        return raw_data
+        cfg, _read_os_error = _load_config_locked(cfg_file, bak_file, state=state)
+        return cfg
 
 
 def save_config(
@@ -388,18 +404,16 @@ def update_config(
     state: rt.AppState | None = None,
 ) -> dict[str, Any]:
     """Read-modify-write auto_lots.json atomically under CONFIG_LOCK."""
+    cfg_file, bak_file = _resolve_config_paths(config_path, config_bak_path, paths)
     with CONFIG_LOCK:
-        cfg = load_config(
-            config_path=config_path,
-            config_bak_path=config_bak_path,
-            paths=paths,
-            state=state,
-        )
+        cfg, read_os_error = _load_config_locked(cfg_file, bak_file, state=state)
+        if read_os_error is not None:
+            raise read_os_error
         mutator(cfg)
         save_config(
             cfg,
-            config_path=config_path,
-            config_bak_path=config_bak_path,
+            config_path=cfg_file,
+            config_bak_path=bak_file,
             paths=paths,
             state=state,
         )
@@ -416,7 +430,8 @@ def reindex_lots(
 ) -> None:
     """Renumber lot keys sequentially as lot_1..lot_N and save configuration."""
     with CONFIG_LOCK:
-        lot_map = cfg.get("lot_mapping", {})
+        raw_lot_map = cfg.get("lot_mapping")
+        lot_map = raw_lot_map if isinstance(raw_lot_map, dict) else {}
 
         def _lot_key_sort(item: Any) -> Any:
             key = str(item[0])
