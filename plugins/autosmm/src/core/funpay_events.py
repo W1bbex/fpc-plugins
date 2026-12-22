@@ -86,6 +86,7 @@ from .funpay_order_intake import (
     handle_new_order_event as _handle_new_order_event,
 )
 from .funpay_sync import (
+    extract_order_id_from_system_message,
     map_cardinal_order_status_to_funpay_status,
     sync_funpay_status_from_event,
     sync_funpay_status_from_order_event,
@@ -98,6 +99,7 @@ _EVENT_WORKER_COUNT = DEFAULT_EVENT_WORKER_COUNT
 _EVENT_SHARD_QUEUE_MAXSIZE = DEFAULT_EVENT_SHARD_QUEUE_MAXSIZE
 _EVENT_CRITICAL_OVERFLOW_MAXSIZE = DEFAULT_EVENT_CRITICAL_OVERFLOW_MAXSIZE
 _EVENT_ENQUEUE_TIMEOUT_SECONDS = DEFAULT_EVENT_ENQUEUE_TIMEOUT_SECONDS
+_WORKER_CALLBACKS: dict[str, Callable[[Any, str, str], None] | None] = {"dead_letter_notify_fn": None}
 
 __all__ = [
     "_EVENT_CRITICAL_OVERFLOW_MAXSIZE",
@@ -173,6 +175,9 @@ def _resolve_event_shard_key(e: Any) -> str:
         chat_id = getattr(msg, "chat_id", None)
         if chat_id is not None:
             return f"chat:{chat_id}"
+        order_id = extract_order_id_from_system_message(str(getattr(msg, "text", "") or ""))
+        if order_id:
+            return f"order:{order_id}"
         return "default"
     if isinstance(e, NewOrderEvent) or (OrderStatusChangedEvent is not None and isinstance(e, OrderStatusChangedEvent)):
         order_obj = getattr(e, "order", None)
@@ -225,7 +230,7 @@ def _worker_dispatch(c: Cardinal, e: Any) -> None:
 
 
 def _worker_record_failure(event_key: str, error_text: str) -> str:
-    return _record_inbox_failure(event_key, error_text)
+    return _record_inbox_failure(event_key, error_text, notify_fn=_WORKER_CALLBACKS["dead_letter_notify_fn"])
 
 
 def _persist_aborted_items(aborted_items: list[tuple[Any, Any, str | None]]) -> None:
@@ -243,15 +248,19 @@ def start_event_workers(
     dead_letter_notify_fn: Callable[[Any, str, str], None] | None = None,
 ) -> None:
     """Start or verify sharded background worker threads for FunPay event dispatch."""
+    if dead_letter_notify_fn is not None:
+        _WORKER_CALLBACKS["dead_letter_notify_fn"] = dead_letter_notify_fn
+    cached_notify_fn = _WORKER_CALLBACKS["dead_letter_notify_fn"]
+
     def _record_failure(event_key: str, error_text: str) -> str:
-        return _record_inbox_failure(event_key, error_text, notify_fn=dead_letter_notify_fn)
+        return _record_inbox_failure(event_key, error_text, notify_fn=cached_notify_fn)
 
     _start_event_workers_impl(
         worker_count=_EVENT_WORKER_COUNT,
         queue_maxsize=_EVENT_SHARD_QUEUE_MAXSIZE,
         critical_overflow=_EVENT_CRITICAL_OVERFLOW_MAXSIZE,
         dispatch_fn=_worker_dispatch,
-        record_failure_fn=_record_failure if dead_letter_notify_fn is not None else _worker_record_failure,
+        record_failure_fn=_record_failure if cached_notify_fn is not None else _worker_record_failure,
     )
 
 

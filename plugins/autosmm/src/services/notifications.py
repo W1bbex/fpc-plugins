@@ -21,17 +21,43 @@ from ..core.panel_errors import (
     validate_api_key_for_action,
 )
 from ..core.panel_http import panel_api_json
-from ..models import get_effective_funpay_status, optional_float, safe_float, safe_int
+from ..models import get_effective_funpay_status, is_order_refundedish, optional_float, safe_int
 from ..storage import db_order_claims, db_orders
 from ..storage.defaults import DEFAULT_AFTER_COMPLETED_TEMPLATE
 from ..storage.storage import get_order_data, load_config, update_order_fields
 from .analytics import update_order_charge_and_net
 from .currency import compute_order_profit_rub, convert_to_rub, normalize_currency_code
-from .tg_delivery import build_order_url_markup, send_tg_notification
+from .tg_delivery import build_order_url_markup, send_tg_notification, send_tg_notification_result
 
 _build_order_url_markup = build_order_url_markup
 
 logger = logging.getLogger("FPC.autosmm")
+
+
+def _has_tg_bot(state: rt.AppState, cardinal: Any = None) -> bool:
+    return bool(state.bot or getattr(getattr(cardinal or state.cardinal_instance, "telegram", None), "bot", None))
+
+
+def send_admin_order_alert_result(
+    order_id_funpay: str,
+    reason: str,
+    action: str,
+    title: str = "⚠️ Заказ требует ручной проверки",
+    bot_action: str | None = None,
+    *,
+    cardinal: Any = None,
+) -> tuple[bool, bool]:
+    """Send a manual-intervention alert and return `(sent, is_permanent_failure)`."""
+    notification_chat_id = load_config().get("notification_chat_id")
+    if not notification_chat_id:
+        return False, False
+    action_note = bot_action if bot_action is not None else "автоматическая обработка завершена без дополнительных действий"
+    alert_text = (
+        f"{title}\nЗаказ: #{order_id_funpay}\nПричина: {reason}\n"
+        f"Что сделал бот: {action_note}\nДействие: {action}\n"
+        f"Ссылка: https://funpay.com/orders/{order_id_funpay}/"
+    )
+    return send_tg_notification_result(notification_chat_id, alert_text, cardinal=cardinal)
 
 
 def send_admin_order_alert(
@@ -42,59 +68,36 @@ def send_admin_order_alert(
     bot_action: str | None = None,
 ) -> bool:
     """Send a manual-intervention alert for an order to the configured admin chat."""
-    cfg = load_config()
-    notification_chat_id = cfg.get("notification_chat_id")
-    if not notification_chat_id:
-        return False
-
-    if bot_action is None:
-        bot_action = "автоматическая обработка завершена без дополнительных действий"
-
-    alert_text = (
-        f"{title}\n"
-        f"Заказ: #{order_id_funpay}\n"
-        f"Причина: {reason}\n"
-        f"Что сделал бот: {bot_action}\n"
-        f"Действие: {action}\n"
-        f"Ссылка: https://funpay.com/orders/{order_id_funpay}/"
-    )
-
-    return send_tg_notification(notification_chat_id, alert_text)
+    return send_admin_order_alert_result(order_id_funpay, reason, action, title, bot_action)[0]
 
 
 def send_manual_check_alert_once(
     order_record: dict[str, Any],
     reason: str = "не удалось подтвердить состояние заказа",
     *,
+    cardinal: Any = None,
     state: rt.AppState | None = None,
 ) -> None:
     """Emit at most one manual-check alert per order record."""
     if not order_record or order_record.get("manual_check_alert_sent", False):
         return
-
     target_state = state if state is not None else rt.STATE
     cfg = load_config()
-    if not cfg.get("notification_chat_id") or target_state.bot is None:
+    if not cfg.get("notification_chat_id") or not _has_tg_bot(target_state, cardinal):
         return
-
     order_id_funpay = str(order_record.get("order_id") or "").strip()
     if not order_id_funpay:
         return
-
     claimed, snapshot = db_order_claims.claim_manual_check_alert(order_id_funpay)
     if not claimed:
         if snapshot is not None:
             order_record["manual_check_alert_sent"] = bool(snapshot.get("manual_check_alert_sent", True))
         return
-
-    sent = send_admin_order_alert(
-        order_id_funpay=order_id_funpay,
-        reason=reason,
-        bot_action="автоматическая обработка остановлена",
-        action="проверьте заказ вручную",
-        title="⚠️ Заказ требует ручной проверки",
+    sent, permanent = send_admin_order_alert_result(
+        order_id_funpay=order_id_funpay, reason=reason, bot_action="автоматическая обработка остановлена",
+        action="проверьте заказ вручную", title="⚠️ Заказ требует ручной проверки", cardinal=cardinal,
     )
-    if sent:
+    if sent or permanent:
         order_record["manual_check_alert_sent"] = True
     elif claimed:
         update_order_fields(order_id_funpay, manual_check_alert_sent=False)
@@ -111,85 +114,70 @@ def _format_alert_money(value: Any) -> str:
     return f"{num:.2f}".rstrip("0").rstrip(".")
 
 
+def _resolve_charge_currency(status_data: dict[str, Any], service_number: int, stored_order: dict[str, Any]) -> str:
+    raw_currency = status_data.get("currency")
+    if raw_currency not in (None, ""):
+        return normalize_currency_code(raw_currency)
+    panel_currency = get_cached_service_balance(service_number).get("currency")
+    return normalize_currency_code(panel_currency if panel_currency not in (None, "") else (stored_order.get("currency") or "RUB"))
+
+
 def _fetch_start_notification_charge(
-    order_id_funpay: str,
-    panel_order_id: int,
-    api_url: str,
-    api_key: str,
-    lot_price: float,
-    service_number: int | None,
+    order_id_funpay: str, panel_order_id: int, api_url: str, api_key: str,
+    lot_price: float, service_number: int | None,
 ) -> tuple[float | None, str | None, float | None, float | None, float | None]:
     """Query the panel status once after order start to persist charge and RUB profit."""
+    empty: tuple[float | None, str | None, float | None, float | None, float | None] = (None, None, None, None, None)
     if service_number is None:
-        return None, None, None, None, None
+        return empty
+    stored_order = get_order_data(order_id_funpay) or {}
+    if is_order_refundedish(stored_order):
+        return empty
     try:
         invalid_key_payload = validate_api_key_for_action(service_number, "status", api_key)
         if invalid_key_payload:
             rt.logger.warning(
-                f"{rt.LOGGER_PREFIX} Skipping action=status for order start notification "
-                f"#{order_id_funpay}: {invalid_key_payload['detail']}"
+                f"{rt.LOGGER_PREFIX} Skipping action=status for order start notification #{order_id_funpay}: {invalid_key_payload['detail']}"
             )
-            return None, None, None, None, None
+            return empty
+        from ..core.order_status_apply import next_order_status_seq
 
-        _status_resp, status_data, _raw_text, invalid_json = panel_api_json(
-            api_url,
-            {"key": api_key, "action": "status", "order": panel_order_id},
-            timeout=10,
+        req_seq = next_order_status_seq()
+        status_resp, status_data, _raw_text, invalid_json = panel_api_json(
+            api_url, {"key": api_key, "action": "status", "order": panel_order_id}, timeout=10,
         )
+        http_status = getattr(status_resp, "status_code", None)
+        if isinstance(http_status, int) and not 200 <= http_status < 300:
+            rt.logger.warning(f"START NOTIFICATION CHARGE HTTP {http_status}: order=#{order_id_funpay}, panel_order_id={panel_order_id}")
+            return empty
         if invalid_json or not isinstance(status_data, dict):
             raise ValueError("панель не вернула JSON статуса")
         if status_data.get("error") or status_data.get("charge") in (None, ""):
             rt.logger.warning(
-                f"START NOTIFICATION CHARGE UNAVAILABLE: order=#{order_id_funpay}, "
-                f"panel_order_id={panel_order_id}, error={status_data.get('error')}"
+                f"START NOTIFICATION CHARGE UNAVAILABLE: order=#{order_id_funpay}, panel_order_id={panel_order_id}, error={status_data.get('error')}"
             )
-            return None, None, None, None, None
-
+            return empty
         charge = optional_float(status_data.get("charge"))
         if charge is None:
             rt.logger.warning(
-                f"START NOTIFICATION CHARGE UNAVAILABLE: order=#{order_id_funpay}, "
-                f"panel_order_id={panel_order_id}, raw_charge={status_data.get('charge')!r}"
+                f"START NOTIFICATION CHARGE UNAVAILABLE: order=#{order_id_funpay}, panel_order_id={panel_order_id}, raw_charge={status_data.get('charge')!r}"
             )
-            return None, None, None, None, None
-        raw_currency = status_data.get("currency")
-        if raw_currency not in (None, ""):
-            currency = normalize_currency_code(raw_currency)
-        else:
-            srv_num = int(service_number) if service_number is not None else 1
-            srv_balance = get_cached_service_balance(srv_num)
-            panel_currency = srv_balance.get("currency")
-            if panel_currency not in (None, ""):
-                currency = normalize_currency_code(panel_currency)
-            else:
-                stored_order = get_order_data(order_id_funpay) or {}
-                currency = normalize_currency_code(stored_order.get("currency") or "RUB")
-        sale_currency = (get_order_data(order_id_funpay) or {}).get("sale_currency")
-        fx_info = compute_order_profit_rub(lot_price, charge, currency, sale_currency=sale_currency)
+            return empty
+        currency = _resolve_charge_currency(status_data, int(service_number), stored_order)
+        fx_info = compute_order_profit_rub(lot_price, charge, currency, sale_currency=stored_order.get("sale_currency"))
         try:
             update_order_charge_and_net(
-                order_id_funpay,
-                fx_info["spent"],
-                currency=fx_info["currency"],
-                net_profit=fx_info["net_profit"],
-                spent_rub=fx_info["spent_rub"],
-                fx_rate_to_rub=fx_info["fx_rate_to_rub"],
+                order_id_funpay, fx_info["spent"], currency=fx_info["currency"], net_profit=fx_info["net_profit"],
+                spent_rub=fx_info["spent_rub"], fx_rate_to_rub=fx_info["fx_rate_to_rub"], request_seq=req_seq,
             )
         except (sqlite3.Error, OSError, ValueError, TypeError):
             rt.logger.exception(f"Failed to save charge/chistota for order #{order_id_funpay}")
-        return (
-            fx_info["spent"],
-            fx_info["currency"],
-            fx_info["spent_rub"],
-            fx_info["fx_rate_to_rub"],
-            fx_info["net_profit"],
-        )
+        return fx_info["spent"], fx_info["currency"], fx_info["spent_rub"], fx_info["fx_rate_to_rub"], fx_info["net_profit"]
     except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
         rt.logger.error(
-            f"Error fetching action=status data for order start notification #{order_id_funpay}: "
-            f"{sanitize_secret_text(exc, api_key)}"
+            f"Error fetching action=status data for order start notification #{order_id_funpay}: {sanitize_secret_text(exc, api_key)}"
         )
-        return None, None, None, None, None
+        return empty
 
 
 def _format_money_lines(
@@ -309,10 +297,13 @@ def send_order_started_notification(
 
     try:
         stored_order = get_order_data(order_id_funpay) or {}
-        stored_spent = stored_order.get("spent")
-        resolved_charge = charge if charge is not None else (
-            safe_float(stored_spent, 0.0) if stored_spent not in (None, "") and safe_float(stored_spent, 0.0) > 0 else None
+        stored_spent_val = optional_float(stored_order.get("spent"))
+        has_stored_charge = stored_spent_val is not None and (
+            stored_spent_val > 0
+            or stored_order.get("charge_known") is True
+            or optional_float(stored_order.get("spent_rub")) is not None
         )
+        resolved_charge = charge if charge is not None else (stored_spent_val if has_stored_charge else None)
         order_url = f"https://funpay.com/orders/{order_id_funpay}/"
         notification_text = _format_order_started_text(
             title=title, info_title=info_title, order_id_funpay=order_id_funpay,
@@ -407,13 +398,14 @@ def send_lot_match_manual_alert(
     description: Any,
     resolve_result: dict[str, Any],
     *,
+    cardinal: Any = None,
     state: rt.AppState | None = None,
 ) -> bool:
     """Alert admin chat when incoming order description matches zero or multiple lots."""
     target_state = state if state is not None else rt.STATE
     cfg = load_config()
     notification_chat_id = cfg.get("notification_chat_id")
-    if not notification_chat_id or target_state.bot is None:
+    if not notification_chat_id or not _has_tg_bot(target_state, cardinal):
         return False
 
     error_code = str(resolve_result.get("error") or "unknown")
@@ -451,7 +443,7 @@ def send_lot_match_manual_alert(
             "проверьте привязки лотов вручную.",
         ]
 
-    return bool(send_tg_notification(notification_chat_id, "\n".join(lines)))
+    return bool(send_tg_notification(notification_chat_id, "\n".join(lines), cardinal=cardinal))
 
 
 def send_transport_error_after_add_alert(

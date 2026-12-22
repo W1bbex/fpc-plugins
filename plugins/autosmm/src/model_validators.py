@@ -155,22 +155,28 @@ def is_plausible_allowed_domain(domain_value: Any) -> bool:
     return True
 
 
+def _resolve_total_quantity(rec: Mapping[str, Any]) -> int:
+    fallback_total: int | None = None
+    for key in ("total_quantity", "quantity", "real_amount", "order_amount"):
+        parsed = coerce_safe_int(rec.get(key))
+        if parsed is None:
+            continue
+        if parsed > 0:
+            return parsed
+        if fallback_total is None:
+            fallback_total = parsed
+    return fallback_total if fallback_total is not None else 0
+
+
 def extract_progress_values(order_record: Mapping[str, Any] | None) -> dict[str, int]:
     """Compute consistent total/done/left/progress_percent counters for an order."""
     rec = order_record or {}
-    total: int | None = None
-    for key in ("total_quantity", "quantity", "real_amount", "order_amount"):
-        parsed = coerce_safe_int(rec.get(key))
-        if parsed is not None:
-            total = parsed
-            break
-    if total is None:
-        total = 0
+    total = _resolve_total_quantity(rec)
     done = coerce_safe_int(rec.get("done_quantity"))
     left = coerce_safe_int(rec.get("left_quantity"))
     if left is None:
         left = coerce_safe_int(rec.get("remains"))
-    if done is None and total > 0 and left is not None:
+    if total > 0 and left is not None and (done is None or (done == 0 and left < total)):
         done = max(0, total - max(0, left))
     if left is None and total > 0 and done is not None:
         left = max(0, total - max(0, done))

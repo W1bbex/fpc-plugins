@@ -746,3 +746,52 @@ class FunPayBatchAndNewOrderTests:
         assert call_order == ["resolve_target"]
         assert lock_held_during_resolve == [False]
 
+    def test_system_message_without_chat_id_shards_by_order_id(self):
+        sys_msg = _NewMessageEvent(
+            SimpleNamespace(author="FunPay", author_id=0, chat_id=None, text="Покупатель вернул деньги по заказу #AB12CD34.")
+        )
+        assert funpay_events._resolve_event_shard_key(sys_msg) == "order:AB12CD34"
+
+    def test_new_order_intake_strips_hash_and_skips_refunded_full_order(self):
+        from src.core import funpay_order_intake
+
+        refunded_full = SimpleNamespace(status="REFUNDED", chat_id=919, buyer_id=42, buyer_username="buyer")
+        cardinal = SimpleNamespace(
+            account=SimpleNamespace(get_order=mock.MagicMock(return_value=refunded_full)),
+            send_message=mock.MagicMock(),
+        )
+        order_obj = SimpleNamespace(
+            id="#FP-REF-FULL",
+            description="AutoSMM Lot",
+            price=100.0,
+            amount=1,
+            buyer_id=None,
+            buyer_username="",
+            chat_id=None,
+            status="PAID",
+        )
+        with (
+            mock.patch.object(
+                funpay_order_intake,
+                "resolve_lot_by_description",
+                return_value={"ok": True, "service_id": 10, "real_amount": 100, "service_number": 1, "lot_key": "l1"},
+            ),
+            mock.patch.object(funpay_order_intake, "load_config", return_value={}),
+            mock.patch.object(funpay_order_intake, "_persist_and_notify_matched_order") as persist_mock,
+        ):
+            funpay_events._handle_new_order_event(cardinal, _NewOrderEvent(order_obj))
+        cardinal.account.get_order.assert_called_once_with("#FP-REF-FULL")
+        persist_mock.assert_not_called()
+        cardinal.send_message.assert_not_called()
+
+        # Leading '#' is stripped when persisting matched order
+        with (
+            mock.patch.object(funpay_order_intake, "get_order_data", return_value=None) as get_mock,
+            mock.patch.object(funpay_order_intake, "upsert_buyer_flow_order_record", return_value=False) as upsert_mock,
+        ):
+            funpay_order_intake._persist_and_notify_matched_order(
+                cardinal, {}, order_obj, 919, 42, "buyer", {"service_id": 10, "real_amount": 100, "service_number": 1}
+            )
+        get_mock.assert_called_once_with("FP-REF-FULL")
+        assert upsert_mock.call_args.kwargs["order_id_funpay"] == "FP-REF-FULL"
+

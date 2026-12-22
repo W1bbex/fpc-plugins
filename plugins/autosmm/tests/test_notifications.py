@@ -25,8 +25,8 @@ def test_send_admin_order_alert_and_format_money(tmp_path, monkeypatch: pytest.M
     monkeypatch.setattr(notifications, "load_config", lambda: {"notification_chat_id": 123})
     monkeypatch.setattr(
         notifications,
-        "send_tg_notification",
-        lambda cid, txt, **kw: sent.append((cid, txt)) or True,
+        "send_tg_notification_result",
+        lambda cid, txt, **kw: sent.append((cid, txt)) or (True, False),
     )
     assert notifications.send_admin_order_alert("ORD1", "fail", "manual") is True
     assert len(sent) == 1
@@ -62,21 +62,69 @@ def test_send_manual_check_alert_once_claims_and_releases_on_send_failure(
         service_number=1,
     )
     order_rec = {"order_id": "ALERT1"}
-    with mock.patch.object(notifications, "send_admin_order_alert", return_value=False):
+    with mock.patch.object(notifications, "send_admin_order_alert_result", return_value=(False, False)):
         notifications.send_manual_check_alert_once(order_rec)
     assert not order_rec.get("manual_check_alert_sent")
     assert not db_orders.get_order("ALERT1")["manual_check_alert_sent"]
 
-    with mock.patch.object(notifications, "send_admin_order_alert", return_value=True):
+    # Permanent Telegram failure (e.g., chat not found / blocked) keeps flag set to avoid retry loops.
+    with mock.patch.object(notifications, "send_admin_order_alert_result", return_value=(False, True)):
         notifications.send_manual_check_alert_once(order_rec)
     assert order_rec["manual_check_alert_sent"] is True
+    assert db_orders.get_order("ALERT1")["manual_check_alert_sent"] is True
 
-    # Already claimed in DB: subsequent call updates caller dict without resending
-    second_copy = {"order_id": "ALERT1"}
-    with mock.patch.object(notifications, "send_admin_order_alert") as spy:
+    # Fresh record: successful send sets flag and subsequent calls do not resend.
+    db_orders.upsert_order(
+        chat_id=1,
+        order_id="ALERT2",
+        panel_order_id=10,
+        status="unknown",
+        chistota=0.0,
+        customer_url="https://example.com",
+        quantity=10,
+        service_number=1,
+    )
+    order_rec2 = {"order_id": "ALERT2"}
+    with mock.patch.object(notifications, "send_admin_order_alert_result", return_value=(True, False)):
+        notifications.send_manual_check_alert_once(order_rec2)
+    assert order_rec2["manual_check_alert_sent"] is True
+
+    second_copy = {"order_id": "ALERT2"}
+    with mock.patch.object(notifications, "send_admin_order_alert_result") as spy:
         notifications.send_manual_check_alert_once(second_copy)
         spy.assert_not_called()
     assert second_copy["manual_check_alert_sent"] is True
+
+
+def test_tg_delivery_truncates_plain_and_html_to_4096_and_classifies_permanent_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.services import tg_delivery
+
+    long_plain = "A" * 5000
+    clamped_plain = tg_delivery.truncate_telegram_message(long_plain)
+    assert len(clamped_plain) <= 4096
+    assert clamped_plain.endswith("…")
+
+    long_html = "<b>" + ("&amp;" * 900) + "</b>"
+    clamped_html = tg_delivery.truncate_telegram_message(long_html, parse_mode="HTML")
+    assert len(clamped_html) <= 4096
+    assert clamped_html.endswith("</b>")
+    assert not clamped_html.endswith("&amp")
+
+    sent_texts: list[str] = []
+    fake_bot = SimpleNamespace(send_message=lambda _cid, txt, **_kw: sent_texts.append(txt))
+    monkeypatch.setattr(rt.STATE, "bot", fake_bot)
+    assert tg_delivery.send_tg_notification_result(123, long_plain) == (True, False)
+    assert len(sent_texts[0]) <= 4096
+
+    def _raise_bad_request(_cid, _txt, **_kw):
+        err = RuntimeError("Bad Request: chat not found")
+        err.error_code = 400  # type: ignore[attr-defined]
+        raise err
+
+    monkeypatch.setattr(rt.STATE, "bot", SimpleNamespace(send_message=_raise_bad_request))
+    assert tg_delivery.send_tg_notification_result(123, "hi") == (False, True)
 
 
 def test_fetch_start_notification_charge_handles_edge_and_error_paths(
@@ -255,7 +303,56 @@ def test_send_completion_notification_if_needed_covers_skip_missing_chat_and_sen
     assert rec["completed_notification_sent"] is False
     assert rec["completion_notify_state"] == "pending"
 
-    # Second call when already claimed skips cleanly
+    # Claimed record when already claimed skips cleanly
     claimed, _snap = db_order_claims.claim_completion_notification("C_FAIL")
     assert claimed is True
     assert notifications.send_completion_notification_if_needed(SimpleNamespace(), {"order_id": "C_FAIL", "status": "completed"}) is False
+
+
+def test_start_charge_rejects_http_error_and_refunded_order_and_passes_req_seq(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty = (None, None, None, None, None)
+    monkeypatch.setattr(notifications, "validate_api_key_for_action", lambda *_a: None)
+    monkeypatch.setattr(notifications, "get_order_data", lambda _oid: {"funpay_status": "refunded"})
+    with mock.patch.object(notifications, "panel_api_json") as api_mock:
+        assert notifications._fetch_start_notification_charge("R1", 1, "https://p.example", "k", 10.0, 1) == empty
+        api_mock.assert_not_called()
+
+    monkeypatch.setattr(notifications, "get_order_data", lambda _oid: {"sale_currency": "RUB"})
+    monkeypatch.setattr(
+        notifications, "panel_api_json",
+        lambda *_a, **_kw: (SimpleNamespace(status_code=500), {"charge": "2.0", "currency": "RUB"}, "", False),
+    )
+    assert notifications._fetch_start_notification_charge("R2", 1, "https://p.example", "k", 10.0, 1) == empty
+
+    captured_kw: dict = {}
+    monkeypatch.setattr(
+        notifications, "panel_api_json",
+        lambda *_a, **_kw: (SimpleNamespace(status_code=200), {"charge": "0", "currency": "RUB"}, "", False),
+    )
+    monkeypatch.setattr(
+        notifications, "update_order_charge_and_net",
+        lambda *_a, **kw: captured_kw.update(kw),
+    )
+    res = notifications._fetch_start_notification_charge("R3", 1, "https://p.example", "k", 10.0, 1)
+    assert res[0] == 0.0
+    assert isinstance(captured_kw.get("request_seq"), int) and captured_kw["request_seq"] > 0
+
+
+def test_manual_and_lot_match_alerts_use_cardinal_telegram_bot_fallback(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = str(tmp_path / "fallback_bot.db")
+    db.init_db(db_path)
+    monkeypatch.setattr(rt.PATHS, "db_path", db_path)
+    monkeypatch.setattr(rt.STATE, "bot", None)
+    monkeypatch.setattr(notifications, "load_config", lambda: {"notification_chat_id": 77})
+    sent = []
+    fake_bot = SimpleNamespace(send_message=lambda cid, txt, **_kw: sent.append((cid, txt)))
+    fake_cardinal = SimpleNamespace(telegram=SimpleNamespace(bot=fake_bot))
+    db_orders.upsert_order(1, "FALLBACK1", 10, "unknown", 0.0, "https://x", 1, 1)
+    notifications.send_manual_check_alert_once({"order_id": "FALLBACK1"}, "err", cardinal=fake_cardinal)
+    assert len(sent) == 1
+    assert notifications.send_lot_match_manual_alert("O1", "desc", {"error": "not_found"}, cardinal=fake_cardinal) is True
+    assert len(sent) == 2

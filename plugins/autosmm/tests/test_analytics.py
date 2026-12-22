@@ -338,3 +338,12 @@ class AnalyticsPeriodAndFxTests:
         assert saved_batches[0][0]["currency"] == "USD"
         assert saved_batches[0][0]["chistota"] == 40.0
 
+    def test_apply_charge_and_net_rejects_non_finite_net_profit(self):
+        from src.services import analytics_charges
+
+        order = {"order_id": "FP-NAN", "summa": 100.0, "chistota": 50.0}
+        analytics_charges.apply_charge_and_net(order, 10.0, "RUB", float("nan"))
+        assert order["chistota"] == 50.0
+        analytics_charges.apply_charge_and_net(order, 10.0, "RUB", float("inf"))
+        assert order["chistota"] == 50.0
+

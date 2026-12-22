@@ -220,9 +220,18 @@ def _can_buyer_refund_pre_panel(
 
     funpay_status = _normalize_funpay_status(result.get("funpay_status"))
     if funpay_status:
-        fields: dict[str, Any] = {"funpay_status": funpay_status, "funpay_status_checked_at": rt.now_str()}
+        checked_at = rt.now_str()
+        fields: dict[str, Any] = {"funpay_status": funpay_status, "funpay_status_checked_at": checked_at}
         if funpay_status in ("refunded", "partially_refunded"):
-            fields.update({"buyer_flow_state": BUYER_STATE_REFUNDED, "saved_link": None, "updated_at": rt.now_str()})
+            fields.update(
+                {
+                    "buyer_flow_state": BUYER_STATE_REFUNDED,
+                    "saved_link": None,
+                    "refund_detected_at": checked_at,
+                    "refund_source": "buyer_cancel_check",
+                    "updated_at": checked_at,
+                }
+            )
             with target_state.context_lock:
                 target_state.waiting_for_link.pop(order_id, None)
         with ORDERS_LOCK:
@@ -340,8 +349,17 @@ def handle_buyer_cancel_command(
     ):
         return True
 
+    fresh_record = get_order_data(order_id) or fresh_record
+    if _is_order_refundedish(fresh_record):
+        apply_refund_gate(c, fresh_record, notify_chat_id=chat_id, force_check=False)
+        return True
+
     state = get_buyer_flow_state(fresh_record)
-    if has_panel_order(fresh_record) or state in (BUYER_STATE_PANEL_CREATED, BUYER_STATE_COMPLETED, BUYER_STATE_FAILED):
+    if (
+        has_panel_order(fresh_record)
+        or bool(fresh_record.get("panel_add_submitted"))
+        or state in (BUYER_STATE_PANEL_CREATED, BUYER_STATE_COMPLETED, BUYER_STATE_FAILED)
+    ):
         send_buyer_message(c, chat_id, "Заказ уже передан в работу.\nАвтоматическая отмена недоступна.")
         return True
     if not allow_buyer_cancel:
@@ -354,7 +372,7 @@ def handle_buyer_cancel_command(
             )
         return True
 
-    can_refund, fresh_order = _can_buyer_refund_pre_panel(c, fresh_record, buyer_id, chat_id)
+    can_refund, fresh_order = _can_buyer_refund_pre_panel(c, fresh_record, buyer_id, chat_id, app_state=target_state)
     if not can_refund:
         _notify_cannot_buyer_refund(c, fresh_order, chat_id)
         return True

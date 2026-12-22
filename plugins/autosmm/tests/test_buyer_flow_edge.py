@@ -205,7 +205,8 @@ class BuyerFlowEdgeTests:
                     None,
                 )
                 row1 = db_orders.get_order("FP-CHIST-1")
-                assert row1["chistota"] == pytest.approx(120.0, abs=1e-7)
+                assert row1["summa"] == pytest.approx(120.0, abs=1e-7)
+                assert row1["chistota"] == pytest.approx(0.0, abs=1e-7)
                 assert row1["panel_order_id"] == 901
 
                 db_orders.upsert_order(
@@ -608,6 +609,7 @@ class BuyerFlowEdgeTests:
             send_message=lambda cid, text: sent_buyer.append((cid, text)),
         )
         from src.core import buyer_info_commands
+        buyer_info_commands.reset_buyer_command_cooldowns()
 
         stubs = self._build_fake_funpay_modules() if "FunPayAPI" not in sys.modules else {}
         orig_events_mod = sys.modules.pop("src.core.funpay_events", None)

@@ -10,6 +10,9 @@ from enum import Enum
 from typing import Any
 
 from .model_validators import (
+    coerce_safe_int as _coerce_safe_int,
+)
+from .model_validators import (
     extract_progress_values as extract_progress_values,
 )
 from .model_validators import (
@@ -64,20 +67,7 @@ _FUNPAY_STATUS_ALIASES = {
 
 def safe_int(value: Any) -> int | None:
     """Parse an integer while rejecting booleans and malformed values."""
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return int(text)
-    except ValueError:
-        try:
-            return int(float(text))
-        except (ValueError, OverflowError):
-            return None
+    return _coerce_safe_int(value)
 
 
 def normalize_chat_id(value: Any) -> Any:
@@ -232,6 +222,14 @@ class OrderRecord:
     panel_refund_cancel_attempted_at: str | None = None
     panel_refund_cancel_result: str | None = None
     last_prompt_ts: str | None = None
+    panel_uid: str | None = None
+    panel_add_submitted: bool | None = None
+    panel_add_attempted_at: str | None = None
+    panel_add_service_number: int | None = None
+    candidate_panel_order_id: int | None = None
+    lot_key: str | None = None
+    sale_currency: str | None = None
+    status_applied_seq: int | None = None
     created_at: int = 0
     updated_at: str | None = None
     date: str | None = None
@@ -293,6 +291,16 @@ class OrderRecord:
             panel_refund_cancel_attempted_at=raw.get("panel_refund_cancel_attempted_at"),
             panel_refund_cancel_result=raw.get("panel_refund_cancel_result"),
             last_prompt_ts=raw.get("last_prompt_ts"),
+            panel_uid=raw.get("panel_uid"),
+            panel_add_submitted=(
+                None if raw.get("panel_add_submitted") is None else bool(raw.get("panel_add_submitted"))
+            ),
+            panel_add_attempted_at=raw.get("panel_add_attempted_at"),
+            panel_add_service_number=safe_int(raw.get("panel_add_service_number")),
+            candidate_panel_order_id=safe_int(raw.get("candidate_panel_order_id")),
+            lot_key=raw.get("lot_key"),
+            sale_currency=raw.get("sale_currency"),
+            status_applied_seq=safe_int(raw.get("status_applied_seq")),
             created_at=safe_int(raw.get("created_at")) or 0,
             updated_at=raw.get("updated_at"),
             date=raw.get("date") or raw.get("date_str"),

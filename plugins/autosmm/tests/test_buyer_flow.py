@@ -204,7 +204,9 @@ class BuyerFlowTests:
                     time.sleep(0.01)
                 mock_alert.assert_called_once()
                 assert (mock_alert.call_args.kwargs["service_number"]) == (2)
-                assert (mock_buyer_msg.call_args.args[2]) == (buyer_messages.BUYER_ADD_TRANSPORT_MANUAL_TEXT)
+                assert (mock_buyer_msg.call_args.args[2]) == (
+                    buyer_messages.BUYER_ADD_TRANSPORT_MANUAL_UNNOTIFIED_TEXT
+                )
 
     def test_persist_failure_after_add_blocks_duplicate_reconfirm_and_concurrency(self):
         with tempfile.TemporaryDirectory() as tmp:

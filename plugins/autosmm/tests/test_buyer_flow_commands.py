@@ -346,10 +346,13 @@ class BuyerFlowEdgeTests:
                 )
                 order_rec = storage.get_order_data("FP-NOCONF")
                 fake_c = SimpleNamespace(send_message=mock.MagicMock())
+                def _fake_claim_noconf(*_args, **_kwargs):
+                    storage.update_order_fields("FP-NOCONF", panel_add_submitted=1)
+
                 with (
                     mock.patch.object(buyer_flow, "apply_refund_gate", return_value=False),
                     mock.patch.object(buyer_flow, "load_config", return_value={"confirm_link": False}),
-                    mock.patch.object(buyer_flow, "process_link_without_confirmation") as submit_mock,
+                    mock.patch.object(buyer_flow, "process_link_without_confirmation", side_effect=_fake_claim_noconf) as submit_mock,
                     mock.patch.object(buyer_flow, "clear_selected_order_for_buyer") as clear_mock,
                 ):
                     handled = buyer_flow._handle_waiting_link_message(
@@ -426,15 +429,72 @@ class BuyerFlowEdgeTests:
 
                 # "+" with saved link submits order
                 storage.update_order_fields("FP-CONF1", buyer_flow_state=engine.BUYER_STATE_WAITING_CONFIRM, saved_link="https://t.me/final")
+                def _fake_claim_conf(*_args, **_kwargs):
+                    storage.update_order_fields("FP-CONF1", panel_add_submitted=1)
+
                 with (
                     mock.patch.object(buyer_flow, "apply_refund_gate", return_value=False),
-                    mock.patch.object(buyer_flow, "process_link_without_confirmation") as submit_mock,
+                    mock.patch.object(buyer_flow, "process_link_without_confirmation", side_effect=_fake_claim_conf) as submit_mock,
                     mock.patch.object(buyer_flow, "clear_selected_order_for_buyer") as clear_mock,
                 ):
                     assert buyer_flow._handle_waiting_confirm_message(fake_c, storage.get_order_data("FP-CONF1"), "+", 202, 102)
                 submit_mock.assert_called_once()
                 assert submit_mock.call_args.args[1]["link"] == "https://t.me/final"
-                clear_mock.assert_called_once_with(202, 102)
+                clear_mock.assert_called_once_with(202, 102, app_state=rt.STATE)
+
+    def test_waiting_confirm_bare_word_does_not_overwrite_saved_url_and_paused_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "autosmm.db"
+            with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                storage.save_orders_data(
+                    [
+                        {
+                            "order_id": "FP-KEEPURL",
+                            "chat_id": 103,
+                            "buyer_id": 203,
+                            "buyer_flow_state": engine.BUYER_STATE_WAITING_CONFIRM,
+                            "saved_link": "https://t.me/original_channel",
+                            "funpay_status": "open",
+                        }
+                    ]
+                )
+                order_rec = storage.get_order_data("FP-KEEPURL")
+                fake_c = SimpleNamespace(send_message=mock.MagicMock())
+                with (
+                    mock.patch.object(buyer_flow, "_maybe_send_confirm_reminder", return_value=True) as rem_mock,
+                    mock.patch.object(buyer_flow, "_replace_waiting_link") as rep_mock,
+                ):
+                    assert buyer_flow._handle_waiting_confirm_message(fake_c, order_rec, "customword", 203, 103)
+                rep_mock.assert_not_called()
+                rem_mock.assert_called_once()
+                assert storage.get_order_data("FP-KEEPURL")["saved_link"] == "https://t.me/original_channel"
+
+                # Early return from process_link_without_confirmation keeps selected order
+                custom_state = rt.AppState(running=True)
+                custom_state.buyer_order_selection["buyer:203"] = "FP-KEEPURL"
+                with (
+                    mock.patch.object(buyer_flow, "apply_refund_gate", return_value=False),
+                    mock.patch.object(buyer_flow, "process_link_without_confirmation"),
+                ):
+                    assert buyer_flow._handle_waiting_confirm_message(
+                        fake_c, order_rec, "+", 203, 103, app_state=custom_state
+                    )
+                assert custom_state.buyer_order_selection.get("buyer:203") == "FP-KEEPURL"
+
+        # Non-paused orders do not trigger apply_refund_gate or block message in _try_resume_paused_order_for_link
+        for non_paused_state in (engine.BUYER_STATE_PANEL_CREATED, engine.BUYER_STATE_FAILED):
+            non_paused = {"order_id": "FP-NP", "buyer_flow_state": non_paused_state}
+            with (
+                mock.patch.object(buyer_flow, "get_buyer_orders", return_value=[non_paused]),
+                mock.patch.object(buyer_flow, "apply_refund_gate") as gate_mock,
+                mock.patch.object(buyer_flow, "send_buyer_message") as send_mock,
+            ):
+                handled, cands = buyer_flow._try_resume_paused_order_for_link(
+                    SimpleNamespace(), "https://t.me/other", 1, 2, rt.AppState(running=True)
+                )
+            assert (handled, cands) == (False, [])
+            gate_mock.assert_not_called()
+            send_mock.assert_not_called()
 
     def test_buyer_flow_message_lists_multiple_waiting_candidates(self):
         cands = [{"order_id": "FP-1"}, {"order_id": "FP-2"}]

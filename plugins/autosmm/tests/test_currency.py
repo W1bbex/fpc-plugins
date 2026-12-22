@@ -223,15 +223,15 @@ class CurrencyTests:
 
             orig_claim = service._claim_or_join_refresh
 
-            def tracked_claim(mono_ts: float):
+            def _claim_wrap(mono_ts: float, requested_codes=()):
                 nonlocal joined_count
-                flight, is_leader = orig_claim(mono_ts)
+                flight, is_leader, seq = orig_claim(mono_ts, requested_codes)
                 if not is_leader and flight is not None:
                     with joined_lock:
                         joined_count += 1
                         if joined_count == 3:
                             all_followers_joined.set()
-                return flight, is_leader
+                return flight, is_leader, seq
 
             def fake_get(url, *args, **kwargs):
                 if "XML_daily" in str(url):
@@ -253,7 +253,7 @@ class CurrencyTests:
 
             with (
                 mock.patch.object(rt.PATHS, "db_path", db_path),
-                mock.patch.object(service, "_claim_or_join_refresh", side_effect=tracked_claim),
+                mock.patch.object(service, "_claim_or_join_refresh", side_effect=_claim_wrap),
             ):
                 threads = [threading.Thread(target=worker) for _ in range(4)]
                 try:
@@ -297,17 +297,8 @@ class CurrencyTests:
 
             service.reset_memory_cache()
             service._persisted_loader = probe_persisted_cache
-            quote = service.get_quote(
-                "USD",
-                allow_network=False,
-                now_ts=5000.0,
-                ttl_seconds=600,
-                config_loader=dict,
-            )
-            assert quote is not None
-            assert quote is not None
-            assert not quote.is_stale
-            assert quote.rate == Decimal("94.5")
+            quote = service.get_quote("USD", allow_network=False, now_ts=5000.0, ttl_seconds=600, config_loader=dict)
+            assert quote is not None and not quote.is_stale and quote.rate == Decimal("94.5")
             assert lock_observed_free == [True]
 
     def test_singleflight_leader_failure_unblocks_followers_and_arms_negative_cache(self):
@@ -328,15 +319,15 @@ class CurrencyTests:
 
             orig_claim = service._claim_or_join_refresh
 
-            def tracked_claim(mono_ts: float):
+            def _claim_wrap(mono_ts: float, requested_codes=()):
                 nonlocal joined_count
-                flight, is_leader = orig_claim(mono_ts)
+                flight, is_leader, seq = orig_claim(mono_ts, requested_codes)
                 if not is_leader and flight is not None:
                     with joined_lock:
                         joined_count += 1
                         if joined_count == 3:
                             all_followers_joined.set()
-                return flight, is_leader
+                return flight, is_leader, seq
 
             def failing_get(url, *args, **kwargs):
                 with fetch_lock:
@@ -357,7 +348,7 @@ class CurrencyTests:
 
             with (
                 mock.patch.object(rt.PATHS, "db_path", db_path),
-                mock.patch.object(service, "_claim_or_join_refresh", side_effect=tracked_claim),
+                mock.patch.object(service, "_claim_or_join_refresh", side_effect=_claim_wrap),
             ):
                 threads = [threading.Thread(target=worker) for _ in range(4)]
                 try:
@@ -599,61 +590,23 @@ class CurrencyTests:
         assert models.safe_float(float("-inf"), 7.0) == 7.0
 
         for zero_price in (0, 0.0, Decimal("0")):
-            calc_zero = currency.compute_order_profit_rub(
-                zero_price,
-                100,
-                "RUB",
-                allow_network=False,
-                config_loader=dict,
-            )
-            assert calc_zero["sale_price_known"]
-            assert calc_zero["revenue_rub"] == 0.0
-            assert calc_zero["net_profit"] == -100.0
+            calc_zero = currency.compute_order_profit_rub(zero_price, 100, "RUB", allow_network=False, config_loader=dict)
+            assert calc_zero["sale_price_known"] and calc_zero["revenue_rub"] == 0.0 and calc_zero["net_profit"] == -100.0
 
     def test_staleness_metadata_and_max_stale_age_bound(self):
         stale_service = fx_rates.FxRateService(
-            ttl_seconds=600,
-            max_stale_seconds=3600,
-            persisted_loader=lambda: {
-                "fetched_at": 1000.0,
-                "source": "cbr_json",
-                "rates": {"USD": "90.0", "RUB": "1"},
-            },
+            ttl_seconds=600, max_stale_seconds=3600,
+            persisted_loader=lambda: {"fetched_at": 1000.0, "source": "cbr_json", "rates": {"USD": "90.0", "RUB": "1"}},
         )
         stale_calc = currency.compute_order_profit_rub(
-            1000,
-            2,
-            "USD",
-            allow_network=False,
-            now_ts=2000.0,
-            config_loader=dict,
-            fx_service=stale_service,
+            1000, 2, "USD", allow_network=False, now_ts=2000.0, config_loader=dict, fx_service=stale_service,
         )
-        assert stale_calc["fx_is_stale"]
-        assert stale_calc["is_estimated"]
-        assert stale_calc["fx_fetched_at"] == 1000.0
-        assert stale_calc["net_profit"] == 820.0
-
+        assert stale_calc["fx_is_stale"] and stale_calc["is_estimated"] and stale_calc["fx_fetched_at"] == 1000.0 and stale_calc["net_profit"] == 820.0
         fresh_calc = currency.compute_order_profit_rub(
-            1000,
-            2,
-            "USD",
-            allow_network=False,
-            now_ts=1200.0,
-            config_loader=dict,
-            fx_service=stale_service,
+            1000, 2, "USD", allow_network=False, now_ts=1200.0, config_loader=dict, fx_service=stale_service,
         )
-        assert not fresh_calc["fx_is_stale"]
-        assert not fresh_calc["is_estimated"]
-        assert fresh_calc["fx_fetched_at"] == 1000.0
-
-        expired_quote = stale_service.get_quote(
-            "USD",
-            allow_network=False,
-            now_ts=5000.0,
-            config_loader=dict,
-        )
-        assert expired_quote is None
+        assert not fresh_calc["fx_is_stale"] and not fresh_calc["is_estimated"] and fresh_calc["fx_fetched_at"] == 1000.0
+        assert stale_service.get_quote("USD", allow_network=False, now_ts=5000.0, config_loader=dict) is None
 
     def test_decimal_precision_rounding_and_aggregation(self):
         service = fx_rates.FxRateService(
@@ -786,11 +739,30 @@ class CurrencyTests:
                 "rates": {"USD": "95.0", "RUB": "1"},
             },
         )
-        assert skewed_service.get_quote(
-                "USD",
-                allow_network=False,
-                now_ts=1000.0,
-                config_loader=dict,
-            ) is None
+        assert skewed_service.get_quote("USD", allow_network=False, now_ts=1000.0, config_loader=dict) is None
+
+    def test_missing_code_negative_cache_and_monotonic_persist_guard(self):
+        calls, mono = [0], [100.0]
+        saved: list[float] = []
+        def ok_get(*_a, **_kw):
+            calls[0] += 1
+            return _make_response(200, json_data={"Valute": {"USD": {"Nominal": 1, "Value": 90.0}}})
+        svc = fx_rates.FxRateService(
+            ttl_seconds=600, negative_cache_ttl=60.0, mono_clock=lambda: mono[0],
+            wall_clock=lambda: 1000.0 + mono[0], persisted_loader=dict,
+            persisted_saver=lambda ts, *_a, **_kw: saved.append(ts),
+        )
+        assert svc.get_quote("XYZ", http_get=ok_get, config_loader=dict) is None
+        assert svc.get_quote("XYZ", http_get=ok_get, config_loader=dict) is None
+        assert calls[0] == 1
+        mono[0] += 61.0
+        assert svc.get_quote("XYZ", http_get=ok_get, config_loader=dict) is None
+        assert calls[0] == 2
+        saved.clear()
+        f1 = fx_rates._InFlightRefresh(svc._cache_generation)
+        f2 = fx_rates._InFlightRefresh(svc._cache_generation)
+        svc._persist_if_current(f2, 10, 2000.0, "s", {"RUB": Decimal("1")}, None)
+        svc._persist_if_current(f1, 9, 1500.0, "s", {"RUB": Decimal("1")}, None)
+        assert saved == [2000.0]
 
 

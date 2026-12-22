@@ -38,6 +38,40 @@ from .funpay_sync import map_cardinal_order_status_to_funpay_status
 logger = logging.getLogger("FPC.autosmm")
 
 
+def _normalize_order_id(raw_order_id: Any) -> str:
+    return str(raw_order_id or "").strip().lstrip("#")
+
+
+def _resolve_chat_target_with_status(c: Cardinal, order_: Any) -> tuple[Any, Any, str, str | None]:
+    """Resolve buyer chat target while capturing status from any full get_order fetch."""
+    captured_statuses: list[str | None] = []
+    account = getattr(c, "account", None)
+    get_order_fn = getattr(account, "get_order", None)
+    if account is None or not callable(get_order_fn):
+        chat_id, buyer_id, buyer_username = resolve_buyer_chat_target(c, order_)
+        return chat_id, buyer_id, buyer_username, None
+
+    def _capturing_get_order(oid: Any) -> Any:
+        full_order = get_order_fn(oid)
+        captured_statuses.append(map_cardinal_order_status_to_funpay_status(getattr(full_order, "status", None)))
+        return full_order
+
+    class _AccountProxy:
+        def __getattr__(self, name: str) -> Any:
+            if name == "get_order":
+                return _capturing_get_order
+            return getattr(account, name)
+
+    class _CardinalProxy:
+        def __getattr__(self, name: str) -> Any:
+            if name == "account":
+                return _AccountProxy()
+            return getattr(c, name)
+
+    chat_id, buyer_id, buyer_username = resolve_buyer_chat_target(_CardinalProxy(), order_)
+    return chat_id, buyer_id, buyer_username, (captured_statuses[-1] if captured_statuses else None)
+
+
 def handle_unmatched_order(
     c: Cardinal,
     order_id: Any,
@@ -186,8 +220,8 @@ def _persist_and_notify_matched_order(
     buyer_username: str,
     lot_result: dict[str, Any],
 ) -> None:
-    order_id = order_.id
-    existing_order = get_order_data(str(order_id))
+    order_id = _normalize_order_id(order_.id)
+    existing_order = get_order_data(order_id)
     if existing_order is not None:
         logger.info(
             "DUPLICATE NEW_ORDER EVENT SKIPPED: order=#%s already exists (state=%s, funpay_status=%s)",
@@ -263,7 +297,7 @@ def handle_new_order_event(c: Cardinal, e: NewOrderEvent) -> None:
     raw_status = getattr(order_, "status", None)
     if map_cardinal_order_status_to_funpay_status(raw_status) not in (None, "open"):
         return
-    order_id = order_.id
+    order_id = _normalize_order_id(order_.id)
     order_desc = order_.description
     order_price = order_.price
     order_amount = order_.amount
@@ -279,7 +313,14 @@ def handle_new_order_event(c: Cardinal, e: NewOrderEvent) -> None:
                 str(order_desc or "")[:300],
             )
             return
-        buyer_chat_id, buyer_id, buyer_username = resolve_buyer_chat_target(c, order_)
+        buyer_chat_id, buyer_id, buyer_username, full_status = _resolve_chat_target_with_status(c, order_)
+        if full_status not in (None, "open"):
+            logger.info(
+                "AUTO SMM SKIP NON-OPEN ORDER AFTER FETCH: order=%s, status=%s",
+                order_id,
+                full_status,
+            )
+            return
         handle_unmatched_order(
             c,
             order_id,
@@ -296,5 +337,12 @@ def handle_new_order_event(c: Cardinal, e: NewOrderEvent) -> None:
         return
 
     cfg = load_config()
-    buyer_chat_id, buyer_id, buyer_username = resolve_buyer_chat_target(c, order_)
+    buyer_chat_id, buyer_id, buyer_username, full_status = _resolve_chat_target_with_status(c, order_)
+    if full_status not in (None, "open"):
+        logger.info(
+            "AUTO SMM SKIP NON-OPEN ORDER AFTER FETCH: order=%s, status=%s",
+            order_id,
+            full_status,
+        )
+        return
     _persist_and_notify_matched_order(c, cfg, order_, buyer_chat_id, buyer_id, buyer_username, lot_result)

@@ -169,3 +169,68 @@ class EngineConcurrencyTests:
         assert engine.get_buyer_flow_state({"buyer_flow_state": engine.BUYER_STATE_LINK_PAUSED}) == engine.BUYER_STATE_LINK_PAUSED
         assert engine.get_buyer_flow_state({"step": "await_confirm"}) == engine.BUYER_STATE_WAITING_CONFIRM
 
+    def test_fallback_block_spec_tolerates_non_numeric_service_number(self):
+        spec = engine.get_fallback_block_spec(
+            primary_error="insufficient_funds",
+            primary_detail="low balance",
+            service_number="bad",
+            fallback_enabled=True,
+            existing_order={},
+            fallback_service_id=10,
+            fallback_service_number=2,
+        )
+        assert spec is None
+
+    def test_progress_extraction_safe_int_parity_order_record_roundtrip_and_runtime_cleanup(self):
+        from src import models, runtime
+        from src.model_validators import coerce_safe_int, extract_progress_values
+
+        # Zero default total_quantity falls through to positive quantity / real_amount / order_amount
+        assert extract_progress_values({"total_quantity": 0, "quantity": 100, "done_quantity": 0, "left_quantity": 40}) == {
+            "total_quantity": 100,
+            "done_quantity": 60,
+            "left_quantity": 40,
+            "progress_percent": 60,
+        }
+        assert extract_progress_values({"total_quantity": 0, "quantity": 0, "real_amount": 50, "remains": 10}) == {
+            "total_quantity": 50,
+            "done_quantity": 40,
+            "left_quantity": 10,
+            "progress_percent": 80,
+        }
+
+        # safe_int matches coerce_safe_int edge cases
+        for sample in ("12,5", float("nan"), float("inf"), True, False, "", None, 42):
+            assert models.safe_int(sample) == coerce_safe_int(sample)
+
+        # OrderRecord round-trips runtime fields cleanly
+        raw = {
+            "order_id": "FP-RT",
+            "panel_uid": "pnl_1",
+            "panel_add_submitted": True,
+            "panel_add_attempted_at": "2026-01-01 00:00:00",
+            "panel_add_service_number": 2,
+            "candidate_panel_order_id": 555,
+            "lot_key": "lot_1",
+            "sale_currency": "USD",
+            "status_applied_seq": 9,
+        }
+        dumped = models.OrderRecord.from_dict(raw).to_dict()
+        for key, val in raw.items():
+            assert dumped[key] == val
+
+        # Runtime cleanup clears welcome_prompt_retries and bounds page contexts
+        st = runtime.AppState()
+        ui = runtime.UiCache()
+        st.welcome_prompt_retries["FP-1"] = {"attempts": 1}
+        ui.api_menu_page_context.update({i: i for i in range(5005)})
+        ui.lot_page_context.update({i: i for i in range(5005)})
+        ui.website_page_context.update({i: i for i in range(5005)})
+        removed = runtime.prune_stale_contexts(state=st, ui=ui)
+        assert removed == 15
+        assert len(ui.api_menu_page_context) == 5000
+        assert len(ui.lot_page_context) == 5000
+        assert len(ui.website_page_context) == 5000
+        runtime.clear_memory_contexts(state=st, ui=ui)
+        assert st.welcome_prompt_retries == {}
+

@@ -120,9 +120,12 @@ def _parse_autosmm_dt(value: Any) -> datetime | None:
         except ValueError:
             continue
     try:
-        return datetime.fromisoformat(raw_value)
+        parsed = datetime.fromisoformat(raw_value)
     except ValueError:
         return None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone().replace(tzinfo=None)
+    return parsed
 
 
 def _telemetry_get_funpay_identity(c: Cardinal | None = None, *, fallback: Any) -> tuple[str, str, str]:
@@ -170,7 +173,8 @@ def get_telemetry_guest_remaining_seconds(
     guest_until = _parse_autosmm_dt(state.get("telemetry_guest_until"))
     if not guest_until:
         return None
-    return (guest_until - (now_dt or datetime.now())).total_seconds()
+    ref_dt = now_dt.astimezone().replace(tzinfo=None) if now_dt is not None and now_dt.tzinfo is not None else (now_dt or datetime.now())
+    return (guest_until - ref_dt).total_seconds()
 
 
 def format_telemetry_guest_remaining(remaining_seconds: float) -> str:
@@ -394,6 +398,8 @@ def _send_telemetry_ping_background(
         rt.logger.warning("TELEMETRY ID FAILED: cannot resolve FunPay username/id")
         return
 
+    if not telemetry_consent_accepted():
+        return
     try:
         resp = requests.post(TELEMETRY_URL, json=payload, timeout=TELEMETRY_TIMEOUT_SECONDS)
         raise_for_status = getattr(resp, "raise_for_status", None)

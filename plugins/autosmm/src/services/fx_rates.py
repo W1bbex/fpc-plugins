@@ -81,9 +81,14 @@ class FxRateService:
 
         self._memory_lock = threading.RLock()
         self._refresh_lock = threading.RLock()
+        self._persist_lock = threading.Lock()
         self._last_refresh_failed_mono: float | None = None
+        self._missing_codes_mono: dict[str, float] = {}
+        self._flight_requested_codes: dict[_InFlightRefresh, set[str]] = {}
         self._in_flight_refresh: _InFlightRefresh | None = None
         self._cache_generation: int = 0
+        self._persist_seq: int = 0
+        self._last_persisted_seq: int = 0
         self._memory_cache: dict[str, Any] = {
             "fetched_at": 0.0,
             "cached_mono": None,
@@ -199,17 +204,37 @@ class FxRateService:
                 max_stale=max_stale,
             )
 
-    def _claim_or_join_refresh(self, mono_ts: float) -> tuple[_InFlightRefresh | None, bool]:
+    def _claim_or_join_refresh(
+        self,
+        mono_ts: float,
+        requested_codes: Iterable[str] = (),
+    ) -> tuple[_InFlightRefresh | None, bool, int]:
+        req_set = {str(code) for code in requested_codes if code}
         with self._refresh_lock:
             if self._in_flight_refresh is not None:
-                return self._in_flight_refresh, False
+                if req_set:
+                    self._flight_requested_codes.setdefault(self._in_flight_refresh, set()).update(req_set)
+                return self._in_flight_refresh, False, 0
             if self._last_refresh_failed_mono is not None:
                 elapsed = mono_ts - self._last_refresh_failed_mono
                 if 0.0 <= elapsed < self._negative_cache_ttl:
-                    return None, False
+                    return None, False, 0
+            self._persist_seq += 1
             flight = _InFlightRefresh(self._cache_generation)
             self._in_flight_refresh = flight
-            return flight, True
+            self._flight_requested_codes[flight] = req_set
+            return flight, True, self._persist_seq
+
+    def _missing_codes_cooled_down(self, codes: Iterable[str], mono_ts: float) -> bool:
+        code_list = list(codes)
+        if not code_list:
+            return False
+        with self._refresh_lock:
+            return all(
+                (failed := self._missing_codes_mono.get(code)) is not None
+                and 0.0 <= mono_ts - failed < self._negative_cache_ttl
+                for code in code_list
+            )
 
     def _finalize_refresh(
         self,
@@ -220,25 +245,39 @@ class FxRateService:
         rates: dict[str, Decimal] | None,
     ) -> None:
         with self._refresh_lock:
+            requested = self._flight_requested_codes.pop(flight, set())
             if flight.generation == self._cache_generation:
                 if rates is not None and source_name is not None:
-                    normalized_rates = dict(rates)
-                    normalized_rates["RUB"] = Decimal("1")
+                    normalized_rates = {**rates, "RUB": Decimal("1")}
                     with self._memory_lock:
-                        self._memory_cache["fetched_at"] = wall_ts
-                        self._memory_cache["cached_mono"] = mono_ts
-                        self._memory_cache["source"] = source_name
-                        self._memory_cache["rates"] = normalized_rates
+                        self._memory_cache.update(
+                            {"fetched_at": wall_ts, "cached_mono": mono_ts, "source": source_name, "rates": normalized_rates}
+                        )
                     self._last_refresh_failed_mono = None
-                    flight.rates = dict(normalized_rates)
-                    flight.fetched_at = wall_ts
-                    flight.source = source_name
+                    for code in normalized_rates:
+                        self._missing_codes_mono.pop(code, None)
+                    for code in requested:
+                        if code not in normalized_rates:
+                            self._missing_codes_mono[code] = mono_ts
+                    flight.rates, flight.fetched_at, flight.source = dict(normalized_rates), wall_ts, source_name
                 else:
                     self._last_refresh_failed_mono = mono_ts
                     flight.rates = None
             if self._in_flight_refresh is flight:
                 self._in_flight_refresh = None
             flight.done.set()
+
+    def _persist_if_current(
+        self, flight: _InFlightRefresh, persist_seq: int, wall_ts: float,
+        source_name: str, rates: dict[str, Decimal], db_path: str | None,
+    ) -> None:
+        with self._persist_lock:
+            with self._refresh_lock:
+                is_current = flight.generation == self._cache_generation
+            if not is_current or persist_seq <= self._last_persisted_seq:
+                return
+            self._persisted_saver(wall_ts, source_name, rates, db_path=db_path)
+            self._last_persisted_seq = persist_seq
 
     def _run_refresh_flight(
         self,
@@ -247,34 +286,29 @@ class FxRateService:
         mono_ts: float,
         getter: Callable[..., Any],
         db_path: str | None,
+        persist_seq: int = 0,
     ) -> dict[str, Decimal] | None:
         source_name: str | None = None
         rates: dict[str, Decimal] | None = None
         try:
             source_name, rates = fetch_rates_from_providers(getter, providers=self._providers)
             if rates is not None and source_name is not None:
-                with self._refresh_lock:
-                    is_current = flight.generation == self._cache_generation
-                if is_current:
-                    self._persisted_saver(wall_ts, source_name, rates, db_path=db_path)
+                self._persist_if_current(flight, persist_seq, wall_ts, source_name, rates, db_path)
                 logger.debug(f"FX rates updated from {source_name}: currencies={len(rates)}")
         finally:
             self._finalize_refresh(flight, wall_ts, mono_ts, source_name, rates)
         return dict(flight.rates) if flight.rates else None
 
     def _trigger_background_refresh(
-        self,
-        wall_ts: float,
-        mono_ts: float,
-        getter: Callable[..., Any],
-        db_path: str | None,
+        self, wall_ts: float, mono_ts: float, getter: Callable[..., Any],
+        db_path: str | None, requested_codes: Iterable[str] = (),
     ) -> _InFlightRefresh | None:
-        flight, is_leader = self._claim_or_join_refresh(mono_ts)
+        flight, is_leader, persist_seq = self._claim_or_join_refresh(mono_ts, requested_codes)
         if flight is None or not is_leader:
             return flight
         thread = threading.Thread(
             target=self._run_refresh_flight,
-            args=(flight, wall_ts, mono_ts, getter, db_path),
+            args=(flight, wall_ts, mono_ts, getter, db_path, persist_seq),
             daemon=True,
             name="autosmm-fx-refresh",
         )
@@ -302,11 +336,11 @@ class FxRateService:
         getter = http_get or requests.get
         wall_ts, mono_ts, _ = self._resolve_clocks(now_ts=now_ts, mono_now=mono_now)
         db_path = rt.PATHS.db_path
-        flight, is_leader = self._claim_or_join_refresh(mono_ts)
+        flight, is_leader, persist_seq = self._claim_or_join_refresh(mono_ts)
         if flight is None:
             return None
         if is_leader:
-            return self._run_refresh_flight(flight, wall_ts, mono_ts, getter, db_path)
+            return self._run_refresh_flight(flight, wall_ts, mono_ts, getter, db_path, persist_seq)
         timeout = self._wait_timeout if wait_timeout is None else max(0.0, float(wait_timeout))
         if flight.done.wait(timeout=timeout) and flight.rates:
             return dict(flight.rates)
@@ -317,6 +351,8 @@ class FxRateService:
         with self._refresh_lock:
             self._cache_generation += 1
             self._last_refresh_failed_mono = None
+            self._missing_codes_mono.clear()
+            self._flight_requested_codes.clear()
             in_flight = self._in_flight_refresh
             self._in_flight_refresh = None
             if in_flight is not None:
@@ -348,6 +384,26 @@ class FxRateService:
             else:
                 quotes[code] = None
 
+    @staticmethod
+    def _apply_overrides(
+        pending: list[str], quotes: dict[str, FxRateQuote | None], config_loader: Callable[[], Mapping[str, Any]],
+    ) -> list[str]:
+        overrides = _load_manual_overrides(config_loader)
+        unresolved: list[str] = []
+        for code in pending:
+            if code in overrides:
+                quotes[code] = FxRateQuote(rate=overrides[code], is_stale=False, fetched_at=None, source="config")
+            else:
+                unresolved.append(code)
+        return unresolved
+
+    def _should_skip_missing_refresh(
+        self, unresolved: list[str], cached_rates: Mapping[str, Decimal], is_fresh: bool, mono_ts: float,
+    ) -> bool:
+        return is_fresh and self._missing_codes_cooled_down(
+            (c for c in unresolved if c not in cached_rates), mono_ts
+        )
+
     def resolve_quotes(
         self,
         currencies: Iterable[Any],
@@ -366,18 +422,10 @@ class FxRateService:
         quotes: dict[str, FxRateQuote | None] = {}
         if "RUB" in codes:
             quotes["RUB"] = FxRateQuote(rate=Decimal("1"), is_stale=False, fetched_at=None, source="identity")
-
         pending = [code for code in codes if code not in quotes]
         if not pending:
             return quotes
-
-        overrides = _load_manual_overrides(config_loader)
-        unresolved: list[str] = []
-        for code in pending:
-            if code in overrides:
-                quotes[code] = FxRateQuote(rate=overrides[code], is_stale=False, fetched_at=None, source="config")
-            else:
-                unresolved.append(code)
+        unresolved = self._apply_overrides(pending, quotes, config_loader)
         if not unresolved:
             return quotes
 
@@ -392,14 +440,15 @@ class FxRateService:
 
         if all(code in cached_rates for code in unresolved):
             if not is_fresh and allow_network:
-                self._trigger_background_refresh(wall_ts, mono_ts, http_get or requests.get, rt.PATHS.db_path)
+                self._trigger_background_refresh(wall_ts, mono_ts, http_get or requests.get, rt.PATHS.db_path, unresolved)
             self._fill_quotes(quotes, unresolved, cached_rates, is_stale=not is_fresh, fetched_at=fetched_at, source=source)
             return quotes
-
+        if self._should_skip_missing_refresh(unresolved, cached_rates, is_fresh, mono_ts):
+            self._fill_quotes(quotes, unresolved, cached_rates, is_stale=False, fetched_at=fetched_at, source=source)
+            return quotes
         flight = (
-            self._trigger_background_refresh(wall_ts, mono_ts, http_get or requests.get, rt.PATHS.db_path)
-            if allow_network
-            else None
+            self._trigger_background_refresh(wall_ts, mono_ts, http_get or requests.get, rt.PATHS.db_path, unresolved)
+            if allow_network else None
         )
         timeout = self._wait_timeout if wait_timeout is None else max(0.0, float(wait_timeout))
         if flight is not None and flight.done.wait(timeout=timeout):

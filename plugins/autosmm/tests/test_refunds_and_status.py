@@ -343,4 +343,28 @@ class RefundsAndStatusTests:
         with mock.patch("src.core.refunds.db_order_claims.mark_order_refunded_atomic", return_value=(False, {}, True)):
             assert refunds.mark_order_refunded("ALREADY_REF") is False
 
+    def test_resolve_panel_cancel_accepts_panel_order_id_and_preserves_concurrent_terminal_state(self):
+        cfg_on = {
+            "try_panel_cancel_after_funpay_refund": True,
+            "services": {"1": {"api_url": "https://validpanel.com/api/v2", "api_key": "valid_api_key_123456"}},
+        }
+        with mock.patch("src.core.refunds.load_config", return_value=cfg_on):
+            target = refunds._resolve_panel_cancel_target(
+                {"order_id": "O_ALIAS", "funpay_status": "refunded", "panel_order_id": 7788, "service_number": 1},
+                "src",
+            )
+        assert target is not None
+        assert target[1] == 7788
+
+        for concurrent in (
+            {"order_id": "O_RACE", "buyer_flow_state": engine.BUYER_STATE_REFUNDED, "funpay_status": "refunded"},
+            {"order_id": "O_RACE", "buyer_flow_state": engine.BUYER_STATE_PANEL_CREATED, "panel_order_id": 99},
+        ):
+            with (
+                mock.patch("src.core.refunds.get_order_data", return_value=concurrent),
+                mock.patch("src.core.refunds.update_order_fields") as upd_mock,
+            ):
+                refunds._mark_order_failed_if_non_terminal("O_RACE")
+            upd_mock.assert_not_called()
+
 

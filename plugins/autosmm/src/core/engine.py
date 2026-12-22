@@ -319,7 +319,8 @@ def get_fallback_block_spec(
             "резервная панель не настроена, заказ не создан автоматически",
             False,
         )
-    if fb_service_number == int(service_number):
+    primary_service_number = _safe_int(service_number)
+    if primary_service_number is not None and fb_service_number == primary_service_number:
         if primary_error == "user_inactive":
             return (
                 "same_panel_auth_failed",

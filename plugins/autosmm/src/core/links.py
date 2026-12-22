@@ -50,7 +50,18 @@ _PLATFORM_URL_RULES: tuple[tuple[str, str], ...] = (
 )
 
 _NON_USERNAME_TOKENS = frozenset(
-    {"!смм", "!ссылка", "!отмена", "!команды", "!помощь", "чек", "рефилл", "статус", "ок", "да", "нет"}
+    {
+        "!смм", "!ссылка", "!отмена", "!команды", "!помощь",
+        "чек", "рефилл", "статус", "ок", "да", "нет",
+        "wait", "thanks", "thank", "please", "pls", "thx", "hello", "hi", "hey",
+        "bye", "yes", "no", "ok", "okay", "okey", "sure", "fine", "good", "great",
+        "done", "help", "cancel", "stop", "start", "retry", "check", "refill",
+        "status", "link", "order", "admin", "support", "seller", "sorry", "oops",
+        "moment", "second", "hold", "later", "soon", "why", "what", "when",
+        "where", "who", "how", "ready", "confirm", "change", "reset", "pause",
+        "resume", "send", "sent", "skip", "next", "back", "test", "none", "null",
+        "true", "false",
+    }
 )
 
 
@@ -160,8 +171,9 @@ def _links_extract_buyer_target(text_value: Any, *, allowed_domains: Callable[[]
     m_url = BUYER_LINK_RE.search(text)
     if m_url:
         cand = m_url.group(1).strip().rstrip(".,!?;:)\"'>")
-        if cand.lower().startswith(("http://", "https://")):
-            cand = "https://" + cand.split("://", 1)[1]
+        if "://" in cand:
+            scheme, rest = cand.split("://", 1)
+            cand = f"{scheme.lower()}://{rest}"
         return cand
     domain_path = _extract_allowed_domain_path(text, allowed_domains)
     if domain_path:
@@ -184,6 +196,8 @@ def _links_is_valid_link(link: str, *, allowed_domains: Callable[[], Iterable[st
         parsed = urlparse(raw_link)
     except ValueError:
         return (False, '❌ Не удалось прочитать ссылку.')
+    if '@' in (parsed.netloc or ''):
+        return (False, '❌ Некорректный формат ссылки.')
     hostname = (parsed.hostname or '').strip().lower().strip('.')
     if hostname.startswith('www.'):
         hostname = hostname[4:]

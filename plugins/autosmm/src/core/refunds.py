@@ -17,6 +17,7 @@ from ..models import (
 from ..models import (
     is_order_refundedish as _is_order_refundedish,
 )
+from ..models import resolve_panel_order_id
 from ..services.notifications import send_admin_order_alert
 from ..storage import db_order_claims
 from ..storage.storage import (
@@ -28,8 +29,11 @@ from ..storage.storage import (
 )
 from .buyer_messages import send_buyer_message
 from .engine import (
+    BUYER_STATE_COMPLETED,
     BUYER_STATE_FAILED,
+    BUYER_STATE_PANEL_CREATED,
     BUYER_STATE_REFUNDED,
+    has_panel_order,
 )
 from .panel_errors import (
     normalize_api_key,
@@ -54,8 +58,8 @@ def _resolve_panel_cancel_target(
         return None
     if order_record.get("panel_refund_cancel_attempted_at"):
         return None
-    panel_order_id, service_number = order_record.get("id_zakaz"), order_record.get("service_number")
-    if not panel_order_id or service_number in (None, ""):
+    panel_order_id, service_number = resolve_panel_order_id(order_record), order_record.get("service_number")
+    if panel_order_id is None or service_number in (None, ""):
         rt.logger.info(f"PANEL CANCEL SKIPPED: order=#{order_id_funpay}, source={source}, reason=missing_order_or_service")
         return None
     service_cfg = (cfg.get("services") or {}).get(str(service_number))
@@ -176,6 +180,24 @@ def _persist_and_notify_auto_refund(
         rt.logger.warning(f"Failed sending admin refund alert #{order_id_funpay}: {alert_ex}")
 
 
+def _mark_order_failed_if_non_terminal(order_id_funpay: str) -> None:
+    """Record BUYER_STATE_FAILED only if the order has not concurrently reached a refunded/panel state."""
+    with ORDERS_LOCK:
+        current = get_order_data(order_id_funpay)
+        if current is not None and (
+            _is_order_refundedish(current)
+            or has_panel_order(current)
+            or current.get("buyer_flow_state")
+            in (BUYER_STATE_REFUNDED, BUYER_STATE_PANEL_CREATED, BUYER_STATE_COMPLETED)
+        ):
+            rt.logger.info(
+                f"Skipped setting FAILED for order #{order_id_funpay} due to concurrent state "
+                f"(buyer_flow_state={current.get('buyer_flow_state')}, funpay_status={current.get('funpay_status')})"
+            )
+            return
+        update_order_fields(order_id_funpay, buyer_flow_state=BUYER_STATE_FAILED, updated_at=rt.now_str())
+
+
 def _handle_auto_refund_failure(
     order_id_funpay: str,
     reason: str,
@@ -188,7 +210,7 @@ def _handle_auto_refund_failure(
 ) -> None:
     rt.logger.error(f"Failed refunding order #{order_id_funpay}: {ex}. Details: {detailed_reason}")
     try:
-        update_order_fields(order_id_funpay, buyer_flow_state=BUYER_STATE_FAILED, updated_at=rt.now_str())
+        _mark_order_failed_if_non_terminal(order_id_funpay)
     except sqlite3.Error as db_ex:
         rt.logger.error(f"Failed updating error status in SQLite for order #{order_id_funpay}: {db_ex}")
     try:
@@ -224,7 +246,7 @@ def refund_order(
 
     if not auto_refunds:
         rt.logger.warning(f"Manual refund required for order #{order_id_funpay}. Details: {details}")
-        update_order_fields(order_id_funpay, buyer_flow_state=BUYER_STATE_FAILED, updated_at=rt.now_str())
+        _mark_order_failed_if_non_terminal(order_id_funpay)
         send_admin_order_alert(
             order_id_funpay=order_id_funpay, reason=reason,
             bot_action=bot_action or "автоматический возврат отключён",

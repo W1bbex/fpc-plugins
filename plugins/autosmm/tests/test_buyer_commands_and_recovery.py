@@ -155,6 +155,28 @@ class TestBuyerCommands:
         ):
             assert bc._can_buyer_refund_pre_panel(c, waiting, 1, 10)[0] is False
 
+        # Refund detected during pre-panel check records refund_detected_at and refund_source
+        with (
+            mock.patch.object(bc, "get_order_data", return_value=waiting),
+            mock.patch.object(bc, "fetch_funpay_status_via_cardinal", return_value={"ok": True, "funpay_status": "refunded"}),
+            mock.patch.object(bc, "update_order_fields", return_value=True) as upd_mock,
+        ):
+            assert bc._can_buyer_refund_pre_panel(c, waiting, 1, 10, app_state=state)[0] is False
+        assert upd_mock.call_args.kwargs["refund_source"] == "buyer_cancel_check"
+        assert upd_mock.call_args.kwargs["refund_detected_at"]
+
+        # handle_buyer_cancel_command re-reads order after apply_refund_gate and blocks panel_add_submitted
+        submitted = {**waiting, "panel_add_submitted": True}
+        sent.clear()
+        with (
+            mock.patch.object(bc, "_resolve_buyer_order_for_action", return_value=waiting),
+            mock.patch.object(bc, "get_order_data", side_effect=[waiting, submitted]),
+            mock.patch.object(bc, "load_config", return_value={"allow_buyer_cancel_before_panel_order": False}),
+            mock.patch.object(bc, "apply_refund_gate", return_value=False),
+        ):
+            assert bc.handle_buyer_cancel_command(c, "!отмена FP-W1", 1, 10, app_state=state)
+        assert "уже передан в работу" in sent[-1][1]
+
 
 class TestBuyerRecovery:
     def test_recovery_handles_db_error_interrupted_submit_and_async_worker_edges(self):

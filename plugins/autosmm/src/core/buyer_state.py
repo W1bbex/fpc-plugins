@@ -11,7 +11,7 @@ from ..models import is_order_refundedish as _is_order_refundedish
 from ..models import normalize_funpay_status as _normalize_funpay_status
 from ..models import safe_float
 from ..storage import db_orders
-from ..storage.storage import ORDERS_LOCK, load_orders_data, order_transaction
+from ..storage.storage import ORDERS_LOCK, order_transaction
 from .buyer_messages import buyer_selection_key
 from .engine import (
     BUYER_STATE_COMPLETED,
@@ -313,7 +313,7 @@ def get_buyer_orders(buyer_id: Any, chat_id: Any) -> list[dict[str, Any]]:
     """Return all orders owned by the buyer sorted from newest to oldest."""
     result = [
         order_record
-        for order_record in load_orders_data()
+        for order_record in db_orders.list_orders_for_buyer(buyer_id, chat_id)
         if isinstance(order_record, dict) and buyer_owns_order(order_record, buyer_id, chat_id)
     ]
     result.sort(key=lambda item: safe_float(item.get("created_at"), 0.0), reverse=True)

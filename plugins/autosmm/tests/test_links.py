@@ -79,3 +79,22 @@ class LinksNormalizationTests:
         assert extracted_allowed == "https://t.me/channel"
         assert links._links_is_valid_buyer_target(extracted_allowed, allowed_domains=domains)[0]
 
+    def test_english_stop_words_http_scheme_and_userinfo_are_rejected(self):
+        def domains():
+            return ["t.me"]
+
+        for word in ("wait", "thanks", "please", "hello"):
+            assert links._links_extract_buyer_target(word, allowed_domains=domains) is None
+
+        extracted_http = links._links_extract_buyer_target("http://t.me/channel", allowed_domains=domains)
+        assert extracted_http == "http://t.me/channel"
+        ok_http, _ = links._links_is_valid_link(extracted_http, allowed_domains=domains)
+        assert not ok_http
+        ok_http_target, _ = links._links_is_valid_buyer_target(extracted_http, allowed_domains=domains)
+        assert not ok_http_target
+
+        ok_userinfo, _ = links._links_is_valid_link("https://user:pass@t.me/channel", allowed_domains=domains)
+        assert not ok_userinfo
+        ok_at_host, _ = links._links_is_valid_link("https://t.me@evil.example/channel", allowed_domains=domains)
+        assert not ok_at_host
+

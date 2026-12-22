@@ -77,6 +77,7 @@ class TelemetryIdentityTests:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "autosmm.db"
             with mock.patch.object(rt.PATHS, "db_path", str(db_path)):
+                telemetry.set_telemetry_consent(True)
                 with mock.patch("src.services.telemetry.requests.post", return_value=_FakeResponse(404, {})) as post_mock:
                     telemetry._send_telemetry_ping_background(cardinal)
                     assert post_mock.call_args.args[0] == "https://api.w1bbex.ru/v1/autosmm/telemetry"
@@ -305,3 +306,18 @@ class TelemetryIdentityTests:
                 install_id = telemetry.get_anonymous_install_id(fake_c)
                 assert len(install_id) == 16
                 assert telemetry._telemetry_get_funpay_identity(None, fallback=SimpleNamespace(account=None)) == ("", "", "unavailable")
+
+                # Aware ISO timestamp compares cleanly against naive datetime.now()
+                aware_dt = telemetry._parse_autosmm_dt("2030-01-01T12:00:00+00:00")
+                assert aware_dt is not None and aware_dt.tzinfo is None
+                remaining = telemetry.get_telemetry_guest_remaining_seconds(
+                    {"telemetry_guest_until": "2030-01-01T12:00:00+00:00"},
+                    now_dt=datetime(2030, 1, 1, 11, 0, 0),
+                )
+                assert remaining is not None
+
+                # Revoked consent cancels outbound telemetry ping before requests.post
+                telemetry.set_telemetry_consent(False)
+                with mock.patch("src.services.telemetry.requests.post") as post_mock:
+                    telemetry._send_telemetry_ping_background(fake_c)
+                    post_mock.assert_not_called()

@@ -75,10 +75,11 @@ def apply_charge_and_net(
         record.pop("fx_rate_to_rub", None)
 
     if net_profit is not None:
-        try:
-            record["chistota"] = float(net_profit)
-        except (ValueError, TypeError) as exc:
-            logger.debug(f"Invalid net_profit '{net_profit}': {exc}")
+        parsed_profit = optional_float(net_profit)
+        if parsed_profit is not None:
+            record["chistota"] = parsed_profit
+        else:
+            logger.debug(f"Invalid net_profit '{net_profit}'")
     else:
         revenue_rub = resolve_sale_revenue_rub(record)
         record["chistota"] = (

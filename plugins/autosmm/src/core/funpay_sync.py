@@ -114,6 +114,9 @@ def _extract_order_id_from_system_message(message_text: str) -> str | None:
     return None
 
 
+extract_order_id_from_system_message = _extract_order_id_from_system_message
+
+
 def _resolve_message_type_funpay_status(msg_type: Any) -> str | None:
     if msg_type is None:
         return None

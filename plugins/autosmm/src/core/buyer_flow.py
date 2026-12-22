@@ -26,6 +26,7 @@ from .buyer_state import (
     clear_selected_order_for_buyer,
     get_buyer_orders,
     get_waiting_candidates_for_message,
+    is_post_panel_or_refunded,
     save_waiting_context,
     transition_waiting_state,
 )
@@ -78,6 +79,23 @@ def _maybe_send_confirm_reminder(c: Cardinal, chat_id: int, order_record: dict[s
         update_order_fields(order_id, last_prompt_ts=rt.now_str(), updated_at=rt.now_str())
     send_buyer_message(c, chat_id, CONFIRM_REMINDER_TEXT)
     return True
+
+
+def _is_explicit_link_or_handle(value: Any) -> bool:
+    text = str(value or "").strip()
+    return bool(text and ("://" in text or text.startswith("@")))
+
+
+def _clear_selection_if_left_waiting(
+    buyer_id: Any,
+    chat_id: int,
+    order_id: str,
+    target_state: rt.AppState,
+) -> None:
+    post_record = get_order_data(order_id)
+    if post_record is not None and not is_post_panel_or_refunded(post_record):
+        return
+    clear_selected_order_for_buyer(buyer_id, chat_id, app_state=target_state)
 
 
 def _normalize_buyer_confirm_action(text_value: Any) -> str:
@@ -151,8 +169,8 @@ def _handle_waiting_link_message(
         return True
     with target_state.context_lock:
         target_state.waiting_for_link[order_id] = dict(local_ctx)
-    process_link_without_confirmation(c, dict(local_ctx, expected_saved_link=link_))
-    clear_selected_order_for_buyer(buyer_id, chat_id, app_state=target_state)
+    process_link_without_confirmation(c, dict(local_ctx, expected_saved_link=link_), app_state=target_state)
+    _clear_selection_if_left_waiting(buyer_id, chat_id, order_id, target_state)
     return True
 
 
@@ -178,8 +196,8 @@ def _confirm_waiting_link(
                 f"Ссылка/юзернейм не найдены.\n\n🧾 Заказ: #{order_id}\n\nОтправьте ссылку (https://...) или юзернейм (@channel) для запуска заказа.",
             )
         return True
-    process_link_without_confirmation(c, dict(ctx, expected_saved_link=ctx["link"]))
-    clear_selected_order_for_buyer(buyer_id, chat_id)
+    process_link_without_confirmation(c, dict(ctx, expected_saved_link=ctx["link"]), app_state=target_state)
+    _clear_selection_if_left_waiting(buyer_id, chat_id, order_id, target_state)
     return True
 
 
@@ -217,6 +235,9 @@ def _handle_waiting_confirm_message(
     order_id = str(order_record.get("order_id"))
     lowered = _normalize_buyer_confirm_action(msg_text)
     link_ = extract_buyer_target(msg_text)
+    saved_existing = order_record.get("saved_link") or order_record.get("customer_url")
+    if link_ and not _is_explicit_link_or_handle(link_) and _is_explicit_link_or_handle(saved_existing):
+        link_ = None
 
     if not link_ and lowered not in BUYER_CONFIRM_YES_WORDS and lowered not in BUYER_CONFIRM_NO_WORDS:
         if looks_like_link_without_https(msg_text):
@@ -270,15 +291,13 @@ def _try_resume_paused_order_for_link(
         return False, []
     latest_order = recent_orders[0]
     latest_state = get_buyer_flow_state(latest_order)
-    if latest_state == BUYER_STATE_COMPLETED:
+    if latest_state != BUYER_STATE_LINK_PAUSED:
         return False, []
     if apply_refund_gate(c, latest_order, notify_chat_id=chat_id, force_check=True):
         return True, []
-    if has_panel_order(latest_order) or latest_state in (BUYER_STATE_PANEL_CREATED, BUYER_STATE_FAILED):
+    if has_panel_order(latest_order) or bool(latest_order.get("panel_add_submitted")):
         send_buyer_message(c, chat_id, BUYER_PANEL_CREATED_BLOCK_TEXT)
         return True, []
-    if latest_state != BUYER_STATE_LINK_PAUSED:
-        return False, []
     order_id = str(latest_order.get("order_id"))
     with target_state.context_lock:
         cached = target_state.waiting_for_link.get(order_id)

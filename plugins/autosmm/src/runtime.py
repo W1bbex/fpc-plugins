@@ -138,7 +138,7 @@ class UiCache:
     ui_input_states: dict[int, dict[str, Any]] = field(default_factory=dict)
     search_result_context: dict[int, dict[str, Any]] = field(default_factory=dict)
     analytics_view_modes: dict[tuple[int, int], Any] = field(default_factory=dict)
-    delete_confirm_grace_until: dict[int, float] = field(default_factory=dict)
+    delete_confirm_grace_until: dict[int | tuple[int, str], float] = field(default_factory=dict)
     callback_tokens: dict[str, str] = field(default_factory=dict)
     panel_balance_cache_lock: threading.RLock = field(default_factory=threading.RLock)
     panel_balance_cache: dict[str, Any] = field(default_factory=_default_panel_balance_cache)
@@ -421,6 +421,10 @@ def prune_stale_contexts(
             target_ui.analytics_view_modes,
         ):
             removed += _prune_timestamped_mapping(mapping, cutoff, "created_ts")
+        for page_map in (target_ui.api_menu_page_context, target_ui.lot_page_context, target_ui.website_page_context):
+            while len(page_map) > 5000:
+                page_map.pop(next(iter(page_map)), None)
+                removed += 1
         removed += _prune_deadline_mapping(target_ui.delete_confirm_grace_until, now_value)
 
     with target_state.context_lock:
@@ -446,6 +450,7 @@ def clear_memory_contexts(
         target_state.waiting_for_link.clear()
         target_state.buyer_order_selection.clear()
         target_state.completion_notify_retries.clear()
+        target_state.welcome_prompt_retries.clear()
         target_state.checked_non_autosmm_order_ids.clear()
         target_state.lot_mapping_generation += 1
         target_state.sales_reconcile_cursor = None
