@@ -318,3 +318,41 @@ def test_hub_actions_stale_delete_confirm_refreshes_prompt(
     controller.actions.restart_cardinal_handler(_cb("hub:restart:general"), "general")
     assert restarted == [True]
     assert cardinal.telegram.bot.edit_message_text.called
+
+
+def test_inspector_uuid_and_uppercase_extensions_and_session_cap(isolated_hub: Path) -> None:
+    from hub import plugin_inspector, post_restart, session_state
+
+    assert plugin_inspector._resolve_manual_version({"uuid": ""}, [], "1.0", "", "") is None
+    bin_dir = isolated_hub / "plugins" / "w1bbex" / "upper_mod"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "MOD.PYD").write_bytes(b"MZ")
+    stub = isolated_hub / "plugins" / "w1bbex_upper.py"
+    stub.write_text(f"{runtime.LOADER_HEADER}\n", encoding="utf-8")
+    _, _, _, _, _, build_exists = plugin_inspector._extract_installed_entry_fields(
+        {"upper": {"version": "1.0", "stub_path": str(stub), "bin_dir": str(bin_dir)}}, "upper"
+    )
+    assert build_exists is True
+
+    state = session_state.HubSessionState()
+    tg = SimpleNamespace()
+    for i in range(session_state._HUB_STATES_MAX + 10):
+        state.set_step_state(tg, 1, i, i, session_state.STATE_AWAIT_KEY)
+    assert len(state._hub_states) == session_state._HUB_STATES_MAX
+
+    runtime.STOP_EVENT.set()
+    try:
+        attempts = 0
+
+        def fail_send(*_a, **_kw):
+            nonlocal attempts
+            attempts += 1
+            raise RuntimeError("tg down")
+
+        bot = SimpleNamespace(send_message=fail_send, delete_message=MagicMock())
+        assert post_restart._deliver_post_restart_message(
+            bot, 1, {"action": "general"}, "Hi", None, retry_delay=30.0
+        ) is False
+        assert attempts == 1
+    finally:
+        runtime.STOP_EVENT.clear()

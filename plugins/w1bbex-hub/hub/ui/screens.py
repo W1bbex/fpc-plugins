@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from telebot.types import InlineKeyboardMarkup
 
-from ..runtime import VERSION
+from ..runtime import DEFAULT_CHANNEL_URL, GITHUB_URL, SUPPORT_URL, VERSION
 from .formatters import basename_label, catalog_caption, format_command_lines
 from .icons import tg_icon
 from .kit import Btn, CardBuilder, KeyboardBuilder, code, esc
@@ -207,7 +207,10 @@ def render_plugin_diagnostics(state: dict[str, Any]) -> tuple[str, InlineKeyboar
         details.append("Настройки и база сохраняются при удалении")
     card.tree("<b>Версии и файлы</b>", details)
     card.tree("<b>Команды</b>", format_command_lines(state.get("commands") or []))
-    return card.build(), KeyboardBuilder().row(Btn("К плагину", f"hub:info:{state['id']}", icon="back")).build()
+    text = card.build()
+    if len(text) > 4096:
+        text = text[:4095] + "…"
+    return text, KeyboardBuilder().row(Btn("К плагину", f"hub:info:{state['id']}", icon="back")).build()
 
 
 def render_settings(notify_updates: bool, sys_info: dict[str, str], auto_check: bool = True, interval_minutes: int = 30) -> tuple[str, InlineKeyboardMarkup]:
@@ -278,7 +281,10 @@ def render_check_updates_result(
     if updates:
         kb.row(Btn("Обновления плагинов", "hub:catalog:attention:0", style="primary", icon="apps"))
     kb.row(Btn("Назад", "hub:settings", style="danger", icon="back"))
-    return result.build(), kb.build()
+    text = result.build()
+    if len(text) > 4096:
+        text = text[:4095] + "…"
+    return text, kb.build()
 
 
 def render_check_updates_error() -> tuple[str, InlineKeyboardMarkup]:
@@ -286,3 +292,24 @@ def render_check_updates_error() -> tuple[str, InlineKeyboardMarkup]:
     result.paragraph("Повторите попытку позже")
     kb = KeyboardBuilder().row(Btn("Назад", "hub:settings", icon="back")).build()
     return result.build(), kb
+
+
+def render_resources() -> tuple[str, InlineKeyboardMarkup]:
+    """Render official community, repository, and support links."""
+    card = CardBuilder(tg_icon("link"), "Ресурсы W1bbex Hub")
+    card.tree(
+        "<b>Официальные ссылки</b>",
+        [
+            "Канал с релизами и новостями плагинов",
+            "Исходный код, документация и отчёты",
+            "Личная поддержка и помощь с ключами",
+        ],
+    )
+    kb = KeyboardBuilder()
+    kb.row(
+        Btn("Канал", url=DEFAULT_CHANNEL_URL, style="primary"),
+        Btn("GitHub", url=GITHUB_URL),
+    )
+    kb.row(Btn("Написать в поддержку", url=SUPPORT_URL))
+    kb.row(Btn("Главная", "hub:main"))
+    return card.build(), kb.build()

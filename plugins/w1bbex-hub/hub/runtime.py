@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -41,6 +43,8 @@ PLUGIN_FS_LOCK = threading.RLock()
 CACHE_LOCK = threading.RLock()
 DATA_LOCK = threading.RLock()
 LOG_LOCK = threading.Lock()
+_BG_THREADS_LOCK = threading.Lock()
+_BG_THREADS: set[threading.Thread] = set()
 STOP_EVENT = threading.Event()
 UPDATE_WAKE_EVENT = threading.Event()
 CB_ANSWERED = object()
@@ -146,6 +150,57 @@ def configure_paths(
     PATHS.log_dir = resolved.log_dir
     PATHS.log_file = resolved.log_file
     return PATHS
+
+
+def start_tracked_thread(
+    target: Callable[..., Any],
+    *,
+    args: tuple[Any, ...] = (),
+    kwargs: dict[str, Any] | None = None,
+    name: str = "hub-bg-worker",
+) -> threading.Thread:
+    """Start a daemon thread and register it for bounded join during shutdown."""
+    thread_holder: list[threading.Thread] = []
+
+    def _runner() -> None:
+        try:
+            target(*args, **(kwargs or {}))
+        finally:
+            if thread_holder:
+                with _BG_THREADS_LOCK:
+                    _BG_THREADS.discard(thread_holder[0])
+
+    thread = threading.Thread(target=_runner, name=name, daemon=True)
+    thread_holder.append(thread)
+    with _BG_THREADS_LOCK:
+        _BG_THREADS.add(thread)
+    try:
+        thread.start()
+    except BaseException:
+        with _BG_THREADS_LOCK:
+            _BG_THREADS.discard(thread)
+        raise
+    return thread
+
+
+def join_tracked_threads(timeout: float = 2.0) -> None:
+    """Join registered background threads within a shared bounded deadline."""
+    current = threading.current_thread()
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    with _BG_THREADS_LOCK:
+        threads = list(_BG_THREADS)
+    for thread in threads:
+        if thread is current or not thread.is_alive():
+            with _BG_THREADS_LOCK:
+                _BG_THREADS.discard(thread)
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning("Background Hub thread %s still alive at shutdown deadline", thread.name)
+            break
+        thread.join(timeout=remaining)
+        if thread.is_alive():
+            logger.warning("Background Hub thread %s did not stop within %.1fs", thread.name, timeout)
 
 
 def configure_file_logging() -> None:

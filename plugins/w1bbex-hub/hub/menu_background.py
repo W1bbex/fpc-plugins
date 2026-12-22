@@ -5,7 +5,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from .runtime import CACHE_TTL_SECONDS, STOP_EVENT, VERSION, logger
+from .runtime import CACHE_TTL_SECONDS, STOP_EVENT, VERSION, logger, start_tracked_thread
 
 
 class MenuBackground:
@@ -80,12 +80,11 @@ class MenuBackground:
             self.running = True
 
         try:
-            threading.Thread(
-                target=self._run_refresh_worker,
+            start_tracked_thread(
+                self._run_refresh_worker,
                 args=(refresh, is_fresh),
                 name="hub-menu-refresh",
-                daemon=True,
-            ).start()
+            )
         except Exception:
             logger.exception("Failed to start background menu refresh thread")
             with self.lock:

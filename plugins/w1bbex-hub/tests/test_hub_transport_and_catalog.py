@@ -370,3 +370,91 @@ def test_configure_file_logging_closes_old_handler_on_path_change(tmp_path: Path
 
     shutil.rmtree(root1)
     shutil.rmtree(root2)
+
+
+def test_transport_release_callback_and_bounded_html_alert() -> None:
+    from hub import transport as hub_transport
+
+    fake_bot = MagicMock()
+    tp = hub_transport.TelegramTransport(bot=fake_bot)
+    cb = _make_callback(data="hub:main")
+    tp.ack(cb, "ok")
+    assert tp.is_acked(cb) is True
+    tp.release_callback(cb)
+    assert cb.id not in tp._acked_callbacks
+
+    huge = "<script>" * 1200
+    tp.alert(cb, huge, show_alert=True)
+    sent_html = fake_bot.send_message.call_args.args[1]
+    assert len(sent_html) <= 4096
+
+
+def test_compact_callbacks_evicts_least_recently_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hub.ui import kit
+
+    monkeypatch.setattr(kit, "_COMPACT_CALLBACK_LIMIT", 2)
+    monkeypatch.setattr(kit, "_COMPACT_CALLBACKS", kit.collections.OrderedDict())
+    t1 = kit.compact_callback_data("hub:info:" + "a" * 80)
+    t2 = kit.compact_callback_data("hub:info:" + "b" * 80)
+    assert kit.resolve_callback_data(t1) == "hub:info:" + "a" * 80
+    t3 = kit.compact_callback_data("hub:info:" + "c" * 80)
+    assert kit.resolve_callback_data(t1) == "hub:info:" + "a" * 80
+    assert kit.resolve_callback_data(t2) == t2
+    assert kit.resolve_callback_data(t3) == "hub:info:" + "c" * 80
+
+
+def test_get_cached_catalog_returns_deep_copy(isolated_hub: Path) -> None:
+    from hub import catalog
+
+    runtime.PLUGINS_CACHE["items"] = [{"id": "demo", "nested": {"tags": ["a"]}}]
+    snap = catalog.get_cached_catalog()
+    snap[0]["nested"]["tags"].append("mutated")
+    assert runtime.PLUGINS_CACHE["items"][0]["nested"]["tags"] == ["a"]
+
+
+def test_outcomes_and_screens_clamp_escaped_text_and_guard_licenses() -> None:
+    from hub.ui import outcomes, screens
+
+    huge = "<&\">" * 1500
+    t_inst, _ = outcomes.render_install_result("demo", "Demo", True, huge, is_update=False)
+    t_rel, _ = outcomes.render_hub_release("0.6.1", "0.7.0", huge)
+    t_upd_err, _ = outcomes.render_hub_update_error(huge)
+    t_lic_bad, _ = outcomes.render_licenses("not-a-dict")  # type: ignore[arg-type]
+    many_keys = {f"plugin_{i}": f"KEY-{i}-" + "X" * 30 for i in range(250)}
+    t_lic_many, _ = outcomes.render_licenses(many_keys)
+    t_diag, _ = screens.render_plugin_diagnostics(
+        {"id": "demo", "name": "Demo", "commands": [(f"c{i}", huge) for i in range(3)]}
+    )
+    t_chk, _ = screens.render_check_updates_result(
+        "1.0", True, True, [{"name": huge, "latest_version": "2.0"} for _ in range(5)]
+    )
+    for rendered in (t_inst, t_rel, t_upd_err, t_lic_bad, t_lic_many, t_diag, t_chk):
+        assert len(rendered) <= 4096
+    assert "Пока нет ключей" in t_lic_bad
+    assert "и ещё" in t_lic_many
+
+
+def test_user_facing_errors_are_sanitized(isolated_hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import requests
+    from hub import hub_api, installer, installer_loader
+
+    secret = "http://user:pass@127.0.0.1:8080/secret-path"
+    monkeypatch.setattr(hub_api.requests, "post", MagicMock(side_effect=requests.RequestException(secret)))
+    ok_trial, msg_trial = hub_api.request_trial_key(make_fake_cardinal(), "demo", SimpleNamespace(id=1, username="u"))
+    assert ok_trial is False and secret not in msg_trial
+
+    monkeypatch.setattr(installer.requests, "post", MagicMock(side_effect=requests.RequestException(secret)))
+    resp, msg_dl = installer._fetch_download_response(make_fake_cardinal(), "demo", None, None)
+    assert resp is None and msg_dl is not None and secret not in msg_dl
+
+    stub = isolated_hub / "plugins" / "stub.py"
+    stub.write_text(f"{runtime.LOADER_HEADER}\n", encoding="utf-8")
+    monkeypatch.setattr(installer_loader.os, "remove", MagicMock(side_effect=OSError(secret)))
+    ok_rm, msg_rm = installer_loader.remove_hub_stub(str(stub))
+    assert ok_rm is False and msg_rm is not None and secret not in msg_rm
+
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    monkeypatch.setattr(handlers, "update_data", MagicMock(side_effect=OSError(secret)))
+    controller.remind_handler(_make_callback(), "demo_1.0")
+    assert secret not in cardinal.telegram.bot.answer_callback_query.call_args.args[1]

@@ -6,6 +6,7 @@ from html import unescape
 from html.parser import HTMLParser
 from typing import Any
 
+from ..core import mask_key as mask_key
 from .kit import esc
 
 STATUS_BADGES: dict[str, tuple[str, str]] = {
@@ -41,11 +42,6 @@ def description_preview(raw: Any, limit: int = 100) -> str:
     parser.feed(str(raw or ""))
     text = " ".join(unescape("".join(parser.parts)).split()) or "Описание пока не добавлено"
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
-
-
-def mask_key(key: Any) -> str:
-    value = str(key or "")
-    return f"{value[:4]}…{value[-4:]}" if len(value) > 10 else "•" * max(4, len(value))
 
 
 def format_command_lines(commands: list[tuple[str, str]]) -> list[str]:

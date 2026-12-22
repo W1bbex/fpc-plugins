@@ -28,7 +28,6 @@ from .outcomes import (
     render_licenses,
     render_missing_key_notice,
     render_post_restart_report,
-    render_resources,
     render_restart_in_progress,
     render_trial_activated,
     render_trial_prompt,
@@ -45,6 +44,7 @@ from .screens import (
     render_main_menu,
     render_plugin_diagnostics,
     render_plugins_menu,
+    render_resources,
     render_settings,
 )
 

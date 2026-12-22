@@ -55,7 +55,14 @@ def notify_hub_update(cardinal: Any, data: dict[str, Any]) -> int:
         return 0
 
     try:
-        update_data(lambda current: current.setdefault("notified_updates", {}).__setitem__(update_key, -1))
+        def _mark_hub_notified(current: dict[str, Any], key: str = update_key) -> None:
+            notified = current.get("notified_updates")
+            if not isinstance(notified, dict):
+                notified = {}
+                current["notified_updates"] = notified
+            notified[key] = -1
+
+        update_data(_mark_hub_notified)
     except OSError:
         logger.exception("Failed recording Hub update notification")
     return 1

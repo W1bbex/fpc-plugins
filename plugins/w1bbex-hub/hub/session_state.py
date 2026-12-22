@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import threading
 from typing import Any
 
@@ -10,6 +11,7 @@ STATE_AWAIT_INTERVAL = "hub:await_interval"
 HUB_STEP_STATES = frozenset({STATE_AWAIT_KEY, STATE_AWAIT_INTERVAL})
 
 _CATALOG_VIEWS_MAX = 128
+_HUB_STATES_MAX = 256
 
 
 class HubSessionState:
@@ -18,7 +20,7 @@ class HubSessionState:
     def __init__(self) -> None:
         self._views_lock = threading.Lock()
         self._catalog_views: dict[tuple[int, int], str] = {}
-        self._hub_states: dict[tuple[int, int], dict[str, Any]] = {}
+        self._hub_states: collections.OrderedDict[tuple[int, int], dict[str, Any]] = collections.OrderedDict()
         self._actions_lock = threading.Lock()
         self._in_flight_actions: set[str] = set()
 
@@ -38,6 +40,18 @@ class HubSessionState:
                 return False
             self._in_flight_actions.add(key)
             return True
+
+    def try_begin_restart(self) -> str | None:
+        """Atomically acquire restart guard when no mutation or Hub update is running."""
+        with self._actions_lock:
+            if "restart" in self._in_flight_actions:
+                return "Перезапуск уже выполняется · подождите"
+            if "update_hub" in self._in_flight_actions:
+                return "Дождитесь завершения обновления Hub перед перезапуском"
+            if any(key.startswith("mutation:") for key in self._in_flight_actions):
+                return "Дождитесь завершения операции над плагином перед перезапуском"
+            self._in_flight_actions.add("restart")
+            return None
 
     def is_action_in_flight(self, key: str) -> bool:
         with self._actions_lock:
@@ -71,11 +85,15 @@ class HubSessionState:
             set_state(chat_id, message_id, user_id, state, data or {})
             return
         with self._views_lock:
-            self._hub_states[(chat_id, user_id)] = {
+            key = (chat_id, user_id)
+            self._hub_states[key] = {
                 "state": state,
                 "mid": message_id,
                 "data": data or {},
             }
+            self._hub_states.move_to_end(key)
+            while len(self._hub_states) > _HUB_STATES_MAX:
+                self._hub_states.popitem(last=False)
 
     def get_step_state(self, tg: Any, chat_id: int, user_id: int) -> dict[str, Any] | None:
         get_state = getattr(tg, "get_state", None)

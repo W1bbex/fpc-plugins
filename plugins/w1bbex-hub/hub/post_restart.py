@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -168,12 +167,6 @@ def _deliver_post_restart_message(
     retry_delay: float,
 ) -> bool:
     old_msg_id = pending.get("message_id")
-    if old_msg_id:
-        try:
-            bot.delete_message(chat_id, old_msg_id)
-        except Exception:
-            logger.debug("Could not delete transient restart message %s", old_msg_id, exc_info=True)
-
     action = str(pending.get("action") or "general")
     pid = str(pending.get("plugin_id") or "")
     for attempt in range(2):
@@ -189,6 +182,11 @@ def _deliver_post_restart_message(
                 text,
                 reply_markup=kb,
             )
+            if old_msg_id:
+                try:
+                    bot.delete_message(chat_id, old_msg_id)
+                except Exception:
+                    logger.debug("Could not delete transient restart message %s", old_msg_id, exc_info=True)
             try:
                 clear_pending_restart(pending)
             except OSError:
@@ -198,7 +196,8 @@ def _deliver_post_restart_message(
         except Exception:
             if attempt == 0 and retry_delay > 0:
                 logger.warning("Retrying post-restart Hub notice delivery to chat %s", chat_id, exc_info=True)
-                time.sleep(retry_delay)
+                if STOP_EVENT.wait(retry_delay):
+                    break
             else:
                 logger.exception("Failed sending post-restart Hub report to chat %s", chat_id)
     return False

@@ -103,14 +103,12 @@ class HubController:
                     self.transport.alert(c, "Не удалось выполнить действие · откройте /hub и повторите попытку")
             finally:
                 if cb_id is not None:
-                    with self.transport._acked_lock:
-                        was_acked = cb_id in self.transport._acked_callbacks
-                    if not was_acked:
+                    if not self.transport.is_acked(c):
                         try:
                             self.transport.ack(c)
                         except Exception:
                             logger.debug("Could not acknowledge callback", exc_info=True)
-                    self.transport._unack(cb_id)
+                    self.transport.release_callback(c)
         return wrapper
 
     def resources_menu(self, c: CallbackQuery) -> None:
@@ -170,9 +168,17 @@ class HubController:
         if shown_version:
             pid_ver = f"{pid_ver}_{shown_version}"
         try:
-            update_data(lambda d: d.setdefault("notified_updates", {}).__setitem__(pid_ver, time.time() + 86400))
-        except OSError as exc:
-            return self.transport.alert(c, f"Ошибка сохранения: {exc}")
+            def _mark_remind(d: dict[str, Any], key: str = pid_ver) -> None:
+                notified = d.get("notified_updates")
+                if not isinstance(notified, dict):
+                    notified = {}
+                    d["notified_updates"] = notified
+                notified[key] = time.time() + 86400
+
+            update_data(_mark_remind)
+        except OSError:
+            logger.exception("Failed saving update reminder for %s", pid_ver)
+            return self.transport.alert(c, "Ошибка сохранения настроек.")
 
         self.transport.alert(c, "Напоминание отложено на 24 часа")
         if msg is not None:
@@ -185,8 +191,9 @@ class HubController:
     def toggle_notify_msg_handler(self, c: CallbackQuery) -> Any:
         try:
             updated, _ = update_data(lambda d: d.__setitem__("notify_updates", not d.get("notify_updates", True)))
-        except OSError as exc:
-            return self.transport.alert(c, f"Ошибка сохранения: {exc}")
+        except OSError:
+            logger.exception("Failed saving notify_updates toggle")
+            return self.transport.alert(c, "Ошибка сохранения настроек.")
 
         enabled = updated.get("notify_updates", True)
         self.transport.alert(c, "Уведомления включены" if enabled else "Уведомления выключены", show_alert=False)

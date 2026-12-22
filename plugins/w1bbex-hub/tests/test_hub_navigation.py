@@ -356,3 +356,24 @@ def test_long_description_paginates_and_expand_button_tracks_actual_truncation(
     assert "Страница 2 из" in page2_text
     assert any(btn.callback_data == "hub:description:autosmm:0" for row in page2_kb.keyboard for btn in row)
     assert any(btn.callback_data == "hub:info:autosmm" and "Свернуть" in btn.text for row in page2_kb.keyboard for btn in row)
+
+
+def test_invalid_interval_retry_deletes_previous_prompt_and_prefers_message_id(
+    isolated_hub: Path,
+) -> None:
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    cb = callback()
+    cardinal.telegram.bot.reply_to.side_effect = None
+    cardinal.telegram.bot.reply_to.return_value = SimpleNamespace(message_id=777, id=111)
+    bad_msg = SimpleNamespace(
+        text="1",
+        from_user=SimpleNamespace(id=42),
+        chat=SimpleNamespace(id=777),
+        message_id=50,
+    )
+    controller.navigation.process_interval_input(bad_msg, cb, prompt_msg_id=321)
+    cardinal.telegram.bot.delete_message.assert_called_once_with(777, 321)
+    state = cardinal.telegram.get_state(777, 42)
+    assert state is not None
+    assert state["data"]["prompt_msg_id"] == 777

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import threading
 import time
 from typing import Any
 
@@ -13,7 +12,7 @@ from . import hub_api, installer
 from .core import extract_py_plugin_metadata
 from .plugin_inspector import get_disk_hub_pending_version
 from .post_restart import save_restart_marker
-from .runtime import CB_ANSWERED, PATHS, STOP_EVENT, logger
+from .runtime import CB_ANSWERED, PATHS, STOP_EVENT, logger, start_tracked_thread
 from .session_state import HubSessionState
 from .storage import load_data, save_pending_restart
 from .transport import TelegramTransport
@@ -76,23 +75,36 @@ class HubUpdateActions:
         msg_obj = c.message
         if msg_obj is None:
             return self.transport.alert(c, "Сообщение устарело. Откройте /hub заново.")
-        parts = (arg or "general").split(":", 1)
-        action = parts[0] or "general"
-        pid = parts[1] if len(parts) > 1 else ""
-        msg_id = getattr(msg_obj, "id", None)
+        blocker = self.session.try_begin_restart()
+        if blocker is not None:
+            return self.transport.alert(c, blocker)
+        try:
+            parts = (arg or "general").split(":", 1)
+            action = parts[0] or "general"
+            pid = parts[1] if len(parts) > 1 else ""
+            raw_msg_id = getattr(msg_obj, "message_id", None)
+            msg_id = raw_msg_id if raw_msg_id is not None else getattr(msg_obj, "id", None)
 
-        self._refresh_or_create_restart_marker(msg_obj.chat.id, msg_id, action, pid)
-        logger.info(
-            "Restarting Cardinal via Hub (action=%s pid=%s chat_id=%s msg_id=%s)",
-            action,
-            pid or "-",
-            msg_obj.chat.id,
-            msg_id,
-        )
-        self.transport.edit_html(render_restart_in_progress(), msg_obj.chat.id, msg_obj.id)
-        self.transport.ack(c, "Перезапуск запущен")
-        installer.trigger_cardinal_restart()
-        return CB_ANSWERED
+            self._refresh_or_create_restart_marker(msg_obj.chat.id, msg_id, action, pid)
+            logger.info(
+                "Restarting Cardinal via Hub (action=%s pid=%s chat_id=%s msg_id=%s)",
+                action,
+                pid or "-",
+                msg_obj.chat.id,
+                msg_id,
+            )
+            try:
+                self.transport.edit_html(render_restart_in_progress(), msg_obj.chat.id, msg_obj.id)
+            except Exception:
+                logger.debug("Could not edit restart-in-progress message", exc_info=True)
+            try:
+                self.transport.ack(c, "Перезапуск запущен")
+            except Exception:
+                logger.debug("Could not acknowledge restart callback", exc_info=True)
+            installer.trigger_cardinal_restart()
+            return CB_ANSWERED
+        finally:
+            self.session.end_action("restart")
 
     def run_hub_update(self, msg_obj: Any, action_key: str, *, confirmed_version: str | None = None) -> None:
         try:
@@ -146,15 +158,13 @@ class HubUpdateActions:
 
         version_kwargs = {"confirmed_version": confirmed_version} if confirmed_version is not None else {}
         if background:
-            worker = threading.Thread(
-                target=self.run_hub_update,
-                args=(msg_obj, action_key),
-                kwargs=version_kwargs,
-                name="hub-self-update",
-                daemon=True,
-            )
             try:
-                worker.start()
+                start_tracked_thread(
+                    self.run_hub_update,
+                    args=(msg_obj, action_key),
+                    kwargs=version_kwargs,
+                    name="hub-self-update",
+                )
             except Exception:
                 self.session.end_action(action_key)
                 raise

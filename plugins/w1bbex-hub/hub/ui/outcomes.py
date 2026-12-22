@@ -6,10 +6,9 @@ from typing import TYPE_CHECKING, Any
 
 from telebot.types import InlineKeyboardMarkup
 
-from ..runtime import DEFAULT_CHANNEL_URL, GITHUB_URL, SUPPORT_URL
 from .formatters import basename_label, format_command_lines, format_primary_command, mask_key
 from .icons import tg_icon
-from .kit import Btn, CardBuilder, KeyboardBuilder, bold, code, esc
+from .kit import Btn, CardBuilder, KeyboardBuilder, bold, code, esc, fit_card_with_text
 
 if TYPE_CHECKING:
     from ..core import PluginUpdateDTO
@@ -60,10 +59,13 @@ def render_install_result(
     if success:
         action = "update" if is_update else "install"
         verb = "обновлён на диске" if is_update else "установлен на диск"
-        card = CardBuilder(tg_icon("check"), f"{plugin_label} {verb}")
-        if message:
-            card.quote(esc(message[:2500]))
-        card.paragraph("Изменения сохранены · перезапустите Cardinal для запуска новой версии")
+        def _ok_card(body: str) -> str:
+            c = CardBuilder(tg_icon("check"), f"{plugin_label} {verb}")
+            if body:
+                c.quote(esc(body))
+            c.paragraph("Изменения сохранены · перезапустите Cardinal для запуска новой версии")
+            return c.build()
+        text = fit_card_with_text(_ok_card, (message or "")[:2500])
         kb.row(Btn("Перезапустить Cardinal", f"hub:restart:{action}:{plugin_id}", style="success"))
         kb.row(
             Btn("Карточка плагина", f"hub:info:{plugin_id}"),
@@ -71,15 +73,18 @@ def render_install_result(
         )
         kb.row(Btn("Главная", "hub:main"))
     else:
-        card = CardBuilder(tg_icon("cross"), f"Не удалось установить {plugin_label}")
-        card.quote(esc(message[:3500]))
+        def _err_card(body: str) -> str:
+            c = CardBuilder(tg_icon("cross"), f"Не удалось установить {plugin_label}")
+            c.quote(esc(body))
+            return c.build()
+        text = fit_card_with_text(_err_card, (message or "")[:3500])
         if confirmed_version is None:
             kb.row(Btn("Повторить", f"hub:install:{plugin_id}", style="primary"))
         kb.row(
             Btn("К плагину", f"hub:info:{plugin_id}"),
             Btn("Главная", "hub:main"),
         )
-    return card.build(), kb.build()
+    return text, kb.build()
 
 
 def render_delete_result(
@@ -124,17 +129,19 @@ def render_delete_result(
 
 
 def render_hub_release(current: str, latest: str | None, notes: str | None, loading: bool = False) -> tuple[str, InlineKeyboardMarkup]:
-    card = CardBuilder(tg_icon("refresh"), "Что нового в W1bbex Hub")
-    card.paragraph(f"Текущая версия: {code(current)}\nНовая версия: {code(latest) if latest else 'уточняется' if loading else 'неизвестна'}")
-    card.quote(esc(("Загружаем описание…" if loading else (notes or "Описание изменений пока недоступно"))[:2500]))
+    status_label = code(latest) if latest else ("уточняется" if loading else "неизвестна")
+    raw_notes = ("Загружаем описание…" if loading else (notes or "Описание изменений пока недоступно"))[:2500]
+    def _card(body: str) -> str:
+        c = CardBuilder(tg_icon("refresh"), "Что нового в W1bbex Hub")
+        c.paragraph(f"Текущая версия: {code(current)}\nНовая версия: {status_label}")
+        c.quote(esc(body))
+        return c.build()
     kb = KeyboardBuilder()
     if not loading:
-        if latest:
-            kb.row(Btn("Обновить Hub", f"hub:download_hub:{latest}", style="success", icon="download"))
-        else:
-            kb.row(Btn("Повторить проверку", "hub:update_hub", style="primary", icon="refresh"))
+        kb.row(Btn("Обновить Hub", f"hub:download_hub:{latest}", style="success", icon="download") if latest
+               else Btn("Повторить проверку", "hub:update_hub", style="primary", icon="refresh"))
     kb.row(Btn("Назад", "hub:main", style="danger", icon="back"))
-    return card.build(), kb.build()
+    return fit_card_with_text(_card, raw_notes), kb.build()
 
 
 def render_hub_update_result(disk_ver: str | None) -> tuple[str, InlineKeyboardMarkup]:
@@ -155,33 +162,14 @@ def render_hub_update_result(disk_ver: str | None) -> tuple[str, InlineKeyboardM
 
 def render_hub_update_error(message: str) -> tuple[str, InlineKeyboardMarkup]:
     """Render error card when W1bbex Hub self-update fails."""
-    card = CardBuilder(tg_icon("cross"), "Не удалось обновить W1bbex Hub")
-    card.quote(esc(message[:3500]))
+    def _card(body: str) -> str:
+        c = CardBuilder(tg_icon("cross"), "Не удалось обновить W1bbex Hub")
+        c.quote(esc(body))
+        return c.build()
     kb = KeyboardBuilder()
     kb.row(Btn("Повторить", "hub:download_hub", style="primary"))
     kb.row(Btn("Главная", "hub:main"))
-    return card.build(), kb.build()
-
-
-def render_resources() -> tuple[str, InlineKeyboardMarkup]:
-    """Render official community, repository, and support links."""
-    card = CardBuilder(tg_icon("link"), "Ресурсы W1bbex Hub")
-    card.tree(
-        "<b>Официальные ссылки</b>",
-        [
-            "Канал с релизами и новостями плагинов",
-            "Исходный код, документация и отчёты",
-            "Личная поддержка и помощь с ключами",
-        ],
-    )
-    kb = KeyboardBuilder()
-    kb.row(
-        Btn("Канал", url=DEFAULT_CHANNEL_URL, style="primary"),
-        Btn("GitHub", url=GITHUB_URL),
-    )
-    kb.row(Btn("Написать в поддержку", url=SUPPORT_URL))
-    kb.row(Btn("Главная", "hub:main"))
-    return card.build(), kb.build()
+    return fit_card_with_text(_card, (message or "")[:3500]), kb.build()
 
 
 def _render_hub_restart_report(
@@ -291,21 +279,35 @@ def render_post_restart_report(
 
 
 def render_licenses(keys: dict[str, str], names: dict[str, str] | None = None) -> tuple[str, InlineKeyboardMarkup]:
-    """Render saved license keys overview with safe key masking."""
-    card = CardBuilder(tg_icon("key"), "Сохранённые ключи")
-    card.paragraph("Действительность, срок и привязка проверяются сервером при установке")
-    if not keys:
-        card.quote("Пока нет ключей · добавьте свой или запросите пробный доступ в карточке плагина")
+    """Render saved license keys overview with safe key masking and 4096-char cap."""
+    safe_keys = keys if isinstance(keys, dict) else {}
+    safe_names = names if isinstance(names, dict) else {}
+    def _card(lines: list[str] | None) -> str:
+        c = CardBuilder(tg_icon("key"), "Сохранённые ключи")
+        c.paragraph("Действительность, срок и привязка проверяются сервером при установке")
+        if lines is None:
+            c.quote("Пока нет ключей · добавьте свой или запросите пробный доступ в карточке плагина")
+        else:
+            c.tree(f"<b>Сохранённые ключи ({len(safe_keys)})</b>", lines)
+        return c.build()
+    if not safe_keys:
+        text = _card(None)
     else:
-        lines = []
-        for pid, key in sorted(keys.items()):
-            lines.append(f"{bold((names or {}).get(pid, pid))} — {code(mask_key(key))}")
-        card.tree(f"<b>Сохранённые ключи ({len(keys)})</b>", lines)
-
-    kb = KeyboardBuilder()
-    kb.row(Btn("Добавить ключ", "hub:activate_key", style="primary", icon="key"))
-    kb.row(Btn("Главная", "hub:main"))
-    return card.build(), kb.build()
+        items = sorted(safe_keys.items(), key=lambda kv: str(kv[0]))
+        lines: list[str] = []
+        for idx, (pid, key) in enumerate(items):
+            entry = f"{bold(safe_names.get(pid, pid))} — {code(mask_key(key))}"
+            rest = len(items) - idx - 1
+            trial = [*lines, entry, *([f"<i>… и ещё {rest}</i>"] if rest else [])]
+            if len(_card(trial)) > 4096 and lines:
+                lines.append(f"<i>… и ещё {len(items) - idx}</i>")
+                break
+            lines.append(entry)
+        text = _card(lines)
+        if len(text) > 4096:
+            text = text[:4095] + "…"
+    kb = KeyboardBuilder().row(Btn("Добавить ключ", "hub:activate_key", style="primary", icon="key")).row(Btn("Главная", "hub:main"))
+    return text, kb.build()
 
 
 def render_trial_prompt(plugin_info: dict[str, Any], plugin_name: str) -> tuple[str, InlineKeyboardMarkup]:
@@ -427,14 +429,7 @@ def render_update_notification(
             card.quote(esc(changelog_text))
         return card.build()
 
-    rendered_text = _build_update_card(changelog)
-    if len(rendered_text) > 4096:
-        limit = len(changelog)
-        while len(rendered_text) > 4096 and limit > 0:
-            excess = len(rendered_text) - 4096
-            limit = max(0, limit - max(excess, limit // 4 + 1))
-            trimmed = (changelog[:limit].rstrip() + "…") if limit > 0 else ""
-            rendered_text = _build_update_card(trimmed)
+    rendered_text = fit_card_with_text(_build_update_card, changelog)
 
     kb = KeyboardBuilder()
     if update.get("target") == "hub":

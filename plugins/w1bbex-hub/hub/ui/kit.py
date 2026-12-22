@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import collections
 import copy
 import hashlib
 import html
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, Literal
@@ -21,7 +22,7 @@ _MAX_CALLBACK_BYTES = 64
 _COMPACT_CALLBACK_PREFIX = "hub:cb:"
 _COMPACT_CALLBACK_LIMIT = 512
 _COMPACT_CALLBACK_LOCK = threading.Lock()
-_COMPACT_CALLBACKS: dict[str, str] = {}
+_COMPACT_CALLBACKS: collections.OrderedDict[str, str] = collections.OrderedDict()
 
 
 def compact_callback_data(callback_data: str | None) -> str | None:
@@ -33,8 +34,9 @@ def compact_callback_data(callback_data: str | None) -> str | None:
     token = f"{_COMPACT_CALLBACK_PREFIX}{hashlib.sha256(callback_data.encode('utf-8')).hexdigest()[:16]}"
     with _COMPACT_CALLBACK_LOCK:
         _COMPACT_CALLBACKS[token] = callback_data
+        _COMPACT_CALLBACKS.move_to_end(token)
         while len(_COMPACT_CALLBACKS) > _COMPACT_CALLBACK_LIMIT:
-            _COMPACT_CALLBACKS.pop(next(iter(_COMPACT_CALLBACKS)))
+            _COMPACT_CALLBACKS.popitem(last=False)
     return token
 
 
@@ -43,7 +45,11 @@ def resolve_callback_data(callback_data: str | None) -> str | None:
     if not isinstance(callback_data, str) or not callback_data.startswith(_COMPACT_CALLBACK_PREFIX):
         return callback_data
     with _COMPACT_CALLBACK_LOCK:
-        return _COMPACT_CALLBACKS.get(callback_data, callback_data)
+        resolved = _COMPACT_CALLBACKS.get(callback_data)
+        if resolved is None:
+            return callback_data
+        _COMPACT_CALLBACKS.move_to_end(callback_data)
+        return resolved
 
 
 def esc(value: Any) -> str:
@@ -351,6 +357,19 @@ def render_tree_lines(items: Sequence[str], indent: str = " ") -> list[str]:
         f"{indent}{'└' if idx == last_idx else '├'} {line}"
         for idx, line in enumerate(items)
     ]
+
+
+def fit_card_with_text(build_fn: Callable[[str], str], raw_text: str, cap: int = 4096) -> str:
+    """Trim raw text before HTML escaping until the full rendered card fits within cap."""
+    text = raw_text
+    rendered = build_fn(text)
+    limit = len(text)
+    while len(rendered) > cap and limit > 0:
+        excess = len(rendered) - cap
+        limit = max(0, limit - max(excess, limit // 4 + 1))
+        text = (raw_text[:limit].rstrip() + "…") if limit > 0 else ""
+        rendered = build_fn(text)
+    return rendered if len(rendered) <= cap else rendered[: cap - 1] + "…"
 
 
 class CardBuilder:

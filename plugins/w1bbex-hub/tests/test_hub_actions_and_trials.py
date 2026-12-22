@@ -122,22 +122,23 @@ def test_trial_confirm_error_in_thread_survives_acked_query_and_sends_html_alert
     monkeypatch.setattr(hub_api, "request_trial_key", lambda *a, **kw: (False, "Лимит пробных периодов исчерпан"))
 
     done = threading.Event()
-    orig_alert = controller.transport.alert
+    orig_edit_html = controller.transport.edit_html
 
-    def tracked_alert(*args, **kwargs):
-        res = orig_alert(*args, **kwargs)
+    def tracked_edit_html(*args, **kwargs):
+        res = orig_edit_html(*args, **kwargs)
         done.set()
         return res
 
-    monkeypatch.setattr(controller.transport, "alert", tracked_alert)
+    monkeypatch.setattr(controller.transport, "edit_html", tracked_edit_html)
 
     wrapped = controller.wrap_cb(lambda c: controller.actions.trial_confirm(c, "demo", background=True))
     wrapped(cb)
 
     assert done.wait(timeout=3)
-    assert cardinal.telegram.bot.send_message.call_count >= 1
-    sent_text = cardinal.telegram.bot.send_message.call_args[0][1]
-    assert "Лимит пробных периодов исчерпан" in sent_text
+    cardinal.telegram.bot.send_message.assert_not_called()
+    assert cardinal.telegram.bot.edit_message_text.call_count >= 1
+    edited_text = cardinal.telegram.bot.edit_message_text.call_args[0][0]
+    assert "Лимит пробных периодов исчерпан" in edited_text
 
 
 def test_interval_input_slash_command_cancels_and_deletes_prompt(
@@ -293,7 +294,7 @@ def test_catalog_unavailable_preserves_confirmed_version_on_retry(isolated_hub: 
 def test_trial_confirm_and_hub_update_release_action_lock_on_thread_start_error(
     isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hub import handlers, hub_actions
+    from hub import handlers
 
     cardinal = make_fake_cardinal(authorized_users={42})
     controller = handlers.HubController(cardinal)
@@ -304,7 +305,7 @@ def test_trial_confirm_and_hub_update_release_action_lock_on_thread_start_error(
     )
 
     monkeypatch.setattr(
-        hub_actions.threading.Thread,
+        runtime.threading.Thread,
         "start",
         lambda _self: (_ for _ in ()).throw(RuntimeError("can't start new thread")),
     )
@@ -531,3 +532,76 @@ def test_hub_update_actions_cover_restart_marker_refresh_errors_and_background_d
         assert "уже выполняется" in cardinal.telegram.bot.answer_callback_query.call_args.args[1].lower()
     finally:
         controller.session.end_action("update_hub")
+
+
+def test_trial_confirm_background_error_edits_card_without_duplicate_send(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    monkeypatch.setattr(hub_api, "get_plugins", lambda: [{"id": "demo", "name": "Demo", "is_free": False}])
+    monkeypatch.setattr(hub_api, "request_trial_key", lambda *a, **kw: (False, "Уже использован"))
+
+    cb = _make_callback(data="hub:trial_confirm:demo", chat_id=123, msg_id=456)
+    controller.transport.ack(cb, "Запрос...")
+    controller.actions.licenses.run_trial_confirm(cb, "demo", cb.message, "trial:demo")
+
+    cardinal.telegram.bot.edit_message_text.assert_called_once()
+    cardinal.telegram.bot.send_message.assert_not_called()
+
+
+def test_restart_blocks_during_active_mutation_or_update_and_tolerates_edit_error(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    restarted: list[bool] = []
+    monkeypatch.setattr(installer, "trigger_cardinal_restart", lambda: restarted.append(True))
+    cb = _make_callback(data="hub:restart:general")
+
+    for busy_key in ("mutation:demo", "update_hub", "restart"):
+        assert controller.session.try_begin_action(busy_key) is True
+        try:
+            controller.actions.restart_cardinal_handler(cb, "general")
+            assert restarted == []
+        finally:
+            controller.session.end_action(busy_key)
+
+    cardinal.telegram.bot.edit_message_text.side_effect = RuntimeError("edit failed")
+    controller.actions.restart_cardinal_handler(cb, "general")
+    assert restarted == [True]
+    assert storage.load_data()["pending_restart"]["action"] == "general"
+
+
+def test_non_dict_keys_and_notified_updates_are_guarded(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hub import hub_updates, lifecycle
+
+    storage.save_data({"keys": "corrupt", "installed": "corrupt", "notified_updates": ["bad"]})
+    cardinal = make_fake_cardinal(authorized_users={42})
+    controller = handlers.HubController(cardinal)
+    cb = _make_callback(data="hub:remind:demo_1.0")
+    controller.remind_handler(cb, "demo_1.0")
+    assert isinstance(storage.load_data()["notified_updates"], dict)
+
+    was_inst, key, ok, _ = controller.actions._check_install_preconditions(
+        "demo", {"id": "demo", "name": "Demo", "is_free": True}, [{"id": "demo"}], None
+    )
+    assert was_inst is False and key is None and ok is True
+
+    storage.save_data({"owner_tg_id": 42, "notify_updates": True, "notified_updates": "bad"})
+    monkeypatch.setattr(hub_updates, "fetch_hub_latest_version", lambda *a: ("9.9.9", True))
+    monkeypatch.setattr(hub_updates, "get_disk_hub_pending_version", lambda: None)
+    assert hub_updates.notify_hub_update(cardinal, storage.load_data()) == 1
+    assert isinstance(storage.load_data()["notified_updates"], dict)
+
+    storage.save_data({"notified_updates": 123})
+    sent = lifecycle._send_pending_plugin_updates(
+        cardinal.telegram.bot,
+        42,
+        [{"id": "demo", "name": "Demo", "latest": "2.0", "update_key": "demo_2.0"}],
+        True,
+    )
+    assert sent == 1
+    assert storage.load_data()["notified_updates"]["demo_2.0"] == -1

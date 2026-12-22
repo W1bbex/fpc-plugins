@@ -25,6 +25,7 @@ from .runtime import (
     UPDATE_WAKE_EVENT,
     close_file_logging,
     configure_file_logging,
+    join_tracked_threads,
     logger,
 )
 from .storage import load_data, peek_pending_restart, process_pending_deletions, update_data
@@ -72,7 +73,11 @@ def _send_pending_plugin_updates(bot: Any, tg_id: Any, pending: list[Any], notif
         update_key = update["update_key"]
         try:
             def _mark_notified(cur: dict[str, Any], key: str = update_key) -> None:
-                cur.setdefault("notified_updates", {})[key] = -1
+                notified = cur.get("notified_updates")
+                if not isinstance(notified, dict):
+                    notified = {}
+                    cur["notified_updates"] = notified
+                notified[key] = -1
 
             update_data(_mark_notified)
             sent_count += 1
@@ -124,10 +129,13 @@ def _update_checker_loop(
     if stop_event.wait(UPDATE_CHECK_INITIAL_DELAY_SECONDS):
         return
     while not stop_event.is_set():
+        wake.clear()
         try:
             run_update_check_cycle(cardinal)
         except Exception:
             logger.exception("Update checker error")
+        if stop_event.is_set():
+            break
         try:
             data = load_data()
         except OSError:
@@ -139,10 +147,9 @@ def _update_checker_loop(
             if isinstance(raw_interval, int) and not isinstance(raw_interval, bool) and 5 <= raw_interval <= 10080
             else 30
         )
-        wake.wait(interval * 60)
-        wake.clear()
         if stop_event.is_set():
             break
+        wake.wait(interval * 60)
 
 
 def prepare_lifecycle_for_init() -> None:
@@ -162,23 +169,17 @@ def start_lifecycle_workers(cardinal: Any, *, arm_fallback: bool) -> None:
             _STATE.update_stop_event.set()
         if _STATE.update_wake_event is not None:
             _STATE.update_wake_event.set()
-        can_reuse = (
-            _STATE.update_thread is not None
-            and _STATE.update_thread.is_alive()
-            and _STATE.update_stop_event is None
+        run_wake = threading.Event()
+        _STATE.update_stop_event = run_stop
+        _STATE.update_wake_event = run_wake
+        thread = threading.Thread(
+            target=_update_checker_loop,
+            args=(cardinal, run_stop, run_wake),
+            name="W1bbexHubUpdateChecker",
+            daemon=True,
         )
-        if not can_reuse:
-            run_wake = threading.Event()
-            _STATE.update_stop_event = run_stop
-            _STATE.update_wake_event = run_wake
-            thread = threading.Thread(
-                target=_update_checker_loop,
-                args=(cardinal, run_stop, run_wake),
-                name="W1bbexHubUpdateChecker",
-                daemon=True,
-            )
-            _STATE.update_thread = thread
-            thread.start()
+        _STATE.update_thread = thread
+        thread.start()
     if arm_fallback:
         arm_post_restart_fallback(cardinal, stop_event=run_stop)
 
@@ -207,6 +208,7 @@ def stop_hub(*_args: Any, timeout: float = 5.0, **_kwargs: Any) -> None:
             _STATE.update_stop_event = None
             _STATE.update_wake_event = None
     stop_post_restart_workers(timeout=timeout)
+    join_tracked_threads(timeout=min(max(0.0, float(timeout)), 2.0))
     close_file_logging()
 
 

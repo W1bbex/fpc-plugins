@@ -18,6 +18,26 @@ from .ui.kit import (
 )
 
 _ACKED_CALLBACKS_MAX = 2048
+_MAX_TG_HTML_CHARS = 4096
+
+
+def _escape_bounded_html(text: str, limit: int = _MAX_TG_HTML_CHARS) -> str:
+    """Escape text for Telegram HTML without splitting entities or exceeding message cap."""
+    raw = text or ""
+    escaped = html.escape(raw)
+    if len(escaped) <= limit:
+        return escaped
+    lo, hi = 0, len(raw)
+    best = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = html.escape(raw[:mid].rstrip() + "…") if mid < len(raw) else escaped
+        if len(candidate) <= limit:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best or "…"
 
 
 def is_authorized(tg: Any, user: Any) -> bool:
@@ -76,9 +96,6 @@ class TelegramTransport:
         if cb_id is None:
             return
         with self._acked_lock:
-            if isinstance(self._acked_callbacks, set):
-                self._acked_callbacks.add(cb_id)
-                return
             if cb_id in self._acked_callbacks:
                 self._acked_callbacks.move_to_end(cb_id)
             else:
@@ -90,17 +107,27 @@ class TelegramTransport:
         if cb_id is None:
             return
         with self._acked_lock:
-            if isinstance(self._acked_callbacks, set):
-                self._acked_callbacks.discard(cb_id)
-            else:
-                self._acked_callbacks.pop(cb_id, None)
+            self._acked_callbacks.pop(cb_id, None)
 
-    def ack(self, callback: Any, text: str | None = None) -> None:
+    def release_callback(self, callback: Any) -> None:
+        """Drop a callback query ID from the in-flight acknowledgement cache."""
+        cb_id = getattr(callback, "id", None)
+        if cb_id is not None:
+            self._unack(cb_id)
+
+    def is_acked(self, callback: Any) -> bool:
+        """Return True if the callback query has already been acknowledged."""
         cb_id = getattr(callback, "id", None)
         lock = self._get_acked_lock()
         with lock:
-            already_acked = getattr(callback, "_hub_acked", False) or (cb_id is not None and cb_id in self._acked_callbacks)
-        if already_acked:
+            return bool(
+                getattr(callback, "_hub_acked", False)
+                or (cb_id is not None and cb_id in self._acked_callbacks)
+            )
+
+    def ack(self, callback: Any, text: str | None = None) -> None:
+        cb_id = getattr(callback, "id", None)
+        if self.is_acked(callback):
             return
         trimmed = text[:200] if text else None
         self.bot.answer_callback_query(callback.id, trimmed, show_alert=False)
@@ -115,7 +142,7 @@ class TelegramTransport:
         trimmed = (text or "")[:200]
         if is_acked:
             if show_alert and getattr(callback, "message", None):
-                self.send_html(callback.message.chat.id, html.escape(text))
+                self.send_html(callback.message.chat.id, _escape_bounded_html(text))
             return CB_ANSWERED
         try:
             self.bot.answer_callback_query(callback.id, trimmed, show_alert=show_alert)
@@ -124,7 +151,7 @@ class TelegramTransport:
         except Exception:
             if show_alert and getattr(callback, "message", None):
                 try:
-                    self.send_html(callback.message.chat.id, html.escape(text))
+                    self.send_html(callback.message.chat.id, _escape_bounded_html(text))
                 except Exception:
                     logger.debug("Fallback alert send_html failed", exc_info=True)
         return CB_ANSWERED

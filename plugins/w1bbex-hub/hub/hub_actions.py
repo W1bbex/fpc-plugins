@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from typing import Any
 
 from telebot.types import CallbackQuery, Message
 
 from . import hub_api, installer
+from .catalog import get_cached_catalog
 from .hub_license_actions import HubLicenseActions
 from .hub_update_actions import HubUpdateActions
 from .plugin_inspector import find_loaded_plugin, inspect_plugin_state, invoke_plugin_command
 from .post_restart import save_restart_marker
-from .runtime import CACHE_LOCK, CB_ANSWERED, PLUGINS_CACHE, STOP_EVENT, logger
+from .runtime import CB_ANSWERED, STOP_EVENT, logger, start_tracked_thread
 from .session_state import HubSessionState
 from .storage import load_data
 from .transport import TelegramTransport
@@ -123,7 +123,8 @@ class HubActions:
         raw_installed = data.get("installed")
         installed: dict[str, Any] = raw_installed if isinstance(raw_installed, dict) else {}
         was_installed = plugin_name in installed
-        key = (data.get("keys") or {}).get(plugin_name)
+        raw_keys = data.get("keys")
+        key = (raw_keys if isinstance(raw_keys, dict) else {}).get(plugin_name)
         if not plugin_info and not catalog and not key:
             return was_installed, key, False, render_catalog_unavailable(plugin_name, confirmed_version=confirmed_version)
         if not key and not is_free:
@@ -186,10 +187,8 @@ class HubActions:
             self.session.end_action(action_key)
 
     def _ack_background_install(self, c: CallbackQuery, plugin_name: str) -> None:
-        with CACHE_LOCK:
-            cached = PLUGINS_CACHE.get("items")
-            cached_list = list(cached) if isinstance(cached, list) else []
-        cached_info = next((x for x in cached_list if isinstance(x, dict) and x.get("id") == plugin_name), None)
+        cached_list = get_cached_catalog()
+        cached_info = next((x for x in cached_list if x.get("id") == plugin_name), None)
         plugin_label = str(cached_info.get("name", plugin_name)) if cached_info else plugin_name
         try:
             self.transport.ack(c, f"Устанавливаю {plugin_label}")
@@ -212,15 +211,13 @@ class HubActions:
         version_kwargs = {"confirmed_version": confirmed_version} if confirmed_version is not None else {}
         if background:
             self._ack_background_install(c, plugin_name)
-            worker = threading.Thread(
-                target=self._run_install_plugin,
-                args=(c, plugin_name, msg_obj, action_key),
-                kwargs={"background": True, **version_kwargs},
-                name=f"hub-install-{plugin_name}",
-                daemon=True,
-            )
             try:
-                worker.start()
+                start_tracked_thread(
+                    self._run_install_plugin,
+                    args=(c, plugin_name, msg_obj, action_key),
+                    kwargs={"background": True, **version_kwargs},
+                    name=f"hub-install-{plugin_name}",
+                )
             except RuntimeError:
                 self.session.end_action(action_key)
                 raise
@@ -232,7 +229,8 @@ class HubActions:
             plugin_info = next((x for x in catalog if x.get("id") == plugin_name), None)
             plugin_label = str(plugin_info.get("name", plugin_name)) if plugin_info else plugin_name
             data = load_data()
-            key = (data.get("keys") or {}).get(plugin_name)
+            raw_keys = data.get("keys")
+            key = (raw_keys if isinstance(raw_keys, dict) else {}).get(plugin_name)
             is_free = bool(plugin_info.get("is_free")) if plugin_info else False
             if (plugin_info or catalog or key) and (key or is_free):
                 try:
@@ -259,13 +257,15 @@ class HubActions:
         if plugin_name not in installed:
             return self.transport.alert(c, "Плагин не установлен или уже удален")
 
+        entry = installed[plugin_name]
+        entry_name = entry.get("name") if isinstance(entry, dict) else None
         p_info = next((x for x in hub_api.get_plugins() if x.get("id") == plugin_name), None) or {
             "id": plugin_name,
-            "name": installed[plugin_name].get("name") or plugin_name,
+            "name": entry_name or plugin_name,
         }
         keys = data.get("keys") if isinstance(data.get("keys"), dict) else None
         state = inspect_plugin_state(self.cardinal, p_info, installed, keys)
-        state["install_token"] = installer.get_install_token(installed[plugin_name])
+        state["install_token"] = installer.get_install_token(entry if isinstance(entry, dict) else {})
         text, kb = render_delete_confirm(state)
         self.transport.edit_html(text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         return None
@@ -308,13 +308,15 @@ class HubActions:
             if target_plugin not in installed:
                 return self.transport.alert(c, "Плагин не установлен или уже удален")
 
+            entry = installed[target_plugin]
+            entry_dict = entry if isinstance(entry, dict) else {}
             p_info = next((x for x in hub_api.get_plugins() if x.get("id") == target_plugin), None) or {
                 "id": target_plugin,
-                "name": installed[target_plugin].get("name") or target_plugin,
+                "name": entry_dict.get("name") or target_plugin,
             }
             keys = data.get("keys") if isinstance(data.get("keys"), dict) else None
             pre_state = inspect_plugin_state(self.cardinal, p_info, installed, keys)
-            current_token = installer.get_install_token(installed[target_plugin])
+            current_token = installer.get_install_token(entry_dict)
 
             if not confirm_token or confirm_token != current_token:
                 pre_state["install_token"] = current_token

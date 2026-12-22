@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -10,7 +9,7 @@ from telebot.types import CallbackQuery, Message
 
 from . import hub_api
 from .catalog import merge_local_plugins
-from .runtime import CB_ANSWERED, STOP_EVENT, logger
+from .runtime import CB_ANSWERED, STOP_EVENT, logger, start_tracked_thread
 from .session_state import STATE_AWAIT_INTERVAL, STATE_AWAIT_KEY, HubSessionState
 from .storage import load_data, update_data
 from .transport import TelegramTransport, is_authorized
@@ -22,6 +21,13 @@ from .ui import (
     render_trial_prompt,
 )
 from .ui.kit import Btn, KeyboardBuilder
+
+
+def _resolve_message_id(msg: Any, fallback: Any = None) -> Any:
+    mid = getattr(msg, "message_id", None)
+    if mid is None:
+        mid = getattr(msg, "id", None)
+    return mid if mid is not None else fallback
 
 
 class HubLicenseActions:
@@ -56,13 +62,14 @@ class HubLicenseActions:
             return
         text, kb = render_activate_key_prompt()
         msg = self.transport.send_html(src_msg.chat.id, text, reply_markup=kb)
+        prompt_id = _resolve_message_id(msg)
         self.session.set_step_state(
             self.tg,
             src_msg.chat.id,
-            getattr(msg, "id", getattr(src_msg, "id", 0)),
+            prompt_id if prompt_id is not None else _resolve_message_id(src_msg, 0),
             self.session.step_user_id(c),
             STATE_AWAIT_KEY,
-            {"callback": c, "prompt_msg_id": getattr(msg, "id", None)},
+            {"callback": c, "prompt_msg_id": prompt_id},
         )
 
     def is_hub_step_message(self, message: Message) -> bool:
@@ -110,13 +117,14 @@ class HubLicenseActions:
         retry_msg: Any,
         fallback_msg: Message,
     ) -> None:
+        retry_id = _resolve_message_id(retry_msg)
         self.session.set_step_state(
             self.tg,
             chat_id,
-            getattr(retry_msg, "id", getattr(fallback_msg, "id", 0)),
+            retry_id if retry_id is not None else _resolve_message_id(fallback_msg, 0),
             user_id,
             STATE_AWAIT_KEY,
-            {"callback": orig_callback, "prompt_msg_id": getattr(retry_msg, "id", None)},
+            {"callback": orig_callback, "prompt_msg_id": retry_id},
         )
 
     def _match_plugin_by_key_prefix(self, key: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -224,8 +232,12 @@ class HubLicenseActions:
     ) -> None:
         if STOP_EVENT.is_set():
             return
-        self.transport.alert(c, alert_text)
-        if not (msg_obj and getattr(msg_obj, "chat", None) and getattr(msg_obj, "id", None)):
+        can_edit_card = bool(msg_obj and getattr(msg_obj, "chat", None) and getattr(msg_obj, "id", None))
+        is_acked_fn = getattr(self.transport, "is_acked", None)
+        already_acked = bool(is_acked_fn(c)) if callable(is_acked_fn) else bool(getattr(c, "_hub_acked", False))
+        if not (can_edit_card and already_acked):
+            self.transport.alert(c, alert_text)
+        if not can_edit_card:
             return
         try:
             builder = KeyboardBuilder(max_columns=1)
@@ -235,6 +247,8 @@ class HubLicenseActions:
             self.transport.edit_html(err_text, msg_obj.chat.id, msg_obj.id, reply_markup=kb)
         except Exception:
             logger.debug("Could not edit prompt card on trial error", exc_info=True)
+            if already_acked:
+                self.transport.alert(c, alert_text)
 
     def run_trial_confirm(self, c: CallbackQuery, plugin_name: str, msg_obj: Any, action_key: str) -> None:
         try:
@@ -302,14 +316,12 @@ class HubLicenseActions:
                 self.transport.ack(c, "Запрашиваю пробный ключ…")
             except Exception:
                 logger.debug("Early callback ack failed for trial:%s", plugin_name, exc_info=True)
-            worker = threading.Thread(
-                target=self.run_trial_confirm,
-                args=(c, plugin_name, msg_obj, action_key),
-                name=f"hub-trial-{plugin_name}",
-                daemon=True,
-            )
             try:
-                worker.start()
+                start_tracked_thread(
+                    self.run_trial_confirm,
+                    args=(c, plugin_name, msg_obj, action_key),
+                    name=f"hub-trial-{plugin_name}",
+                )
             except Exception:
                 self.session.end_action(action_key)
                 raise

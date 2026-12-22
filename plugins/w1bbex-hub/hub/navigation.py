@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -14,7 +13,7 @@ from .lifecycle import wake_update_checker
 from .menu_background import MenuBackground
 from .plugin_inspector import get_disk_hub_pending_version
 from .release_notes import fetch_release_notes
-from .runtime import STOP_EVENT, VERSION, logger
+from .runtime import STOP_EVENT, VERSION, logger, start_tracked_thread
 from .session_state import (
     HUB_STEP_STATES,
     STATE_AWAIT_INTERVAL,
@@ -67,6 +66,13 @@ def get_main_menu_content(
         keys_count=len(keys),
         catalog_status=catalog_status(),
     )
+
+
+def _resolve_message_id(msg: Any, fallback: Any = None) -> Any:
+    mid = getattr(msg, "message_id", None)
+    if mid is None:
+        mid = getattr(msg, "id", None)
+    return mid if mid is not None else fallback
 
 
 def _valid_interval(data: dict[str, Any]) -> int:
@@ -171,7 +177,7 @@ class HubNavigation:
                 except Exception:
                     logger.exception("Failed refreshing Hub release details")
 
-        threading.Thread(target=refresh, name="hub-release-details", daemon=True).start()
+        start_tracked_thread(refresh, name="hub-release-details")
 
     def schedule_menu(self, chat: int, message: int, user: Any, draw: Any, catalog_requested: bool = False) -> None:
         data = load_data()
@@ -352,13 +358,14 @@ class HubNavigation:
             text,
             reply_markup=prompt_kb,
         )
+        prompt_id = _resolve_message_id(msg)
         self.session.set_step_state(
             self.tg,
             callback.message.chat.id,
-            getattr(msg, "id", getattr(callback.message, "id", 0)),
+            prompt_id if prompt_id is not None else _resolve_message_id(callback.message, 0),
             self.session.step_user_id(callback),
             self.STATE_AWAIT_INTERVAL,
-            {"callback": callback, "prompt_msg_id": getattr(msg, "id", None)},
+            {"callback": callback, "prompt_msg_id": prompt_id},
         )
 
     def _refresh_check_interval_after_step(self, chat_id: int, callback: Any) -> None:
@@ -401,14 +408,16 @@ class HubNavigation:
             self._refresh_check_interval_after_step(chat_id, callback)
             return
         if not self._is_valid_interval_text(raw):
+            self._delete_prompt_safe(chat_id, prompt_msg_id)
             retry = self.bot.reply_to(message, "Введите целое число от 5 до 10 080 или отправьте «отмена».")
+            retry_id = _resolve_message_id(retry)
             self.session.set_step_state(
                 self.tg,
                 chat_id,
-                getattr(retry, "id", getattr(message, "id", 0)),
+                retry_id if retry_id is not None else _resolve_message_id(message, 0),
                 user_id,
                 self.STATE_AWAIT_INTERVAL,
-                {"callback": callback, "prompt_msg_id": getattr(retry, "id", prompt_msg_id)},
+                {"callback": callback, "prompt_msg_id": retry_id},
             )
             return
         self.session.clear_step_state(self.tg, chat_id, user_id)
@@ -470,7 +479,7 @@ class HubNavigation:
                     except Exception:
                         logger.exception("Failed displaying manual update check")
 
-            threading.Thread(target=check, name="hub-manual-update-check", daemon=True).start()
+            start_tracked_thread(check, name="hub-manual-update-check")
         except Exception:
             self.session.end_action(action_key)
             raise
