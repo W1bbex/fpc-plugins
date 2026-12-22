@@ -63,7 +63,7 @@ def _resolve_buyer_order_for_action(
     chat_id: Any,
     raw_ref: str | None,
     command_name: str,
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Resolve target buyer order from an explicit reference or single active candidate."""
     records = get_buyer_orders(buyer_id, chat_id)
     if raw_ref:
@@ -191,12 +191,12 @@ def handle_buyer_link_command(
 
 def _can_buyer_refund_pre_panel(
     c: Cardinal,
-    order_record: dict,
+    order_record: dict[str, Any],
     buyer_id: Any,
     chat_id: Any,
     *,
     app_state: rt.AppState | None = None,
-) -> tuple[bool, dict]:
+) -> tuple[bool, dict[str, Any]]:
     """Verify via live FunPay status check that an order is still eligible for buyer cancel refund."""
     target_state = app_state if app_state is not None else rt.STATE
     if not isinstance(order_record, dict):

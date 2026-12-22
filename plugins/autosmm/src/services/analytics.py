@@ -66,7 +66,7 @@ def _period_info(period: str) -> tuple[str, int | None, str]:
     return "24h", 86400, "24ч"
 
 
-def _filter_by_period(items: list[dict], period: str) -> tuple[str, list[dict]]:
+def _filter_by_period(items: list[dict[str, Any]], period: str) -> tuple[str, list[dict[str, Any]]]:
     """Filter items by Unix `created_at`; orders without `created_at` appear only in `all`."""
     _norm, window, label = _period_info(period)
     if window is None:
@@ -74,7 +74,7 @@ def _filter_by_period(items: list[dict], period: str) -> tuple[str, list[dict]]:
 
     now_ts = int(time.time())
     cutoff = now_ts - int(window)
-    out: list[dict] = []
+    out: list[dict[str, Any]] = []
     for it in items:
         ca = _coerce_int(it.get("created_at"))
         if ca is not None and ca >= cutoff:
@@ -90,7 +90,7 @@ def _normalize_analytics_status(status_value: Any) -> str:
 
 
 def _is_completed_for_profit(
-    _order_record: dict,
+    _order_record: dict[str, Any],
     panel_status: str,
     funpay_status: str | None,
 ) -> bool:
@@ -168,14 +168,14 @@ def _build_analytics_entry(rec: dict[str, Any], log_rec: dict[str, Any] | None =
 
 def _analytics_merged_orders(
     *,
-    load_orders: Callable[[], list[dict]] = load_orders_data,
-    load_log: Callable[[], list[dict]] | None = None,
-) -> list[dict]:
+    load_orders: Callable[[], list[dict[str, Any]]] = load_orders_data,
+    load_log: Callable[[], list[dict[str, Any]]] | None = None,
+) -> list[dict[str, Any]]:
     """Normalize persisted orders (and optional legacy log entries) for analytics aggregation."""
     od = load_orders()
     od = od if isinstance(od, list) else []
     log_list = load_log() if load_log is not None else []
-    log_map: dict[str, dict] = {}
+    log_map: dict[str, dict[str, Any]] = {}
     for rec in log_list:
         if not isinstance(rec, dict) or rec.get("order_id") in (None, ""):
             continue
@@ -183,7 +183,7 @@ def _analytics_merged_orders(
         if oid:
             log_map[oid] = rec
 
-    merged: list[dict] = []
+    merged: list[dict[str, Any]] = []
     seen = set()
     for rec in od:
         if not isinstance(rec, dict) or rec.get("order_id") in (None, ""):
@@ -221,11 +221,11 @@ def _analytics_merged_orders(
     return merged
 
 
-def _analytics_get_statistics(*, load_merged: Callable[[], list[dict]]) -> dict:
+def _analytics_get_statistics(*, load_merged: Callable[[], list[dict[str, Any]]]) -> dict[str, int | float]:
     """Aggregate legacy summary buckets for 24h / 7d / 30d / all time."""
     items = load_merged()
 
-    def calc(p: str) -> dict:
+    def calc(p: str) -> dict[str, int | float]:
         _, lst = _filter_by_period(items, p)
         sales = [o for o in lst if not is_order_refundedish(o)]
         total = sum(_resolve_sale_revenue_rub(o) or 0.0 for o in sales)
@@ -312,7 +312,7 @@ def _accumulate_period_order(
     _classify_period_order(o, stats, panel_status, funpay_status, order_net_profit)
 
 
-def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callable[[], list[dict]]) -> dict:
+def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callable[[], list[dict[str, Any]]]) -> dict[str, Any]:
     """Compute financial and order-status metrics for `24h | 7d | 30d | all`."""
     label, lst = _filter_by_period(load_merged(), period)
     stats: dict[str, Any] = {
@@ -341,7 +341,7 @@ def _analytics_get_period_analytics(period: str = "24h", *, load_merged: Callabl
     }
 
 
-def _analytics_count_awaiting_confirmation(period: str = "24h", *, load_merged: Callable[[], list[dict]]) -> int:
+def _analytics_count_awaiting_confirmation(period: str = "24h", *, load_merged: Callable[[], list[dict[str, Any]]]) -> int:
     _label, lst = _filter_by_period(load_merged(), period)
     count = 0
     for o in lst:
@@ -396,11 +396,11 @@ def _get_analytics_view_mode(
     return "main"
 
 
-def _merged_orders() -> list[dict]:
+def _merged_orders() -> list[dict[str, Any]]:
     return _analytics_merged_orders(load_orders=load_orders_data, load_log=None)
 
 
-def get_statistics() -> dict:
+def get_statistics() -> dict[str, int | float]:
     return _analytics_get_statistics(load_merged=_merged_orders)
 
 
@@ -425,7 +425,7 @@ def update_order_charge_and_net(
     )
 
 
-def get_period_analytics(period: str = "24h") -> dict:
+def get_period_analytics(period: str = "24h") -> dict[str, Any]:
     return _analytics_get_period_analytics(period, load_merged=_merged_orders)
 
 

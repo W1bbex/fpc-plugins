@@ -82,7 +82,7 @@ def is_api_key_length_suspicious(api_key: Any) -> bool:
     return len(key) < MIN_API_KEY_LENGTH or len(key) > MAX_API_KEY_LENGTH
 
 
-def get_service_balance_payload(service_number: int, service_cfg: dict | None, timeout: int = 6) -> dict[str, Any]:
+def get_service_balance_payload(service_number: int, service_cfg: dict[str, Any] | None, timeout: int = 6) -> dict[str, Any]:
     """Fetch a live balance payload for one service via core.panel_balances."""
     return core_panel_balances.fetch_service_balance_payload(
         service_number,
@@ -92,14 +92,14 @@ def get_service_balance_payload(service_number: int, service_cfg: dict | None, t
 
 
 def render_api_menu(
-    cfg: dict,
+    cfg: dict[str, Any],
     *,
     use_cache_only: bool = True,
     page: int = 0,
 ) -> tuple[str, InlineKeyboardMarkup]:
     """Render the paginated API services overview menu text and keyboard."""
     services = cfg.get("services", {}) or {}
-    service_rows: list[tuple[str, dict, dict[str, Any], str]] = []
+    service_rows: list[tuple[str, dict[str, Any], dict[str, Any], str]] = []
     cached_by_key: dict[str, dict[str, Any]] = {}
 
     for srv_num, srv_data in sort_service_items(services):
@@ -161,7 +161,7 @@ def _build_api_service_card_not_found() -> tuple[str, InlineKeyboardMarkup]:
 
 
 def render_api_service_card(
-    cfg: dict,
+    cfg: dict[str, Any],
     service_idx: int,
     *,
     use_cache_only: bool = True,

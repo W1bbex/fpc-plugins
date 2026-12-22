@@ -66,7 +66,7 @@ def _capture_submission_panel_target(
 
 def _route_fallback_success(
     c: Cardinal,
-    cfg: dict,
+    cfg: dict[str, Any],
     *,
     buyer_chat_id: int,
     order_id_funpay: str,
@@ -102,7 +102,7 @@ def _route_fallback_success(
 
 def _execute_fallback_order_submission(
     c: Cardinal,
-    cfg: dict,
+    cfg: dict[str, Any],
     buyer_chat_id: int,
     order_id_funpay: str,
     panel_link: str,
@@ -266,7 +266,7 @@ def _claim_order_before_panel_call(
 
 def _submission_blocked(
     c: Cardinal, order_id_str: str, buyer_chat_id: Any,
-    existing_order: dict | None, target_state: rt.AppState,
+    existing_order: dict[str, Any] | None, target_state: rt.AppState,
 ) -> bool:
     target_order = existing_order or {"order_id": order_id_str}
 
@@ -292,7 +292,7 @@ def _submission_blocked(
 
 def _route_primary_add_failure(
     c: Cardinal,
-    cfg: dict,
+    cfg: dict[str, Any],
     *,
     order_id_str: str,
     buyer_chat_id: int,
@@ -348,7 +348,7 @@ def _route_primary_add_failure(
 
 def process_link_without_confirmation(
     c: Cardinal,
-    data: dict,
+    data: dict[str, Any],
     *,
     app_state: rt.AppState | None = None,
 ) -> None:

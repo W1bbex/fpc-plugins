@@ -46,9 +46,9 @@ def _snapshot_lot_mapping(mapping: Any) -> dict[str, Any]:
         }
 
 
-def _engine_find_lot_matches_by_description(description: Any, *, mapping: Any) -> list[tuple[str, dict]]:
+def _engine_find_lot_matches_by_description(description: Any, *, mapping: Any) -> list[tuple[str, dict[str, Any]]]:
     description_text = str(description or "")
-    matches: list[tuple[str, dict]] = []
+    matches: list[tuple[str, dict[str, Any]]] = []
     for lot_key, lot_data in _snapshot_lot_mapping(mapping).items():
         if not isinstance(lot_data, dict):
             continue
@@ -123,7 +123,7 @@ def _match_lot_by_key(
     lot_title: str | None,
     service_id: Any,
     service_number: Any,
-) -> dict | None:
+) -> dict[str, Any] | None:
     candidate = lot_map.get(str(lot_key))
     if not isinstance(candidate, dict):
         return None
@@ -133,12 +133,12 @@ def _match_lot_by_key(
 
 
 def find_lot_data_for_order(
-    cfg: dict,
+    cfg: dict[str, Any],
     service_id: Any,
     service_number: Any,
     lot_title: str | None = None,
     lot_key: str | None = None,
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Resolve the lot configuration matching an order by key, title, or unique service pair."""
     lot_map = cfg.get("lot_mapping", {})
     if not isinstance(lot_map, dict):
@@ -167,7 +167,7 @@ def find_lot_data_for_order(
 
 
 def get_lot_fallback_targets(
-    cfg: dict,
+    cfg: dict[str, Any],
     service_id: Any,
     service_number: Any,
     *,
@@ -197,7 +197,7 @@ def detect_fallback_reason(primary_error: str, probe_state: str | None = None) -
     return probe_state or primary_error
 
 
-def has_panel_order(order_record: dict | None) -> bool:
+def has_panel_order(order_record: dict[str, Any] | None) -> bool:
     return _get_panel_order_id(order_record) is not None
 
 
@@ -219,7 +219,7 @@ def step_from_state(state_value: Any) -> str:
     return "await_link"
 
 
-def get_buyer_flow_state(order_record: dict | None) -> str:
+def get_buyer_flow_state(order_record: dict[str, Any] | None) -> str:
     if not isinstance(order_record, dict):
         return BUYER_STATE_WAITING_LINK
     if _is_order_refundedish(order_record):
@@ -245,7 +245,7 @@ def _find_lot_matches_by_description(
     *,
     mapping: dict[str, Any] | None = None,
     state: rt.AppState | None = None,
-) -> list[tuple[str, dict]]:
+) -> list[tuple[str, dict[str, Any]]]:
     if mapping is not None:
         mapping_copy = dict(mapping)
     else:
@@ -275,7 +275,7 @@ def get_fallback_block_spec(
     primary_detail: Any,
     service_number: Any,
     fallback_enabled: bool,
-    existing_order: dict | None,
+    existing_order: dict[str, Any] | None,
     fallback_service_id: Any,
     fallback_service_number: Any,
 ) -> tuple[str | None, str, str, bool] | None:

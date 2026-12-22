@@ -180,7 +180,7 @@ def upsert_buyer_flow_order_record(
         return db_orders.upsert_order_dict(merged, conn=conn) is not None
 
 
-def save_waiting_context(data: dict, state: str | None = None, saved_link_marker: Any = "__keep__") -> bool:
+def save_waiting_context(data: dict[str, Any], state: str | None = None, saved_link_marker: Any = "__keep__") -> bool:
     """Persist buyer flow state and link changes from a waiting context dictionary."""
     if not isinstance(data, dict):
         return False
@@ -208,7 +208,7 @@ def save_waiting_context(data: dict, state: str | None = None, saved_link_marker
         return db_orders.update_order_fields(order_id, conn=conn, **fields)
 
 
-def build_waiting_context_from_order(order_record: dict) -> dict[str, Any] | None:
+def build_waiting_context_from_order(order_record: dict[str, Any]) -> dict[str, Any] | None:
     """Build an in-memory waiting context dictionary from a persisted order record."""
     if not isinstance(order_record, dict):
         return None
@@ -268,7 +268,7 @@ def clear_selected_order_for_buyer(
 
 
 def transition_waiting_state(
-    ctx: dict,
+    ctx: dict[str, Any],
     order_id: str,
     buyer_id: Any,
     chat_id: Any,
@@ -297,7 +297,7 @@ def transition_waiting_state(
     return True
 
 
-def buyer_owns_order(order_record: dict, buyer_id: Any, chat_id: Any) -> bool:
+def buyer_owns_order(order_record: dict[str, Any], buyer_id: Any, chat_id: Any) -> bool:
     """Check whether a buyer_id or chat_id owns the given order record."""
     if not isinstance(order_record, dict):
         return False
@@ -309,7 +309,7 @@ def buyer_owns_order(order_record: dict, buyer_id: Any, chat_id: Any) -> bool:
 buyer_can_access_order = buyer_owns_order
 
 
-def get_buyer_orders(buyer_id: Any, chat_id: Any) -> list[dict]:
+def get_buyer_orders(buyer_id: Any, chat_id: Any) -> list[dict[str, Any]]:
     """Return all orders owned by the buyer sorted from newest to oldest."""
     result = [
         order_record
@@ -320,7 +320,7 @@ def get_buyer_orders(buyer_id: Any, chat_id: Any) -> list[dict]:
     return result
 
 
-def is_post_panel_or_refunded(order_record: dict) -> bool:
+def is_post_panel_or_refunded(order_record: dict[str, Any]) -> bool:
     """Return True once an order has been submitted to a panel or refunded."""
     state = get_buyer_flow_state(order_record)
     return _is_order_refundedish(order_record) or bool(order_record.get("panel_add_submitted")) or has_panel_order(order_record) or state in (
@@ -331,7 +331,7 @@ def is_post_panel_or_refunded(order_record: dict) -> bool:
     )
 
 
-def get_waiting_candidates_for_message(buyer_id: Any, chat_id: int) -> list[dict]:
+def get_waiting_candidates_for_message(buyer_id: Any, chat_id: int) -> list[dict[str, Any]]:
     """Return active waiting orders for the buyer that can accept a link/confirmation."""
     return [
         r
@@ -344,10 +344,10 @@ def get_waiting_candidates_for_message(buyer_id: Any, chat_id: int) -> list[dict
 def choose_waiting_candidate(
     buyer_id: Any,
     chat_id: int,
-    candidates: list[dict],
+    candidates: list[dict[str, Any]],
     *,
     app_state: rt.AppState | None = None,
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Select the active waiting order matching explicit selection or a sole candidate."""
     target_state = app_state if app_state is not None else rt.STATE
     with target_state.context_lock:

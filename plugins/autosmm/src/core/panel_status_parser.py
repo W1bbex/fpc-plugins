@@ -74,7 +74,7 @@ def _classify_transient_entry_error(entry: dict[str, Any]) -> str | None:
     return None
 
 
-def build_status_result_from_entry(entry: Any) -> dict:
+def build_status_result_from_entry(entry: Any) -> dict[str, Any]:
     """Normalize a single panel status response entry into a canonical status result dict."""
     text_ = stringify_for_matching(entry).strip()
     if is_incorrect_order_id_text(text_):

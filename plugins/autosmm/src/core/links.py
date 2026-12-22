@@ -54,7 +54,7 @@ _NON_USERNAME_TOKENS = frozenset(
 )
 
 
-def _format_full_url_for_lot(target: str, lot_data: dict) -> str:
+def _format_full_url_for_lot(target: str, lot_data: dict[str, Any]) -> str:
     if not (target.startswith("@") or ("/" not in target and "://" not in target)):
         return target
     uname = _extract_username_from_text(target)
@@ -67,7 +67,7 @@ def _format_full_url_for_lot(target: str, lot_data: dict) -> str:
     return target
 
 
-def format_target_for_panel(target: str, lot_data: dict | None) -> str:
+def format_target_for_panel(target: str, lot_data: dict[str, Any] | None) -> str:
     """Convert buyer target into the link format expected by the target SMM panel lot."""
     if not isinstance(lot_data, dict):
         return target

@@ -33,7 +33,7 @@ def format_analytics_summary(
     period: str = "24h",
     mode: str = "main",
     *,
-    get_period: Callable[..., dict],
+    get_period: Callable[..., dict[str, Any]],
     count_awaiting: Callable[..., int],
 ) -> str:
     """Render the Telegram-ready analytics text summary."""

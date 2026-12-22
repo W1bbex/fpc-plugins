@@ -108,7 +108,7 @@ def matches_order_ref(order_id: Any, raw_ref: Any) -> bool:
 def buyer_selection_key(buyer_id: Any, chat_id: Any) -> str:
     return f"buyer:{buyer_id}" if buyer_id not in (None, "") else f"chat:{chat_id}"
 
-def format_buyer_lot_title(order_record: dict, max_len: int = 70) -> str:
+def format_buyer_lot_title(order_record: dict[str, Any], max_len: int = 70) -> str:
     """Return a short, buyer-facing lot title without long FunPay sales noise."""
     if not isinstance(order_record, dict):
         return "SMM-заказ"
@@ -169,7 +169,7 @@ def format_buyer_lot_title(order_record: dict, max_len: int = 70) -> str:
 def _human_funpay_status(status_value: Any) -> str:
     return {"open": "оплачен", "closed": "закрыт", "refunded": "возврат", "partially_refunded": "частичный возврат"}.get(_normalize_funpay_status(status_value) or "", "неизвестно")
 
-def _format_created_at(order_record: dict) -> str:
+def _format_created_at(order_record: dict[str, Any]) -> str:
     created_at = _safe_int(order_record.get("created_at"))
     if created_at is not None and created_at > 0:
         try:
@@ -178,7 +178,7 @@ def _format_created_at(order_record: dict) -> str:
             logger.debug(f"Invalid created_at '{created_at}': {exc}")
     return str(order_record.get("date") or order_record.get("date_str") or "—")
 
-def format_buyer_progress(order_record: dict) -> str:
+def format_buyer_progress(order_record: dict[str, Any]) -> str:
     progress = _extract_progress_values(order_record)
     total = _safe_int(progress.get("total_quantity")) or 0
     done = _safe_int(progress.get("done_quantity")) or 0
@@ -208,7 +208,7 @@ def _first_present(mapping: dict[str, Any], *keys: str, default: Any = "") -> An
     return default
 
 
-def _build_template_context(order_record: dict | None = None, extra: dict | None = None) -> dict[str, Any]:
+def _build_template_context(order_record: dict[str, Any] | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     merged = {**dict(order_record or {}), **dict(extra or {})}
     progress = _extract_progress_values(merged)
     panel_order_id = _first_present(merged, "panel_order_id", "twiboost_id", "id_zakaz")
@@ -235,7 +235,7 @@ def _build_template_context(order_record: dict | None = None, extra: dict | None
     ctx["twiboost_id"] = ctx["panel_order_id"]
     return {key: (0 if value is None and key in ("total_quantity", "done_quantity", "left_quantity", "progress_percent") else ("" if value is None else value)) for key, value in ctx.items()}
 
-def _buyer_status_label(order_record: dict) -> str:
+def _buyer_status_label(order_record: dict[str, Any]) -> str:
     state = get_buyer_flow_state(order_record)
     if state == BUYER_STATE_WAITING_LINK:
         return "ожидает ссылку"
@@ -255,7 +255,7 @@ def _buyer_status_label(order_record: dict) -> str:
         return "в работе"
     return "ожидает ссылку"
 
-def format_short_order_list(records: list[dict], command_name: str = "!ссылка") -> str:
+def format_short_order_list(records: list[dict[str, Any]], command_name: str = "!ссылка") -> str:
     command_name = str(command_name or "!ссылка").strip() or "!ссылка"
     lines = ["📦 У вас несколько SMM-заказов", "", "Выберите нужный заказ командой:", ""]
     shown = 0
@@ -273,7 +273,7 @@ def format_short_order_list(records: list[dict], command_name: str = "!ссыл�
     lines.extend(["Чтобы посмотреть все заказы:", "!смм"])
     return "\n".join(lines).strip()
 
-def format_order_not_found_for_buyer(raw_ref: Any = None, records: list[dict] | None = None, command_name: str = "!ссылка") -> str:
+def format_order_not_found_for_buyer(raw_ref: Any = None, records: list[dict[str, Any]] | None = None, command_name: str = "!ссылка") -> str:
     ref = str(raw_ref or "").strip().lstrip("#")
     active = [
         r for r in (records or [])
@@ -292,14 +292,14 @@ def format_order_not_found_for_buyer(raw_ref: Any = None, records: list[dict] | 
             )
     return ORDER_NOT_FOUND_TEXT
 
-def human_panel_status(order_record: dict) -> str:
+def human_panel_status(order_record: dict[str, Any]) -> str:
     state = get_buyer_flow_state(order_record)
     if state in (BUYER_STATE_WAITING_LINK, BUYER_STATE_LINK_PAUSED, BUYER_STATE_WAITING_CONFIRM, BUYER_STATE_FAILED, BUYER_STATE_REFUNDED, BUYER_STATE_COMPLETED):
         return _buyer_status_label(order_record)
     status = str(order_record.get("panel_status") or order_record.get("status") or "").strip().lower()
     return {"pending": "в работе", "completed": "выполнен", "partial": "частично", "canceled": "отменён", "cancelled": "отменён", "fail": "требует проверки", "failed": "требует проверки", "unknown": "требует проверки"}.get(status, "в работе" if has_panel_order(order_record) else "ожидает ссылку")
 
-def format_buyer_smm_orders(records: list[dict]) -> str:
+def format_buyer_smm_orders(records: list[dict[str, Any]]) -> str:
     if not records:
         return "У вас пока нет SMM-заказов."
     lines = ["📂 Ваши последние SMM-заказы", "━━━━━━━━━━━━━━━━━━━━━"]
@@ -362,7 +362,7 @@ def send_confirmed_chunks(
         if not acknowledge(index):
             raise RuntimeError("Запись отправки больше не принадлежит текущему обработчику")
 
-def render_template(template_text: str, order_record: dict | None = None, extra: dict | None = None) -> str:
+def render_template(template_text: str, order_record: dict[str, Any] | None = None, extra: dict[str, Any] | None = None) -> str:
     try:
         return str(template_text or "").format_map(_SafeTemplateDict(_build_template_context(order_record, extra)))
     except Exception as ex:
@@ -372,7 +372,7 @@ def render_template(template_text: str, order_record: dict | None = None, extra:
 
 def render_welcome_prompt_message(
     cfg: dict[str, Any],
-    order_record: dict | None = None,
+    order_record: dict[str, Any] | None = None,
     *,
     extra: dict[str, Any] | None = None,
 ) -> str:

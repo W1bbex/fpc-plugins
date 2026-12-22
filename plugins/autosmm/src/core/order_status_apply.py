@@ -186,7 +186,7 @@ def is_stale_status_update(
 
 
 def mark_order_unknown(
-    order_record: dict,
+    order_record: dict[str, Any],
     stop_reason: str,
     log_detail: str,
     alert_reason: str = "не удалось подтвердить состояние заказа",
@@ -318,8 +318,8 @@ def _dispatch_status_notifications(c: Cardinal, order_record: dict[str, Any], ma
 
 def apply_status_result(
     c: Cardinal,
-    order_record: dict,
-    result: dict,
+    order_record: dict[str, Any],
+    result: dict[str, Any],
     background_sync: bool = False,
     *,
     request_seq: int | None = None,
@@ -445,7 +445,7 @@ def handle_incorrect_order_id(
 
 def handle_panel_status_error(
     c: Cardinal,
-    order_record: dict,
+    order_record: dict[str, Any],
     service_number: int,
     error_code: str,
     detail: Any,

@@ -63,7 +63,7 @@ def send_admin_order_alert(
 
 
 def send_manual_check_alert_once(
-    order_record: dict,
+    order_record: dict[str, Any],
     reason: str = "не удалось подтвердить состояние заказа",
     *,
     state: rt.AppState | None = None,
@@ -331,7 +331,7 @@ def send_order_started_notification(
         rt.logger.error(f"Failed sending order-started notification: {exc}")
 
 
-def _completion_notify_eligible(order_record: dict) -> str | None:
+def _completion_notify_eligible(order_record: dict[str, Any]) -> str | None:
     if not order_record or str(order_record.get("status", "") or "").lower() != "completed":
         return None
     if bool(order_record.get("completed_notification_sent", False)):
@@ -339,7 +339,7 @@ def _completion_notify_eligible(order_record: dict) -> str | None:
     return str(order_record.get("order_id") or "").strip() or None
 
 
-def send_completion_notification_if_needed(c: Cardinal, order_record: dict) -> bool:
+def send_completion_notification_if_needed(c: Cardinal, order_record: dict[str, Any]) -> bool:
     """Notify buyer in FunPay chat once a completed order awaits confirmation."""
     order_id_funpay = _completion_notify_eligible(order_record)
     if not order_id_funpay:

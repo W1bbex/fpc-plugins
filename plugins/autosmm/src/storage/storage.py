@@ -17,9 +17,7 @@ from ..models import (
 )
 from . import db, db_inbox, db_order_claims, db_orders, db_state
 from .config_storage import (
-    CONFIG_LOCK,
-    load_config,
-    save_config,
+    CONFIG_LOCK as CONFIG_LOCK,
 )
 from .config_storage import (
     generate_panel_uid as generate_panel_uid,
@@ -28,10 +26,16 @@ from .config_storage import (
     get_service_panel_uid as get_service_panel_uid,
 )
 from .config_storage import (
+    load_config as load_config,
+)
+from .config_storage import (
     reindex_lots as reindex_lots,
 )
 from .config_storage import (
     resolve_service_number_by_panel_uid as resolve_service_number_by_panel_uid,
+)
+from .config_storage import (
+    save_config as save_config,
 )
 from .config_storage import (
     update_config as update_config,

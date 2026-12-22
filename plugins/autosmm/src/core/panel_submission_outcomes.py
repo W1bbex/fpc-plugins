@@ -133,7 +133,7 @@ def mark_persist_failure_after_add(
 
 def send_buyer_order_confirmation(
     c: Cardinal,
-    cfg: dict,
+    cfg: dict[str, Any],
     buyer_chat_id: int,
     order_id_funpay: str,
     panel_order_id: int,
@@ -166,7 +166,7 @@ def send_buyer_order_confirmation(
 
 def _notify_created_order_side_effects(
     c: Cardinal,
-    cfg: dict,
+    cfg: dict[str, Any],
     buyer_chat_id: int,
     order_id_funpay: str,
     panel_order_id: int,
@@ -213,7 +213,7 @@ def _notify_created_order_side_effects(
 
 def _handle_panel_deleted_during_add(
     c: Cardinal,
-    latest_cfg: dict,
+    latest_cfg: dict[str, Any],
     latest_after_save: dict[str, Any] | None,
     *,
     buyer_chat_id: int,
@@ -240,7 +240,7 @@ def _handle_panel_deleted_during_add(
 
 def finalize_created_order(
     c: Cardinal,
-    cfg: dict,
+    cfg: dict[str, Any],
     buyer_chat_id: int,
     order_id_funpay: str,
     panel_order_id: int,

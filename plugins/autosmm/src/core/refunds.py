@@ -40,7 +40,7 @@ from .panel_http import panel_api_json
 
 
 def _resolve_panel_cancel_target(
-    order_record: dict | None,
+    order_record: dict[str, Any] | None,
     source: str,
 ) -> tuple[str, Any, Any, str, str] | None:
     if not isinstance(order_record, dict):
@@ -72,7 +72,7 @@ def _resolve_panel_cancel_target(
     return order_id_funpay, panel_order_id, service_number, api_url, api_key
 
 
-def attempt_panel_cancel_after_funpay_refund(order_record: dict | None, source: str = "funpay_refund") -> bool:
+def attempt_panel_cancel_after_funpay_refund(order_record: dict[str, Any] | None, source: str = "funpay_refund") -> bool:
     """Attempt best-effort panel order cancellation once when FunPay records a full refund."""
     target = _resolve_panel_cancel_target(order_record, source)
     if target is None:

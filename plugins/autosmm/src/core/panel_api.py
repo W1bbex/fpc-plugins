@@ -101,11 +101,15 @@ def _panel_send_order(
         )
     invalid_key_payload = validate_api_key_for_action(service_number, "add", api_key)
     if invalid_key_payload:
+        raw_detail = invalid_key_payload.get("detail")
         return (
             False, None,
             classify_panel_api_result(
-                action="add", payload=invalid_key_payload,
-                local_status="user_inactive", local_detail=invalid_key_payload.get("detail"), secret_value=api_key,
+                action="add",
+                payload=invalid_key_payload,
+                local_status="user_inactive",
+                local_detail=str(raw_detail) if raw_detail is not None else None,
+                secret_value=api_key,
             ),
         )
     try:
@@ -260,11 +264,11 @@ def send_order_to_service(
     return _panel_send_order(c, service_number, service_id, link, quantity, api_timeout, config=load_config())
 
 
-def fetch_single_order_status(service_number: int, panel_order_id: int, timeout: int = 15) -> dict:
+def fetch_single_order_status(service_number: int, panel_order_id: int, timeout: int = 15) -> dict[str, Any]:
     return _panel_single_status(service_number, panel_order_id, timeout, config=load_config())
 
 
-def fetch_batch_order_status(service_number: int, order_ids: list[int], timeout: int = 20) -> dict:
+def fetch_batch_order_status(service_number: int, order_ids: list[int], timeout: int = 20) -> dict[str, Any]:
     return _panel_batch_status(service_number, order_ids, timeout, config=load_config())
 
 

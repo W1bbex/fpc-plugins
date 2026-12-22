@@ -153,7 +153,7 @@ def _classify_local_or_exception_result(
     local_status: str | None,
     local_detail: str | None,
     secret_value: str | None = None,
-) -> dict | None:
+) -> dict[str, Any] | None:
     if local_status:
         return {
             "error": local_status,
@@ -189,8 +189,8 @@ def _classify_panel_payload_result(
     http_status: int | None,
     invalid_json: bool,
     secret_value: str | None = None,
-) -> dict:
-    def _result(error: str, error_class: str | None, detail: str, response: Any) -> dict:
+) -> dict[str, Any]:
+    def _result(error: str, error_class: str | None, detail: str, response: Any) -> dict[str, Any]:
         return {
             "error": error,
             "error_class": error_class,
@@ -268,7 +268,7 @@ def classify_panel_api_result(
     local_status: str | None = None,
     local_detail: str | None = None,
     secret_value: str | None = None,
-) -> dict:
+) -> dict[str, Any]:
     http_status = response.status_code if response is not None else None
     pre_classified = _classify_local_or_exception_result(
         payload=payload,
@@ -302,7 +302,7 @@ def is_placeholder_api_key(api_key: Any) -> bool:
     return (not key) or (key.lower() in PLACEHOLDER_API_KEYS)
 
 
-def _build_invalid_api_key_payload(service_number: int, action: str, api_key: Any) -> dict:
+def _build_invalid_api_key_payload(service_number: int, action: str, api_key: Any) -> dict[str, str | int]:
     key = normalize_api_key(api_key)
     key_len = len(key)
     if is_placeholder_api_key(key):
@@ -332,7 +332,7 @@ def _build_invalid_api_key_payload(service_number: int, action: str, api_key: An
     }
 
 
-def validate_api_key_for_action(service_number: int, action: str, api_key: Any) -> dict | None:
+def validate_api_key_for_action(service_number: int, action: str, api_key: Any) -> dict[str, str | int] | None:
     key = normalize_api_key(api_key)
     if is_placeholder_api_key(key):
         return _build_invalid_api_key_payload(service_number, action, api_key)

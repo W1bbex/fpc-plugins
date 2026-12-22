@@ -69,7 +69,7 @@ def parse_dt_or_none(value: Any) -> datetime | None:
         return None
 
 
-def _funpay_status_needs_recheck(order_record: dict, min_age_seconds: int) -> bool:
+def _funpay_status_needs_recheck(order_record: dict[str, Any], min_age_seconds: int) -> bool:
     from .funpay_sync import seconds_since_checked_at
 
     checked_age = seconds_since_checked_at(order_record.get("funpay_status_checked_at"))
@@ -80,9 +80,9 @@ def _funpay_status_needs_recheck(order_record: dict, min_age_seconds: int) -> bo
 
 def _refresh_funpay_status_for_order(
     c: Cardinal | None,
-    order_record: dict | None,
+    order_record: dict[str, Any] | None,
     force_check: bool = False,
-) -> dict:
+) -> dict[str, Any]:
     """Refresh FunPay status for one stored order without blocking or inventing state on errors."""
     from .funpay_sync import apply_funpay_status_update, fetch_funpay_status_via_cardinal
 
@@ -155,7 +155,7 @@ def _mark_refund_blocked(order_id: str) -> None:
 
 def apply_refund_gate(
     c: Cardinal | None,
-    order_record: dict | None,
+    order_record: dict[str, Any] | None,
     notify_chat_id: int | None = None,
     force_check: bool = False,
     block_on_error: bool = False,
@@ -190,9 +190,9 @@ def apply_refund_gate(
     return RefundGateResult(blocked=True, status="refunded")
 
 
-def _collect_funpay_status_candidates(all_orders: list[dict], recovery: bool = False) -> list[dict]:
-    open_candidates: list[dict] = []
-    closed_candidates: list[dict] = []
+def _collect_funpay_status_candidates(all_orders: list[dict[str, Any]], recovery: bool = False) -> list[dict[str, Any]]:
+    open_candidates: list[dict[str, Any]] = []
+    closed_candidates: list[dict[str, Any]] = []
 
     for order_record in all_orders:
         if not str(order_record.get("order_id") or ""):
@@ -218,7 +218,7 @@ def _collect_funpay_status_candidates(all_orders: list[dict], recovery: bool = F
 
 
 def _sync_funpay_chunk(
-    chunk_records: list[dict],
+    chunk_records: list[dict[str, Any]],
     chunk_ids: list[str],
     batch_results: dict[str, Any],
     *,

@@ -105,7 +105,7 @@ def _extract_order_id_from_system_message(message_text: str) -> str | None:
         try:
             match = _FunPayRegularExpressions().ORDER_ID.search(text_)
             if match:
-                return match.group(0).lstrip("#")
+                return str(match.group(0)).lstrip("#")
         except Exception as ex:
             rt.logger.debug(f"RegularExpressions.ORDER_ID fallback: {ex}")
     fallback_match = _FALLBACK_ORDER_ID_RE.search(text_)

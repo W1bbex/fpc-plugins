@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import requests
 
 from .. import runtime as rt
-from ..models import normalize_api_url
+from ..models import normalize_api_url as normalize_api_url
 from ..storage.storage import load_config
 from .panel_balance_cache import (
     PANEL_BALANCE_CACHE_TTL_SECONDS as PANEL_BALANCE_CACHE_TTL_SECONDS,

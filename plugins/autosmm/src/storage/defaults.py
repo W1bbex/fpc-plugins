@@ -258,7 +258,7 @@ def _ensure_message_templates(messages: dict[str, Any]) -> bool:
     return changed
 
 
-def ensure_config_defaults(cfg: dict) -> bool:
+def ensure_config_defaults(cfg: dict[str, Any]) -> bool:
     """Populate missing config keys and upgrade unmodified legacy message templates."""
     if not isinstance(cfg, dict):
         return False
@@ -288,7 +288,7 @@ def ensure_config_defaults(cfg: dict) -> bool:
         changed = True
     return changed
 
-def create_default_config() -> dict:
+def create_default_config() -> dict[str, Any]:
     """Create default AutoSMM configuration dictionary."""
     return {
         "services": {

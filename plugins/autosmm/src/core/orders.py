@@ -126,7 +126,7 @@ def _is_order_panel_uid_mismatched(
     return False, order_panel_uid, current_panel_uid
 
 
-def _sync_single_order_status(c: Cardinal, order_record: dict, background_sync: bool = False) -> None:
+def _sync_single_order_status(c: Cardinal, order_record: dict[str, Any], background_sync: bool = False) -> None:
     if not order_record or _is_order_refundedish(order_record):
         return
     if str(order_record.get("status", "unknown") or "unknown").lower() != "pending":
@@ -192,13 +192,13 @@ def _is_batch_transport_error(error_code: Any) -> bool:
     return is_batch_transport_error(error_code)
 
 
-def _save_batch_failure_for_chunk(chunk: list[dict], error_code: Any, detail: Any) -> None:
+def _save_batch_failure_for_chunk(chunk: list[dict[str, Any]], error_code: Any, detail: Any) -> None:
     save_batch_failure_for_chunk(chunk, error_code, detail)
 
 
 def _fallback_chunk_to_single_status(
     c: Cardinal,
-    chunk: list[dict],
+    chunk: list[dict[str, Any]],
     error_code: Any,
     detail: Any,
     *,
@@ -311,7 +311,7 @@ def _normalize_order_ref_for_lookup(raw_ref: Any) -> str:
 
 
 def _caller_can_access_order(
-    order_record: dict,
+    order_record: dict[str, Any],
     buyer_id: Any,
     buyer_chat_id: Any,
     access_checker: Any | None,
@@ -326,7 +326,7 @@ def _caller_can_access_order(
 
 
 def _collect_matching_orders(
-    all_orders: list[dict],
+    all_orders: list[dict[str, Any]],
     fields: tuple[str, ...],
     ref: str,
     *,
@@ -334,8 +334,8 @@ def _collect_matching_orders(
     buyer_id: Any,
     buyer_chat_id: Any,
     access_checker: Any | None,
-) -> list[dict]:
-    result: list[dict] = []
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
     for order_record in all_orders:
         for field_name in fields:
             raw_val = order_record.get(field_name)
@@ -353,7 +353,7 @@ def find_order_by_any_order_ref(
     buyer_id: Any = None,
     buyer_chat_id: Any = None,
     access_checker: Any | None = None,
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Find a unique order matching either FunPay ID or panel ID without guessing on collisions."""
     ref = _normalize_order_ref_for_lookup(raw_ref)
     if not ref:

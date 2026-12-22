@@ -69,7 +69,7 @@ def _send_link_confirmation_prompt(c: Cardinal, chat_id: int, order_id: str, lin
     send_buyer_message(c, chat_id, message_text)
 
 
-def _maybe_send_confirm_reminder(c: Cardinal, chat_id: int, order_record: dict) -> bool:
+def _maybe_send_confirm_reminder(c: Cardinal, chat_id: int, order_record: dict[str, Any]) -> bool:
     order_id = str(order_record.get("order_id") or "")
     age = seconds_since_checked_at(order_record.get("last_prompt_ts"))
     if age is not None and age < BUYER_CONFIRM_REMINDER_SECONDS:
@@ -86,7 +86,7 @@ def _normalize_buyer_confirm_action(text_value: Any) -> str:
 
 def _prepare_waiting_order_context(
     c: Cardinal,
-    order_record: dict,
+    order_record: dict[str, Any],
     order_id: str,
     buyer_id: Any,
     chat_id: int,
@@ -114,7 +114,7 @@ def _prepare_waiting_order_context(
 
 def _handle_waiting_link_message(
     c: Cardinal,
-    order_record: dict,
+    order_record: dict[str, Any],
     msg_text: str,
     buyer_id: Any,
     chat_id: int,
@@ -205,7 +205,7 @@ def _replace_waiting_link(
 
 def _handle_waiting_confirm_message(
     c: Cardinal,
-    order_record: dict,
+    order_record: dict[str, Any],
     msg_text: str,
     buyer_id: Any,
     chat_id: int,

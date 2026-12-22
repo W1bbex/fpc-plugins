@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import SplitResult, urlparse, urlsplit
 
 
 def coerce_safe_int(value: Any) -> int | None:
@@ -74,7 +74,7 @@ def _sanitize_raw_url_string(raw_url: Any) -> str:
     return raw_value
 
 
-def _extract_and_validate_port(parts: Any, authority: str) -> int | None:
+def _extract_and_validate_port(parts: SplitResult, authority: str) -> int | None:
     """Validate port syntax and bounds in authority."""
     if authority.startswith("["):
         if "]:" in authority:
@@ -95,7 +95,7 @@ def _extract_and_validate_port(parts: Any, authority: str) -> int | None:
     return port
 
 
-def _extract_and_validate_hostname(parts: Any) -> str:
+def _extract_and_validate_hostname(parts: SplitResult) -> str:
     """Extract the hostname. urlsplit already validates bracketed IPv6 addresses."""
     hostname = str(getattr(parts, "hostname", None) or "").strip().strip(".").lower()
     if hostname.startswith("www."):

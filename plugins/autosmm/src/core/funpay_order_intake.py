@@ -47,7 +47,7 @@ def handle_unmatched_order(
     buyer_chat_id: int,
     buyer_id: Any,
     buyer_username: Any,
-    lot_result: dict,
+    lot_result: dict[str, Any],
     *,
     sale_created_at: int | None = None,
     sale_currency: str | None = None,
