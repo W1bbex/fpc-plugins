@@ -89,17 +89,12 @@ def _should_retry_panel_via_get(
     return False
 
 
-def _panel_api_request(
+def _execute_panel_api_request(
     api_url: str,
     params: dict[str, Any],
     timeout: int = 15,
-) -> requests.Response:
-    """Call a PerfectPanel / SocPanel v2 endpoint.
-
-    Official method is POST application/x-www-form-urlencoded (Peakerr, PerfectPanel,
-    SocPanel PHP examples). Vingboost documents GET for balance; other calls
-    use GET only as a compatibility fallback.
-    """
+) -> tuple[requests.Response, tuple[Any, str, bool] | None]:
+    """Execute POST (with compatibility GET fallback) and reuse decoded POST payload."""
     raw_url = str(api_url or "").strip()
     if not raw_url:
         raise ValueError("не указан API URL панели")
@@ -107,7 +102,10 @@ def _panel_api_request(
     data = _stringify_panel_params(params)
     action = str(data.get("action") or "")
     if action == "balance" and urlsplit(url).netloc in ("vingboost.com", "vingboost.com:443"):
-        return requests.get(url, params=data, headers=PANEL_API_HEADERS, timeout=timeout)
+        resp = requests.get(
+            url, params=data, headers=PANEL_API_HEADERS, timeout=timeout, allow_redirects=False
+        )
+        return resp, None
 
     post_error: Exception | None = None
     response: requests.Response | None = None
@@ -118,7 +116,7 @@ def _panel_api_request(
         response = requests.post(url, data=data, headers=PANEL_API_HEADERS, timeout=timeout)
         payload, raw_text, invalid_json = _decode_panel_response_payload(response)
         if not _should_retry_panel_via_get(action, response, payload, invalid_json, None):
-            return response
+            return response, (payload, raw_text, invalid_json)
         fallback_detail = (
             f"{LOGGER_PREFIX} PANEL API POST fallback to GET: action={action}, "
             f"{format_panel_http_trace(response)}"
@@ -136,11 +134,29 @@ def _panel_api_request(
         )
 
     try:
-        return requests.get(url, params=data, headers=PANEL_API_HEADERS, timeout=timeout)
+        resp = requests.get(
+            url, params=data, headers=PANEL_API_HEADERS, timeout=timeout, allow_redirects=False
+        )
+        return resp, None
     except requests.exceptions.RequestException:
         if post_error is not None:
             raise post_error from None
         raise
+
+
+def _panel_api_request(
+    api_url: str,
+    params: dict[str, Any],
+    timeout: int = 15,
+) -> requests.Response:
+    """Call a PerfectPanel / SocPanel v2 endpoint.
+
+    Official method is POST application/x-www-form-urlencoded (Peakerr, PerfectPanel,
+    SocPanel PHP examples). Vingboost documents GET for balance; other calls
+    use GET only as a compatibility fallback.
+    """
+    response, _decoded = _execute_panel_api_request(api_url, params, timeout=timeout)
+    return response
 
 
 def panel_api_json(
@@ -152,15 +168,17 @@ def panel_api_json(
     raw_key = str((params or {}).get("key") or "")
     masked_params = dict(params or {})
     if "key" in masked_params:
-        masked_params["key"] = f"{raw_key[:4]}***" if len(raw_key) > 4 else "***"
+        masked_params["key"] = f"{raw_key[:4]}***" if len(raw_key) > 8 else "***"
     safe_url = sanitize_secret_text(api_url, raw_key)
     logger.debug(f"[PANEL REQ] url={safe_url}, action={action}, params={masked_params}")
-    response = _panel_api_request(api_url, params, timeout=timeout)
-    payload, raw_text, invalid_json = _decode_panel_response_payload(response)
+    response, decoded = _execute_panel_api_request(api_url, params, timeout=timeout)
+    payload, raw_text, invalid_json = (
+        decoded if decoded is not None else _decode_panel_response_payload(response)
+    )
     trace = format_panel_http_trace(response)
     summary = f"[PANEL RESP] {trace}, action={action}, invalid_json={invalid_json}"
     if action != "balance":
-        safe_body = sanitize_secret_text(str(raw_text or "")[:600], raw_key)[:300]
+        safe_body = format_balance_body_for_log(str(raw_text or ""), raw_key)[:300]
         summary += f", body={safe_body}"
     logger.debug(summary)
     return response, payload, raw_text, invalid_json

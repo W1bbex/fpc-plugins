@@ -198,6 +198,43 @@ def persist_inbox_event(
         return None, False
 
 
+def _claim_worker_inbox_event(inbox_key: str) -> tuple[bool, str | None]:
+    """Claim an inbox event for this worker; return (should_dispatch, claim_token)."""
+    try:
+        token = db_inbox.claim_inbox_event(inbox_key)
+    except (sqlite3.Error, OSError) as db_exc:
+        logger.warning("Failed claiming inbox event %s: %s", inbox_key, db_exc)
+        return True, None
+    if token is None:
+        return False, None
+    return True, token
+
+
+def _finish_worker_inbox_event(inbox_key: str | None, claim_token: str | None) -> None:
+    if not inbox_key:
+        return
+    try:
+        db_inbox.mark_inbox_event_done(inbox_key, claim_token=claim_token)
+    except (sqlite3.Error, OSError) as db_exc:
+        logger.warning("Failed removing processed inbox event %s: %s", inbox_key, db_exc)
+
+
+def _fail_worker_inbox_event(
+    inbox_key: str | None,
+    claim_token: str | None,
+    exc: Exception,
+    record_failure_fn: Callable[[str, str], str],
+) -> None:
+    if not inbox_key:
+        return
+    try:
+        if claim_token is not None:
+            db_inbox.release_inbox_event_claim(inbox_key, claim_token=claim_token)
+        record_failure_fn(inbox_key, str(exc))
+    except (sqlite3.Error, OSError) as db_exc:
+        logger.warning("Failed recording inbox failure %s: %s", inbox_key, db_exc)
+
+
 def _shard_worker_loop(
     mailbox: ShardMailbox,
     dispatch_fn: Callable[[Any, Any], None],
@@ -208,21 +245,18 @@ def _shard_worker_loop(
         if item is None:
             return
         inbox_key: str | None = None
+        claim_token: str | None = None
         try:
             c, e, inbox_key = item
-            dispatch_fn(c, e)
             if inbox_key:
-                try:
-                    db_inbox.mark_inbox_event_done(inbox_key)
-                except (sqlite3.Error, OSError) as db_exc:
-                    logger.warning("Failed removing processed inbox event %s: %s", inbox_key, db_exc)
+                should_dispatch, claim_token = _claim_worker_inbox_event(inbox_key)
+                if not should_dispatch:
+                    continue
+            dispatch_fn(c, e)
+            _finish_worker_inbox_event(inbox_key, claim_token)
         except Exception as exc:
             logger.exception(f"Unhandled exception in AutoSMM event worker: {exc}")
-            if inbox_key:
-                try:
-                    record_failure_fn(inbox_key, str(exc))
-                except (sqlite3.Error, OSError) as db_exc:
-                    logger.warning("Failed recording inbox failure %s: %s", inbox_key, db_exc)
+            _fail_worker_inbox_event(inbox_key, claim_token, exc, record_failure_fn)
         finally:
             mailbox.task_done()
 

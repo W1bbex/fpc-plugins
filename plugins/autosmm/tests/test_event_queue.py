@@ -626,3 +626,20 @@ class TelegramFileUploadStateTests:
                 tg_settings.return_to_settings(call)
             assert (100, 42) not in states
 
+
+def test_start_event_workers_caches_dead_letter_notify_fn_for_lazy_respawn() -> None:
+    sync_mod, events_mod, orig = _import_funpay_modules()
+    del sync_mod
+    cb = mock.Mock()
+    orig_cached = events_mod._WORKER_CALLBACKS["dead_letter_notify_fn"]
+    try:
+        with mock.patch.object(events_mod, "_start_event_workers_impl"):
+            events_mod.start_event_workers(dead_letter_notify_fn=cb)
+        assert events_mod._WORKER_CALLBACKS["dead_letter_notify_fn"] is cb
+        with mock.patch.object(events_mod, "_record_inbox_failure", return_value="dead_letter") as rec_mock:
+            events_mod._worker_record_failure("evt:1", "err")
+        rec_mock.assert_called_once_with("evt:1", "err", notify_fn=cb)
+    finally:
+        events_mod._WORKER_CALLBACKS["dead_letter_notify_fn"] = orig_cached
+        _restore_modules(orig)
+

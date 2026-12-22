@@ -639,3 +639,17 @@ class OrdersStatusApplyTests:
                 assert all(held is False for held in lock_state_in_db)
                 assert seq_state.counter >= 42
 
+    def test_is_stale_status_update_blocks_duplicate_seq_and_terminal_regression(self):
+        assert order_status_apply.is_stale_status_update(
+            {"status": "pending", "status_applied_seq": 5}, mapped_status="completed", request_seq=5
+        ) is not None
+        for terminal in ("completed", "canceled", "fail"):
+            for target in (None, "pending", "unknown"):
+                reason = order_status_apply.is_stale_status_update(
+                    {"status": terminal, "status_applied_seq": 1}, mapped_status=target, request_seq=2
+                )
+                assert reason is not None, (terminal, target)
+        assert order_status_apply.is_stale_status_update(
+            {"status": "pending", "status_applied_seq": 5}, mapped_status="completed", request_seq=6
+        ) is None
+

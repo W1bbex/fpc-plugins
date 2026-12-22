@@ -11,8 +11,11 @@ from .panel_errors import map_panel_status_from_text, stringify_for_matching
 def extract_order_id_from_obj(obj: Any) -> int | None:
     if isinstance(obj, dict):
         for key in ("order", "id", "order_id"):
-            order_id = _safe_int(obj.get(key))
-            if order_id is not None:
+            raw = obj.get(key)
+            if isinstance(raw, bool):
+                continue
+            order_id = _safe_int(raw)
+            if order_id is not None and order_id > 0:
                 return order_id
     return None
 
@@ -76,6 +79,26 @@ def _classify_transient_entry_error(entry: dict[str, Any]) -> str | None:
 
 def build_status_result_from_entry(entry: Any) -> dict[str, Any]:
     """Normalize a single panel status response entry into a canonical status result dict."""
+    if isinstance(entry, dict):
+        transient = _classify_transient_entry_error(entry)
+        if transient is not None:
+            text_ = stringify_for_matching(entry).strip()
+            return {"ok": False, "error": transient, "detail": text_ or transient, "raw": entry}
+        status_value = entry.get("status")
+        if status_value is not None and not entry.get("error"):
+            norm_status = normalize_runtime_status(status_value)
+            if norm_status != "unknown":
+                raw_charge = entry.get("charge")
+                return {
+                    "ok": True,
+                    "status": norm_status,
+                    "charge": None if raw_charge in (None, "") else raw_charge,
+                    "currency": entry.get("currency"),
+                    "remains": entry.get("remains"),
+                    "start_count": entry.get("start_count"),
+                    "raw": entry,
+                }
+
     text_ = stringify_for_matching(entry).strip()
     if is_incorrect_order_id_text(text_):
         return {"ok": False, "error": "incorrect_order_id", "detail": text_ or "Incorrect order ID", "raw": entry}
@@ -83,23 +106,6 @@ def build_status_result_from_entry(entry: Any) -> dict[str, Any]:
     mapped_error = map_panel_status_from_text(text_)
     if mapped_error in _PANEL_KNOWN_ERROR_CODES:
         return {"ok": False, "error": mapped_error, "detail": text_ or mapped_error, "raw": entry}
-
-    if isinstance(entry, dict):
-        transient = _classify_transient_entry_error(entry)
-        if transient is not None:
-            return {"ok": False, "error": transient, "detail": text_ or transient, "raw": entry}
-        status_value = entry.get("status")
-        if status_value is not None:
-            raw_charge = entry.get("charge")
-            return {
-                "ok": True,
-                "status": normalize_runtime_status(status_value),
-                "charge": None if raw_charge in (None, "") else raw_charge,
-                "currency": entry.get("currency"),
-                "remains": entry.get("remains"),
-                "start_count": entry.get("start_count"),
-                "raw": entry,
-            }
 
     if isinstance(entry, str):
         norm_status = normalize_runtime_status(entry)

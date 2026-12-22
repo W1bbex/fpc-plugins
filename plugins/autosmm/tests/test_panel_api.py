@@ -50,7 +50,11 @@ class PanelApiTests:
         assert result["balance_text"] == "99.80 USD"
         post.assert_not_called()
         get.assert_called_once_with(
-            current_url, params={"key": key, "action": "balance"}, headers=panel_http.PANEL_API_HEADERS, timeout=6
+            current_url,
+            params={"key": key, "action": "balance"},
+            headers=panel_http.PANEL_API_HEADERS,
+            timeout=6,
+            allow_redirects=False,
         )
 
     def test_vingboost_order_creation_keeps_post(self):
@@ -541,4 +545,95 @@ class PanelApiHardeningTests:
         with mock.patch.object(panel_api, "panel_api_json", return_value=(resp_ok, {"error": "Rate limit exceeded"}, "Rate limit exceeded", False)):
             assert panel_api._panel_single_status(1, 55, config=valid_cfg)["ok"] is False
             assert panel_api._panel_batch_status(1, [55, 56], config=valid_cfg)["ok"] is False
+
+    def test_panel_api_json_masks_short_key_and_redacts_body_before_truncation(self, caplog):
+        import logging
+        from unittest.mock import MagicMock
+
+        short_key = "ab12cd34"
+        resp_short = MagicMock(status_code=200, headers={}, text='{"order": 1}', content=b'{"order": 1}')
+        resp_short.json.return_value = {"order": 1}
+        with (
+            patch.object(panel_http, "_execute_panel_api_request", return_value=(resp_short, None)),
+            caplog.at_level(logging.DEBUG, logger="FPC.autosmm"),
+        ):
+            panel_http.panel_api_json("https://panel.example/api/v2", {"action": "add", "key": short_key})
+        assert "ab12***" not in caplog.text
+        assert short_key not in caplog.text
+
+        caplog.clear()
+        long_key = "LONG_SECRET_KEY_VALUE_123456"
+        # Place secret straddling character offset 600 and inside a JSON field near the start.
+        padded_body = f'{{"api_key":"{long_key}","pad":"' + ("x" * 585) + long_key + '"}'
+        resp_long = MagicMock(status_code=200, headers={}, text=padded_body, content=padded_body.encode("utf-8"))
+        resp_long.json.return_value = {"api_key": long_key}
+        with (
+            patch.object(panel_http, "_execute_panel_api_request", return_value=(resp_long, None)),
+            caplog.at_level(logging.DEBUG, logger="FPC.autosmm"),
+        ):
+            panel_http.panel_api_json("https://panel.example/api/v2", {"action": "add", "key": long_key})
+        assert long_key not in caplog.text
+        assert "LONG_SECRET" not in caplog.text
+
+    def test_add_rejects_bool_and_non_positive_order_ids(self):
+        valid_cfg = {"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "valid_api_key_123456"}}}
+        resp_ok = SimpleNamespace(status_code=200)
+        for bad_payload in ({"order": True}, {"order": False}, {"order": 0}, {"order": -5}):
+            with patch.object(panel_api, "panel_api_json", return_value=(resp_ok, bad_payload, "", False)):
+                ok, oid, detail = panel_api._panel_send_order(None, 1, 10, "https://x", 100, config=valid_cfg)
+            assert not ok
+            assert oid is None
+            assert detail["error"] == "unknown"
+
+    def test_status_classifies_http_429_401_403_before_incorrect_order_id_text(self):
+        valid_cfg = {"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "valid_api_key_123456"}}}
+        for code, expected in ((429, "rate_limited"), (401, "http_error"), (403, "http_error")):
+            resp = SimpleNamespace(status_code=code)
+            payload = {"error": "order not found"}
+            with patch.object(panel_api, "panel_api_json", return_value=(resp, payload, "order not found", False)):
+                single = panel_api._panel_single_status(1, 55, config=valid_cfg)
+                batch = panel_api._panel_batch_status(1, [55, 56], config=valid_cfg)
+            assert single["error"] == expected
+            assert batch["error"] == expected
+
+    def test_balance_risk_check_rejects_http_error_with_balance_field(self):
+        cfg = {"services": {"1": {"api_url": "https://panel.example/api/v2", "api_key": "valid_api_key_123456"}}}
+        err_resp = SimpleNamespace(status_code=500)
+        with (
+            patch.object(panel_api, "load_config", return_value=cfg),
+            patch.object(panel_api, "panel_api_json", return_value=(err_resp, {"balance": 0}, "", False)),
+        ):
+            res = panel_api.get_panel_balance_for_risk_check(1)
+        assert res["ok"] is False
+
+    def test_build_status_result_prefers_explicit_status_over_extra_note_text(self):
+        parsed = panel_status_parser.build_status_result_from_entry(
+            {"status": "Completed", "charge": "1.25", "note": "previously hit rate limit"}
+        )
+        assert parsed["ok"] is True
+        assert parsed["status"] == "completed"
+        assert parsed["charge"] == "1.25"
+
+    def test_panel_api_json_decodes_post_payload_once_and_disables_get_redirects(self):
+        ok_resp = SimpleNamespace(status_code=200, text='{"status":"Completed"}', json=lambda: {"status": "Completed"})
+        with (
+            patch.object(panel_http.requests, "post", return_value=ok_resp),
+            patch.object(panel_http, "_decode_panel_response_payload", wraps=panel_http._decode_panel_response_payload) as spy,
+        ):
+            resp, payload, _raw, invalid = panel_http.panel_api_json(
+                "https://panel.example/api/v2", {"key": "k", "action": "status", "order": 1}
+            )
+        assert resp is ok_resp
+        assert payload == {"status": "Completed"}
+        assert invalid is False
+        assert spy.call_count == 1
+
+        fallback_resp = SimpleNamespace(status_code=405, text="", json=dict)
+        get_resp = SimpleNamespace(status_code=200, text='{"balance":"5"}', json=lambda: {"balance": "5"})
+        with (
+            patch.object(panel_http.requests, "post", return_value=fallback_resp),
+            patch.object(panel_http.requests, "get", return_value=get_resp) as get_mock,
+        ):
+            panel_http.panel_api_json("https://panel.example/api/v2", {"key": "secret", "action": "balance"})
+        assert get_mock.call_args.kwargs["allow_redirects"] is False
 

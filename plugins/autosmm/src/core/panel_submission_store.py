@@ -7,6 +7,7 @@ from typing import Any
 from .. import runtime as rt
 from ..models import is_order_refundedish as _is_order_refundedish
 from ..models import normalize_chat_id as _normalize_chat_id
+from ..models import safe_float as _safe_float
 from ..models import safe_int as _safe_int
 from ..storage.storage import (
     CONFIG_LOCK,
@@ -140,6 +141,8 @@ def persist_created_order_records(
             resolved_stop_reason = None
 
         extra_upsert: dict[str, Any] = {}
+        if not existing or _safe_float(existing.get("summa"), 0.0) <= 0.0:
+            extra_upsert["summa"] = float(lot_price)
         if clean_panel_uid:
             extra_upsert["panel_uid"] = clean_panel_uid
         upsert_order_data(
@@ -147,7 +150,7 @@ def persist_created_order_records(
             order_id_funpay,
             panel_order_id,
             resolved_status,
-            float(lot_price),
+            0.0,
             link_,
             real_amount,
             resolved_service_number,

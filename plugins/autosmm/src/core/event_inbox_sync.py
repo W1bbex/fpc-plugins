@@ -208,10 +208,16 @@ def record_inbox_failure(
     return status
 
 
-def _replay_new_order(c: Any, event_key: str, payload: Mapping[str, Any], handle_new_order: Callable[[Any, Any], None]) -> bool:
+def _replay_new_order(
+    c: Any,
+    event_key: str,
+    payload: Mapping[str, Any],
+    handle_new_order: Callable[[Any, Any], None],
+    claim_token: str | None = None,
+) -> bool:
     oid = str(payload.get("id") or "").strip().lstrip("#")
     if not oid or get_order_data(oid) is not None:
-        db_inbox.mark_inbox_event_done(event_key)
+        db_inbox.mark_inbox_event_done(event_key, claim_token=claim_token)
         return False
     order_ns = SimpleNamespace(
         id=oid,
@@ -226,7 +232,7 @@ def _replay_new_order(c: Any, event_key: str, payload: Mapping[str, Any], handle
         currency=payload.get("currency"),
     )
     handle_new_order(c, SimpleNamespace(order=order_ns))
-    db_inbox.mark_inbox_event_done(event_key)
+    db_inbox.mark_inbox_event_done(event_key, claim_token=claim_token)
     return True
 
 
@@ -235,6 +241,7 @@ def _replay_order_status(
     event_key: str,
     payload: Mapping[str, Any],
     sync_order_status: Callable[..., Any],
+    claim_token: str | None = None,
 ) -> bool:
     order_ns = SimpleNamespace(
         id=payload.get("id"),
@@ -242,7 +249,7 @@ def _replay_order_status(
         buyer_username=payload.get("buyer_username") or "",
     )
     sync_order_status(c, SimpleNamespace(order=order_ns), raise_on_transient=True)
-    db_inbox.mark_inbox_event_done(event_key)
+    db_inbox.mark_inbox_event_done(event_key, claim_token=claim_token)
     return True
 
 
@@ -252,6 +259,7 @@ def _replay_sys_msg(
     payload: Mapping[str, Any],
     my_id: Any,
     handle_new_message: Callable[[Any, Any, Any], None],
+    claim_token: str | None = None,
 ) -> bool:
     type_name = payload.get("type_name")
     msg_type = SimpleNamespace(name=type_name) if type_name else None
@@ -265,7 +273,7 @@ def _replay_sys_msg(
         type=msg_type,
     )
     handle_new_message(c, SimpleNamespace(message=msg_ns), my_id)
-    db_inbox.mark_inbox_event_done(event_key)
+    db_inbox.mark_inbox_event_done(event_key, claim_token=claim_token)
     return True
 
 
@@ -275,6 +283,7 @@ def _replay_buyer_msg(
     payload: Mapping[str, Any],
     my_id: Any,
     handle_new_message: Callable[[Any, Any, Any], None],
+    claim_token: str | None = None,
 ) -> bool:
     msg_ns = SimpleNamespace(
         id=payload.get("id"),
@@ -284,7 +293,7 @@ def _replay_buyer_msg(
         chat_id=payload.get("chat_id"),
     )
     handle_new_message(c, SimpleNamespace(message=msg_ns), my_id)
-    db_inbox.mark_inbox_event_done(event_key)
+    db_inbox.mark_inbox_event_done(event_key, claim_token=claim_token)
     return True
 
 
@@ -301,23 +310,39 @@ def _replay_single_entry(
     event_key = item["event_key"]
     event_type = item["event_type"]
     payload = item.get("payload") or {}
+    claim_token = item.get("claim_token")
     try:
         if event_type == "new_order":
-            return _replay_new_order(c, event_key, payload, handle_new_order)
+            return _replay_new_order(c, event_key, payload, handle_new_order, claim_token=claim_token)
         if event_type == "order_status":
-            return _replay_order_status(c, event_key, payload, sync_order_status)
+            return _replay_order_status(c, event_key, payload, sync_order_status, claim_token=claim_token)
         if event_type == "sys_msg":
-            return _replay_sys_msg(c, event_key, payload, my_id, handle_new_message)
+            return _replay_sys_msg(c, event_key, payload, my_id, handle_new_message, claim_token=claim_token)
         if event_type == "buyer_msg":
-            return _replay_buyer_msg(c, event_key, payload, my_id, handle_new_message)
+            return _replay_buyer_msg(c, event_key, payload, my_id, handle_new_message, claim_token=claim_token)
+        if claim_token is not None:
+            db_inbox.release_inbox_event_claim(event_key, claim_token=claim_token)
         failure_fn(event_key, f"unsupported event_type={event_type}")
     except Exception as exc:
         logger.warning("Inbox replay failed for %s: %s", event_key, exc)
         try:
+            if claim_token is not None:
+                db_inbox.release_inbox_event_claim(event_key, claim_token=claim_token)
             failure_fn(event_key, str(exc))
         except (sqlite3.Error, OSError):
             logger.warning("Failed recording inbox failure for %s", event_key, exc_info=True)
     return False
+
+
+def _release_remaining_claims(entries: list[dict[str, Any]], start_idx: int) -> None:
+    for leftover in entries[start_idx:]:
+        token = leftover.get("claim_token")
+        if token is None:
+            continue
+        try:
+            db_inbox.release_inbox_event_claim(leftover["event_key"], claim_token=token)
+        except (sqlite3.Error, OSError):
+            logger.warning("Failed releasing inbox claim for %s", leftover.get("event_key"), exc_info=True)
 
 
 def replay_pending_inbox_events(
@@ -335,9 +360,9 @@ def replay_pending_inbox_events(
     target_state = app_state if app_state is not None else rt.STATE
     flush_memory_inbox_spill()
     try:
-        entries = db_inbox.list_pending_inbox_events(limit=limit)
+        entries = db_inbox.claim_pending_inbox_events(limit=limit)
     except (sqlite3.Error, OSError, ValueError) as exc:
-        logger.warning("Failed listing event_inbox: %s", exc)
+        logger.warning("Failed claiming event_inbox: %s", exc)
         return 0
     if not entries:
         return 0
@@ -347,8 +372,9 @@ def replay_pending_inbox_events(
     )
     processed = 0
     my_id = getattr(getattr(c, "account", None), "id", None)
-    for item in entries:
+    for idx, item in enumerate(entries):
         if not target_state.running or target_state.stop_event.is_set():
+            _release_remaining_claims(entries, idx)
             break
         if _replay_single_entry(
             c,

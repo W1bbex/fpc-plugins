@@ -402,7 +402,7 @@ def handle_transport_error_after_add(
         )
 
     if wait_before_balance_check and balance_after is None:
-        _notify_buyer_transport_manual(c, buyer_chat_id, order_id_str, bool(load_config().get("notification_chat_id")))
+        _notify_buyer_transport_manual(c, buyer_chat_id, order_id_str, False)
         return _spawn_delayed_transport_alert(
             order_id_str, target_state, panel_uid=panel_uid,
             resolved_service_number=resolved_service_number, panel_still_exists=panel_still_exists,

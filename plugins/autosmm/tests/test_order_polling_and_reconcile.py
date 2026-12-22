@@ -214,7 +214,9 @@ class TestEventReconciliationEdges:
         assert recorded == []  # inbox_key cleared when enqueue failed
 
         with (
-            mock.patch.object(er.db_inbox, "enqueue_inbox_event"),
+            mock.patch.object(er.db_inbox, "enqueue_inbox_event", return_value=True),
+            mock.patch.object(er.db_inbox, "claim_inbox_event", return_value="tok-1"),
+            mock.patch.object(er.db_inbox, "release_inbox_event_claim") as release_mock,
             mock.patch.object(er.db_inbox, "mark_inbox_event_done", side_effect=sqlite3.OperationalError("locked")),
         ):
             ok2 = er._enqueue_and_handle_sale(
@@ -225,4 +227,79 @@ class TestEventReconciliationEdges:
                 failure_fn=lambda k, err: recorded.append((k, err)) or "retry",
             )
         assert ok2 is False
+        release_mock.assert_called_once_with("new_order:FP-ERR", claim_token="tok-1")
         assert recorded == [("new_order:FP-ERR", "boom")]
+
+        # Already-enqueued event (pending/processing/dead_letter) must not re-run handle_new_order.
+        called_handler = []
+        with mock.patch.object(er.db_inbox, "enqueue_inbox_event", return_value=False):
+            ok3 = er._enqueue_and_handle_sale(
+                SimpleNamespace(),
+                SimpleNamespace(id="FP-DUP"),
+                "FP-DUP",
+                handle_new_order=lambda _c, _e: called_handler.append(1),
+                failure_fn=lambda *_a: "dead_letter",
+            )
+        assert ok3 is False
+        assert called_handler == []
+
+    def test_batch_rate_limited_skips_immediate_retry_and_single_fallback(self):
+        state = rt.AppState(running=True)
+        chunk = [{"order_id": "FP-1", "id_zakaz": 101}, {"order_id": "FP-2", "id_zakaz": 102}]
+        fetch_calls: list[list[int]] = []
+        singles: list[str] = []
+
+        with mock.patch.object(op, "save_batch_failure_for_chunk") as save_fail:
+            res = op._fetch_batch_chunk_with_retry(
+                SimpleNamespace(),
+                1,
+                chunk,
+                [101, 102],
+                state,
+                next_seq_epoch_fn=lambda: (1, 1),
+                fetch_batch_fn=lambda _s, oids: fetch_calls.append(oids) or {"ok": False, "error": "rate_limited", "detail": "HTTP 429"},
+                sync_single_fn=lambda _c, rec, **_kw: singles.append(rec["order_id"]),
+            )
+        assert res is None
+        assert len(fetch_calls) == 1
+        assert singles == []
+        save_fail.assert_called_once()
+
+    def test_save_batch_failure_holds_lock_and_skips_completed_and_mismatch_passes_seq(self):
+        chunk = [
+            {"order_id": "FP-DONE", "id_zakaz": 101},
+            {"order_id": "FP-PEND", "id_zakaz": 102},
+        ]
+        lock_held = []
+        updated = []
+
+        def fake_get(oid):
+            lock_held.append(op.ORDERS_LOCK._is_owned())
+            if oid == "FP-DONE":
+                return {"order_id": oid, "status": "completed"}
+            return {"order_id": oid, "status": "pending"}
+
+        def fake_update(oid, **kw):
+            lock_held.append(op.ORDERS_LOCK._is_owned())
+            updated.append((oid, kw))
+            return True
+
+        with (
+            mock.patch.object(op, "get_order_data", side_effect=fake_get),
+            mock.patch.object(op, "update_order_fields", side_effect=fake_update),
+        ):
+            op.save_batch_failure_for_chunk(chunk, "timeout", "net")
+        assert all(lock_held)
+        assert [oid for oid, _ in updated] == ["FP-PEND"]
+
+        marked_kwargs = {}
+        op._filter_group_for_panel_uid(
+            [{"order_id": "FP-MISMATCH"}],
+            {},
+            1,
+            is_mismatched_fn=lambda *_a: (True, "old", "new"),
+            mark_unknown_fn=lambda _rec, *_a, **kw: marked_kwargs.update(kw),
+            next_seq_epoch_fn=lambda: (77, 3),
+        )
+        assert marked_kwargs["request_seq"] == 77
+        assert marked_kwargs["request_epoch"] == 3

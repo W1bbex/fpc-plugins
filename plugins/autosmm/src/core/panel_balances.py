@@ -172,6 +172,9 @@ def _parse_balance_ok_payload(
     )
 
 
+parse_balance_ok_payload = _parse_balance_ok_payload
+
+
 def fetch_service_balance_payload(
     service_number: int,
     service_cfg: dict[str, Any] | None,
@@ -443,6 +446,12 @@ def schedule_panel_balances_refresh(
     if inflight_entry is None:
         return False
 
+    def _release_inflight() -> list[Callable[[bool, str], Any]]:
+        with target_ui.panel_balance_cache_lock:
+            inflight_map = _cache_inflight_dict_locked(target_ui)
+            entry = inflight_map.pop(inflight_key, None) if inflight_map.get(inflight_key) is inflight_entry else inflight_entry
+            return list((entry or {}).get("callbacks") or [])
+
     def _worker() -> None:
         updated, total_text = False, "недоступно"
         try:
@@ -458,15 +467,20 @@ def schedule_panel_balances_refresh(
         except Exception as ex:
             rt.logger.warning(f"{rt.LOGGER_PREFIX} Background balance refresh failed: {ex}")
         finally:
-            with target_ui.panel_balance_cache_lock:
-                inflight_map = _cache_inflight_dict_locked(target_ui)
-                entry = inflight_map.pop(inflight_key, None) if inflight_map.get(inflight_key) is inflight_entry else inflight_entry
-                pending_callbacks = list((entry or {}).get("callbacks") or [])
+            pending_callbacks = _release_inflight()
         _run_balance_refresh_callbacks(pending_callbacks, updated, total_text)
 
     thread = threading.Thread(target=_worker, name=f"autosmm-balance-{inflight_key}", daemon=True)
     rt.register_background_thread(thread, state=target_state)
-    thread.start()
+    try:
+        thread.start()
+    except (RuntimeError, OSError) as ex:
+        _run_balance_refresh_callbacks(_release_inflight(), False, "недоступно")
+        rt.logger.warning(f"{rt.LOGGER_PREFIX} Failed to start balance refresh thread: {ex}")
+        return False
+    except BaseException:
+        _release_inflight()
+        raise
     return True
 
 

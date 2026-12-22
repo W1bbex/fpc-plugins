@@ -202,10 +202,12 @@ def _classify_panel_payload_result(
     raw_or_payload = payload if payload is not None else raw_text
     has_payload_error = isinstance(payload, dict) and bool(payload.get("error"))
 
+    raw_order = payload.get("order") if isinstance(payload, dict) else None
     if (
         action == "add"
         and isinstance(payload, dict)
-        and payload.get("order") not in (None, "", False)
+        and not isinstance(raw_order, bool)
+        and raw_order not in (None, "")
         and not payload.get("error")
         and (http_status is None or http_status < 400)
     ):

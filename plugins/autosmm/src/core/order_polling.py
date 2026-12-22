@@ -11,6 +11,7 @@ from .. import runtime as rt
 from ..models import is_order_refundedish as _is_order_refundedish
 from ..models import safe_int as _safe_int
 from ..storage.storage import (
+    ORDERS_LOCK,
     get_order_data,
     load_config,
     load_orders_data,
@@ -26,6 +27,7 @@ NON_FALLBACK_BATCH_ERRORS = frozenset({
     "invalid_api_key",
     "invalid_key",
     "missing_api_key",
+    "rate_limited",
     "user_inactive",
     "service_inactive",
 })
@@ -35,7 +37,6 @@ def is_batch_transport_error(error_code: Any) -> bool:
     """Return True for transient transport errors eligible for an immediate batch retry."""
     return str(error_code or "").strip().lower() in (
         "timeout",
-        "rate_limited",
         "network_error",
         "invalid_json",
         "http_error",
@@ -44,19 +45,25 @@ def is_batch_transport_error(error_code: Any) -> bool:
 
 
 def save_batch_failure_for_chunk(chunk: list[dict[str, Any]], error_code: Any, detail: Any) -> None:
-    """Record a soft batch status check failure across all non-refunded orders in a chunk."""
+    """Record a soft batch status check failure across all active orders in a chunk."""
     batch_error = f"batch_{str(error_code or 'unknown').strip().lower() or 'unknown'}"
     checked_at = rt.now_str()
     for order_record in chunk:
         order_id_funpay = str(order_record.get("order_id") or "")
         if not order_id_funpay:
             continue
-        latest = get_order_data(order_id_funpay)
-        if latest is None or _is_order_refundedish(latest):
-            continue
-        update_order_fields(order_id_funpay, status_last_error=batch_error, status_last_checked_at=checked_at)
-        order_record["status_last_error"] = batch_error
-        order_record["status_last_checked_at"] = checked_at
+        with ORDERS_LOCK:
+            latest = get_order_data(order_id_funpay)
+            if (
+                latest is None
+                or _is_order_refundedish(latest)
+                or str(latest.get("status") or "").strip().lower() == "completed"
+            ):
+                continue
+            if not update_order_fields(order_id_funpay, status_last_error=batch_error, status_last_checked_at=checked_at):
+                continue
+            order_record["status_last_error"] = batch_error
+            order_record["status_last_checked_at"] = checked_at
     rt.logger.warning(f"BATCH STATUS SOFT FAIL: error={batch_error}, detail={detail}")
 
 
@@ -105,11 +112,17 @@ def _filter_group_for_panel_uid(
     *,
     is_mismatched_fn: Callable[..., tuple[bool, str, str]],
     mark_unknown_fn: Callable[..., None],
+    next_seq_epoch_fn: Callable[[], tuple[int, int]] | None = None,
 ) -> list[dict[str, Any]]:
     filtered: list[dict[str, Any]] = []
     for candidate in orders_group:
         mismatched, order_uid, current_uid = is_mismatched_fn(candidate, cfg, service_number)
         if mismatched:
+            seq_kwargs: dict[str, int] = {}
+            if next_seq_epoch_fn is not None:
+                req_seq, req_epoch = next_seq_epoch_fn()
+                seq_kwargs["request_seq"] = req_seq
+                seq_kwargs["request_epoch"] = req_epoch
             mark_unknown_fn(
                 candidate,
                 "panel_mismatch",
@@ -119,6 +132,7 @@ def _filter_group_for_panel_uid(
                     f"статус заказа нужно проверить вручную"
                 ),
                 panel_status="manual_check",
+                **seq_kwargs,
             )
         else:
             filtered.append(candidate)
@@ -264,6 +278,7 @@ def check_pending_orders_batch(
             service_number,
             is_mismatched_fn=is_mismatched_fn,
             mark_unknown_fn=mark_unknown_fn,
+            next_seq_epoch_fn=next_seq_epoch_fn,
         )
         for start_idx in range(0, len(filtered_group), STATUS_BATCH_SIZE):
             if target_state.stop_event.is_set():
@@ -366,12 +381,12 @@ def _run_monitoring_iteration(
 
     def _periodic_funpay_sync() -> None:
         nonlocal last_funpay_sync_ts
-        if time.time() - last_funpay_sync_ts < FUNPAY_STATUS_SYNC_INTERVAL_SECONDS:
+        if time.monotonic() - last_funpay_sync_ts < FUNPAY_STATUS_SYNC_INTERVAL_SECONDS:
             return
         run_funpay_sync_fn(c, recovery=False, app_state=target_state)
         if reconcile_orders_fn is not None:
             reconcile_orders_fn(c, app_state=target_state)
-        last_funpay_sync_ts = time.time()
+        last_funpay_sync_ts = time.monotonic()
 
     _run_safe_step("Ошибка в background funpay status sync", _periodic_funpay_sync)
     _run_safe_step("Ошибка проверки гостевого режима телеметрии", lambda: check_telemetry_fn(c))
@@ -404,7 +419,7 @@ def run_order_checking_loop(
         reconcile_orders_fn=reconcile_orders_fn,
     )
 
-    last_funpay_sync_ts = time.time()
+    last_funpay_sync_ts = time.monotonic()
     while _should_continue(target_state):
         last_funpay_sync_ts = _run_monitoring_iteration(
             c,

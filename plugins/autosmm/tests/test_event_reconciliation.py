@@ -587,3 +587,32 @@ class MissedSalesTests:
 
 
 
+
+
+def test_event_inbox_atomic_lease_prevents_double_claim_and_dead_letter_mutation(tmp_path: Path) -> None:
+    from src.storage import db, db_inbox
+
+    db_path = str(tmp_path / "inbox_lease.db")
+    db.init_db(db_path)
+
+    assert db_inbox.enqueue_inbox_event("buyer_msg:m1", "buyer_msg", {"text": "hi"}, db_path=db_path) is True
+    # Duplicate enqueue does not overwrite or return True.
+    assert db_inbox.enqueue_inbox_event("buyer_msg:m1", "buyer_msg", {"text": "dup"}, db_path=db_path) is False
+
+    tok1 = db_inbox.claim_inbox_event("buyer_msg:m1", db_path=db_path)
+    assert tok1 is not None
+    # Active processing lease blocks concurrent claim and replay.
+    assert db_inbox.claim_inbox_event("buyer_msg:m1", db_path=db_path) is None
+    assert db_inbox.claim_pending_inbox_events(db_path=db_path) == []
+
+    # Wrong claim token cannot delete or fail the leased row.
+    assert db_inbox.mark_inbox_event_done("buyer_msg:m1", claim_token="wrong", db_path=db_path) is False
+    assert db_inbox.record_inbox_event_failure("buyer_msg:m1", "bad", claim_token="wrong", db_path=db_path) == "stale_claim"
+
+    # Poison pill reaches dead_letter and further failure calls do not increment attempts.
+    assert db_inbox.record_inbox_event_failure("buyer_msg:m1", "boom", max_attempts=1, claim_token=tok1, db_path=db_path) == "dead_letter"
+    assert db_inbox.record_inbox_event_failure("buyer_msg:m1", "boom2", max_attempts=1, db_path=db_path) == "dead_letter"
+    dead = db_inbox.list_dead_letter_inbox_events(db_path=db_path)
+    assert len(dead) == 1
+    assert dead[0]["attempts"] == 1
+    assert dead[0]["last_error"] == "boom"

@@ -494,12 +494,14 @@ class OrdersConcurrencyAndAlertsTests:
             rt.PATHS.db_path = orig_db
 
     def test_timeout_and_rate_limited_are_soft_status_and_batch_transport_errors(self):
+        from src.core import order_polling
         from src.storage import db
 
         assert "timeout" in order_status_apply._SOFT_STATUS_ERRORS
         assert "rate_limited" in order_status_apply._SOFT_STATUS_ERRORS
         assert orders._is_batch_transport_error("timeout")
-        assert orders._is_batch_transport_error("rate_limited")
+        assert not orders._is_batch_transport_error("rate_limited")
+        assert "rate_limited" in order_polling.NON_FALLBACK_BATCH_ERRORS
 
         orig_db = rt.PATHS.db_path
         try:
@@ -530,4 +532,14 @@ class OrdersConcurrencyAndAlertsTests:
                     row = after
         finally:
             rt.PATHS.db_path = orig_db
+
+    def test_caller_can_access_order_fails_closed_and_ignores_none_string_match(self):
+        rec = {"order_id": "FP-1", "buyer_id": None, "chat_id": None}
+        assert orders._caller_can_access_order(rec, None, None, None) is False
+        assert orders._caller_can_access_order(rec, "", "", None) is False
+        assert orders._caller_can_access_order(rec, "None", "None", None) is False
+        owned = {"order_id": "FP-2", "buyer_id": 42, "chat_id": 777}
+        assert orders._caller_can_access_order(owned, 42, None, None) is True
+        assert orders._caller_can_access_order(owned, None, 777, None) is True
+        assert orders._caller_can_access_order(owned, 99, 888, None) is False
 

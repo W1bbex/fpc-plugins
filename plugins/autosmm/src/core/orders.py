@@ -94,6 +94,7 @@ __all__ = [
     "_sync_single_order_status",
     "check_order_status",
     "current_status_restore_epoch",
+    "is_order_panel_uid_mismatched",
     "notify_orders_restored",
     "start_order_checking",
     "sync_status_seq_floor",
@@ -107,7 +108,7 @@ def _record_plugin_start_state() -> None:
         save_autosmm_state(state)
 
 
-def _is_order_panel_uid_mismatched(
+def is_order_panel_uid_mismatched(
     order_record: Mapping[str, Any],
     cfg: Any,
     service_number: int,
@@ -124,6 +125,9 @@ def _is_order_panel_uid_mismatched(
     if current_panel_uid and current_panel_uid != order_panel_uid:
         return True, order_panel_uid, current_panel_uid
     return False, order_panel_uid, current_panel_uid
+
+
+_is_order_panel_uid_mismatched = is_order_panel_uid_mismatched
 
 
 def _sync_single_order_status(c: Cardinal, order_record: dict[str, Any], background_sync: bool = False) -> None:
@@ -317,11 +321,21 @@ def _caller_can_access_order(
     access_checker: Any | None,
 ) -> bool:
     if buyer_id in (None, "") and buyer_chat_id in (None, ""):
-        return True
+        return False
     if callable(access_checker):
         return bool(access_checker(order_record, buyer_id, buyer_chat_id))
-    buyer_match = buyer_id not in (None, "") and str(order_record.get("buyer_id")) == str(buyer_id)
-    chat_match = buyer_chat_id not in (None, "") and str(order_record.get("chat_id")) == str(buyer_chat_id)
+    rec_buyer_id = order_record.get("buyer_id")
+    rec_chat_id = order_record.get("chat_id")
+    buyer_match = (
+        buyer_id not in (None, "")
+        and rec_buyer_id not in (None, "")
+        and str(rec_buyer_id) == str(buyer_id)
+    )
+    chat_match = (
+        buyer_chat_id not in (None, "")
+        and rec_chat_id not in (None, "")
+        and str(rec_chat_id) == str(buyer_chat_id)
+    )
     return bool(buyer_match or chat_match)
 
 
@@ -362,7 +376,7 @@ def find_order_by_any_order_ref(
     searches = (
         (("panel_order_id", "twiboost_id", "id_zakaz"), False),
         (("order_id", "order_id_funpay"), True),
-    ) if ref.isdigit() else (
+    ) if ref.isascii() and ref.isdigit() else (
         (("order_id", "order_id_funpay"), True),
         (("panel_order_id", "twiboost_id", "id_zakaz"), False),
     )

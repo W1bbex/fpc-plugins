@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from .. import runtime as rt
+from ..storage.storage import load_config
 
 PANEL_BALANCE_CACHE_TTL_SECONDS = 43200  # 12 hours
 
@@ -74,6 +75,7 @@ def compute_total_balance_text(
 def invalidate_panel_balance_cache(
     service_number: int | None = None,
     *,
+    services_cfg: dict[str, Any] | None = None,
     ui: rt.UiCache | None = None,
 ) -> None:
     """Invalidate cached panel balances and advance cache generation to drop stale async writes."""
@@ -81,6 +83,12 @@ def invalidate_panel_balance_cache(
     if service_number is None:
         rt.invalidate_panel_balance_cache(ui=target_ui)
         return
+    effective_services: dict[str, Any] | None = services_cfg
+    if effective_services is None:
+        raw_cfg = load_config()
+        raw_services = raw_cfg.get("services") if isinstance(raw_cfg, dict) else None
+        if isinstance(raw_services, dict) and raw_services:
+            effective_services = raw_services
     with target_ui.panel_balance_cache_lock:
         cache = target_ui.panel_balance_cache
         cache["generation"] = int(cache.get("generation") or 0) + 1
@@ -89,7 +97,7 @@ def invalidate_panel_balance_cache(
         services_map = cache_services_dict_locked(target_ui)
         services_map.pop(str(service_number), None)
         cache["text"] = "недоступно" if not services_map else compute_total_balance_text(
-            None, services_map
+            effective_services, services_map
         )
 
 

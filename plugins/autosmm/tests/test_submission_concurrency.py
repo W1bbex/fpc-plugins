@@ -143,3 +143,113 @@ def test_confirmation_cannot_submit_replaced_link(monkeypatch, replacement, phas
     order = storage.get_order_data("RACE")
     assert order.get("saved_link") == replacement
     assert not order.get("panel_add_submitted")
+
+
+def test_submission_aborts_when_primary_panel_uid_replaced(monkeypatch):
+    record = {
+        "order_id": "UID-SWAP",
+        "chat_id": 777,
+        "buyer_id": 42,
+        "service_id": 55,
+        "quantity": 100,
+        "summa": 50,
+        "service_number": 1,
+        "saved_link": "https://t.me/target",
+        "buyer_flow_state": engine.BUYER_STATE_WAITING_LINK,
+        "funpay_status": "open",
+    }
+    storage.save_orders_data([record])
+    initial_cfg = {
+        "services": {"1": {"panel_uid": "uid-old", "api_url": "https://old.example/api", "api_key": "KEY123456"}},
+        "lot_mapping": {},
+    }
+    replaced_cfg = {
+        "services": {"1": {"panel_uid": "uid-new", "api_url": "https://new.example/api", "api_key": "KEY654321"}},
+        "lot_mapping": {},
+    }
+    configs = iter([initial_cfg, replaced_cfg])
+    monkeypatch.setattr(panel_submission, "load_config", lambda: next(configs, replaced_cfg))
+    monkeypatch.setattr(panel_submission, "apply_refund_gate", lambda *a, **kw: False)
+    send = Mock(side_effect=AssertionError("must not submit to replaced panel"))
+    blocked = Mock()
+    monkeypatch.setattr(panel_submission, "send_order_to_service", send)
+    monkeypatch.setattr(panel_submission, "block_fallback_and_refund", blocked)
+
+    panel_submission.process_link_without_confirmation(
+        Mock(),
+        {
+            "order_id_funpay": "UID-SWAP",
+            "chat_id": 777,
+            "buyer_id": 42,
+            "service_id": 55,
+            "service_number": 1,
+            "real_amount": 100,
+            "price": 50.0,
+            "link": "https://t.me/target",
+        },
+    )
+    send.assert_not_called()
+    blocked.assert_called_once()
+
+
+def test_fallback_submission_aborts_when_fallback_panel_uid_replaced(monkeypatch):
+    cfg = {
+        "services": {
+            "1": {"panel_uid": "uid-primary", "api_url": "https://p1.example/api", "api_key": "KEY123456"},
+            "2": {"panel_uid": "uid-fb-old", "api_url": "https://p2.example/api", "api_key": "KEY222222"},
+        },
+        "lot_mapping": {},
+    }
+    replaced_cfg = {
+        "services": {
+            "1": {"panel_uid": "uid-primary", "api_url": "https://p1.example/api", "api_key": "KEY123456"},
+            "2": {"panel_uid": "uid-fb-new", "api_url": "https://p3.example/api", "api_key": "KEY333333"},
+        },
+        "lot_mapping": {},
+    }
+    monkeypatch.setattr(panel_submission, "load_config", lambda: replaced_cfg)
+    send = Mock(side_effect=AssertionError("must not submit to replaced fallback panel"))
+    rejected = Mock()
+    blocked = Mock()
+    monkeypatch.setattr(panel_submission, "send_order_to_service", send)
+    monkeypatch.setattr(panel_submission, "mark_fallback_rejected_state", rejected)
+    monkeypatch.setattr(panel_submission, "block_fallback_and_refund", blocked)
+
+    panel_submission._execute_fallback_order_submission(
+        c=Mock(),
+        cfg=cfg,
+        buyer_chat_id=777,
+        order_id_funpay="UID-FB",
+        panel_link="https://t.me/target",
+        link_="https://t.me/target",
+        real_amount=100,
+        service_number=1,
+        fallback_service_id=88,
+        fallback_service_number=2,
+        primary_error="service_inactive",
+        primary_detail="disabled",
+        lot_price=50.0,
+    )
+    send.assert_not_called()
+    rejected.assert_called_once()
+    blocked.assert_called_once()
+
+
+def test_persist_created_order_does_not_write_lot_price_as_chistota():
+    from src.core import panel_submission_store
+
+    panel_submission_store.persist_created_order_records(
+        buyer_chat_id=777,
+        order_id_funpay="FP-GROSS-CHK",
+        panel_order_id=12345,
+        link_="https://t.me/test",
+        real_amount=100,
+        service_number=1,
+        lot_price=250.0,
+        fallback_used=False,
+        fallback_reason=None,
+    )
+    saved = storage.get_order_data("FP-GROSS-CHK")
+    assert saved is not None
+    assert saved["summa"] == 250.0
+    assert saved["chistota"] == 0.0

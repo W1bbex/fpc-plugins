@@ -173,15 +173,15 @@ def is_stale_status_update(
         if request_epoch != current_epoch:
             return f"restore_epoch_changed ({request_epoch} != {current_epoch})"
     last_applied_seq = _safe_int(latest.get("status_applied_seq")) or 0
-    if request_seq is not None and request_seq < last_applied_seq:
-        return f"stale_seq ({request_seq} < {last_applied_seq})"
+    if request_seq is not None and request_seq <= last_applied_seq:
+        return f"stale_seq ({request_seq} <= {last_applied_seq})"
     current_status = str(latest.get("status") or "").strip().lower()
     if (
         not allow_completed_regression
-        and current_status == "completed"
+        and current_status in ("completed", "canceled", "fail")
         and mapped_status in (None, "pending", "unknown")
     ):
-        return f"completed_regression ({current_status} -> {mapped_status})"
+        return f"terminal_regression ({current_status} -> {mapped_status})"
     return None
 
 
@@ -352,7 +352,7 @@ def apply_status_result(
                 currency,
                 sale_currency=latest_initial.get("sale_currency"),
             )
-        except (ValueError, TypeError) as ex:
+        except (ValueError, TypeError, ArithmeticError) as ex:
             rt.logger.error(f"Failed to compute cost/profit for order #{order_id_funpay}: {ex}")
 
     with ORDERS_LOCK:

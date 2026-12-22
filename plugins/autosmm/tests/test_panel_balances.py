@@ -396,16 +396,46 @@ class TestPanelBalanceCacheHelpers:
         ui.panel_balance_cache["generation"] = 3
         ui.panel_balance_cache["timestamp"] = 500.0
 
-        panel_balance_cache.invalidate_panel_balance_cache(1, ui=ui)
+        panel_balance_cache.invalidate_panel_balance_cache(1, services_cfg={"1": {}, "2": {}}, ui=ui)
         assert ui.panel_balance_cache["generation"] == 4
+        assert ui.panel_balance_cache["text"] == "частично недоступно"
+
+        panel_balance_cache.invalidate_panel_balance_cache(1, services_cfg={"2": {}}, ui=ui)
+        assert ui.panel_balance_cache["generation"] == 5
         assert ui.panel_balance_cache["timestamp"] == 0.0
         assert ui.panel_balance_cache["inflight"] == {}
         assert "1" not in ui.panel_balance_cache["services"]
         assert ui.panel_balance_cache["text"] == "50.00 ₽"
 
         panel_balance_cache.invalidate_panel_balance_cache(2, ui=ui)
-        assert ui.panel_balance_cache["generation"] == 5
+        assert ui.panel_balance_cache["generation"] == 6
         assert ui.panel_balance_cache["text"] == "недоступно"
+
+    def test_schedule_refresh_cleans_inflight_when_thread_start_fails(self):
+        ui = rt.UiCache()
+        cfg = {"services": {"1": {"api_url": "https://p1.example/api/v2", "api_key": "REALKEY12345"}}}
+        cb_results = []
+
+        class _BoomThread:
+            def __init__(self, target=None, name=None, daemon=True):
+                self.target = target
+
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+            def is_alive(self):
+                return False
+
+        with mock.patch.object(panel_balances.threading, "Thread", _BoomThread):
+            started = panel_balances.schedule_panel_balances_refresh(
+                cfg,
+                force=True,
+                on_complete=lambda ok, txt: cb_results.append((ok, txt)),
+                ui=ui,
+            )
+        assert started is False
+        assert ui.panel_balance_cache["inflight"] == {}
+        assert cb_results == [(False, "недоступно")]
 
     def test_get_cached_total_balance_text_handles_empty_and_scoped_cfg(self):
         ui = rt.UiCache()

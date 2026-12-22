@@ -48,8 +48,8 @@ from .panel_submission_store import (
 def _capture_submission_panel_target(
     service_number: int,
     initial_panel_uid: str | None = None,
-) -> tuple[int, str | None]:
-    """Resolve current slot number and immutable panel_uid right before submitting to panel."""
+) -> tuple[int, str | None, bool, dict[str, Any]]:
+    """Resolve current slot number, immutable panel_uid, validity, and live config snapshot."""
     with CONFIG_LOCK:
         live_cfg = load_config()
     if initial_panel_uid:
@@ -58,10 +58,11 @@ def _capture_submission_panel_target(
             initial_panel_uid,
             fallback_service_number=service_number,
         )
-        if exists:
-            return resolved_num, initial_panel_uid
+        if not exists:
+            return int(service_number), initial_panel_uid, False, live_cfg
+        return resolved_num, initial_panel_uid, True, live_cfg
     captured_uid = get_service_panel_uid(live_cfg, service_number)
-    return int(service_number), captured_uid
+    return int(service_number), captured_uid, True, live_cfg
 
 
 def _route_fallback_success(
@@ -120,7 +121,24 @@ def _execute_fallback_order_submission(
     fallback_reason = detect_fallback_reason(primary_error)
     rt.logger.warning("FALLBACK STARTED")
     fb_initial_uid = get_service_panel_uid(cfg, fallback_service_number)
-    fb_submit_number, fb_panel_uid = _capture_submission_panel_target(fallback_service_number, fb_initial_uid)
+    fb_submit_number, fb_panel_uid, fb_panel_exists, _fb_live_cfg = _capture_submission_panel_target(
+        fallback_service_number, fb_initial_uid,
+    )
+    if not fb_panel_exists:
+        rt.logger.error(
+            f"FALLBACK PANEL MISMATCH: order=#{order_id_funpay}, service=#{fallback_service_number}, "
+            f"expected_uid={fb_initial_uid}"
+        )
+        mark_fallback_rejected_state(order_id_funpay, fallback_reason)
+        block_fallback_and_refund(
+            c, order_id_funpay, buyer_chat_id, service_number, primary_error, fallback_reason=None,
+            detailed_reason=(
+                f"Primary error: {primary_error} | {primary_detail}. "
+                f"Fallback panel #{fallback_service_number} was deleted or replaced."
+            ),
+            bot_action="резервная панель изменилась до отправки заказа", log_manual_check=True,
+        )
+        return
     record_fallback_attempt(str(order_id_funpay), fb_submit_number, fallback_reason)
     fallback_balance_before = get_panel_balance_for_risk_check(fb_submit_number)
     if not submission_is_active(order_id_funpay):
@@ -372,9 +390,21 @@ def process_link_without_confirmation(
     )
     if claimed_order is None:
         return
-    submit_num, primary_uid = _capture_submission_panel_target(service_number, get_service_panel_uid(cfg, service_number))
+    submit_num, primary_uid, primary_panel_exists, live_cfg = _capture_submission_panel_target(
+        service_number, get_service_panel_uid(cfg, service_number),
+    )
+    if not primary_panel_exists:
+        rt.logger.error(
+            f"PRIMARY PANEL MISMATCH: order=#{order_id_str}, service=#{service_number}, expected_uid={primary_uid}"
+        )
+        block_fallback_and_refund(
+            c, order_id_str, buyer_chat_id, service_number, "panel_mismatch", "panel_mismatch",
+            detailed_reason=f"панель #{service_number} удалена или заменена до отправки заказа",
+            bot_action="автоматическая отправка заказа остановлена", log_manual_check=True,
+        )
+        return
     balance_before = get_panel_balance_for_risk_check(submit_num)
-    lot_data = find_lot_data_for_order(cfg, service_id, submit_num, lot_title=order_lot_title, lot_key=order_lot_key)
+    lot_data = find_lot_data_for_order(live_cfg, service_id, submit_num, lot_title=order_lot_title, lot_key=order_lot_key)
     panel_link = format_target_for_panel(link_, lot_data)
     if not submission_is_active(order_id_str):
         return

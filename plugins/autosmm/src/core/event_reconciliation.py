@@ -96,8 +96,14 @@ def _enqueue_and_handle_sale(
 ) -> bool:
     raw_key = f"new_order:{order_id}"
     inbox_key: str | None = raw_key
+    claim_token: str | None = None
     try:
-        db_inbox.enqueue_inbox_event(raw_key, "new_order", new_order_payload(order_obj, order_id))
+        inserted = db_inbox.enqueue_inbox_event(raw_key, "new_order", new_order_payload(order_obj, order_id))
+        if not inserted:
+            return False
+        claim_token = db_inbox.claim_inbox_event(raw_key)
+        if claim_token is None:
+            return False
     except (sqlite3.Error, OSError, ValueError, TypeError):
         logger.warning("Failed enqueueing reconcile inbox event for order #%s", order_id, exc_info=True)
         inbox_key = None
@@ -106,7 +112,7 @@ def _enqueue_and_handle_sale(
         handle_new_order(c, SimpleNamespace(order=order_obj))
         if inbox_key:
             try:
-                db_inbox.mark_inbox_event_done(inbox_key)
+                db_inbox.mark_inbox_event_done(inbox_key, claim_token=claim_token)
             except (sqlite3.Error, OSError):
                 logger.warning("Failed marking reconciled inbox event done: %s", inbox_key, exc_info=True)
         return True
@@ -114,6 +120,8 @@ def _enqueue_and_handle_sale(
         logger.warning("Reconcile order #%s failed: %s", order_id, exc)
         if inbox_key:
             try:
+                if claim_token is not None:
+                    db_inbox.release_inbox_event_claim(inbox_key, claim_token=claim_token)
                 failure_fn(inbox_key, str(exc))
             except (sqlite3.Error, OSError):
                 logger.warning("Failed recording reconcile failure for %s", inbox_key, exc_info=True)

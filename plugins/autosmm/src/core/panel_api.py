@@ -10,10 +10,10 @@ import requests
 
 from ..models import PanelServiceConfig, normalize_api_url
 from ..storage.storage import load_config
+from .panel_balances import parse_balance_ok_payload
 from .panel_errors import (
     classify_panel_api_result,
     normalize_api_key,
-    parse_panel_balance_value,
     sanitize_secret_text,
     stringify_for_matching,
     validate_api_key_for_action,
@@ -55,13 +55,8 @@ def _parse_created_order_response(
     if classified["error"] != "success":
         return (False, None, classified)
     order_id = extract_order_id_from_obj(j_)
-    if order_id is None:
-        try:
-            order_id = int(j_["order"])
-        except (KeyError, ValueError, TypeError):
-            order_id = None
     http_status = getattr(resp_, "status_code", None)
-    if order_id is not None:
+    if order_id is not None and order_id > 0:
         return (True, order_id, {"error": "success", "error_class": None, "detail": "OK", "response": j_, "http_status": http_status})
     return (
         False,
@@ -145,14 +140,6 @@ def _panel_single_status(service_number: int, panel_order_id: int, timeout: int 
             timeout=timeout,
         )
         http_status = getattr(response, "status_code", None)
-        text_for_check = " ".join(part for part in [stringify_for_matching(payload), stringify_for_matching(raw_text)] if part).strip()
-        if not invalid_json and (http_status is None or http_status < 500) and is_incorrect_order_id_text(text_for_check):
-            return {
-                "ok": False,
-                "error": "incorrect_order_id",
-                "detail": sanitize_secret_text(text_for_check or "Incorrect order ID", api_key),
-                "raw": payload if payload is not None else raw_text,
-            }
         classified = classify_panel_api_result(
             action="status",
             response=response,
@@ -161,6 +148,21 @@ def _panel_single_status(service_number: int, panel_order_id: int, timeout: int 
             invalid_json=invalid_json,
             secret_value=api_key,
         )
+        if http_status in (401, 403, 429):
+            return {
+                "ok": False,
+                "error": classified.get("error", "http_error"),
+                "detail": sanitize_secret_text(classified.get("detail", f"HTTP {http_status}"), api_key),
+                "raw": classified.get("response"),
+            }
+        text_for_check = " ".join(part for part in [stringify_for_matching(payload), stringify_for_matching(raw_text)] if part).strip()
+        if not invalid_json and (http_status is None or http_status < 500) and is_incorrect_order_id_text(text_for_check):
+            return {
+                "ok": False,
+                "error": "incorrect_order_id",
+                "detail": sanitize_secret_text(text_for_check or "Incorrect order ID", api_key),
+                "raw": payload if payload is not None else raw_text,
+            }
         if classified.get("error") != "success":
             logger.error(
                 f"STATUS CHECK ERROR: service=#{service_number}, order={panel_order_id}, "
@@ -205,14 +207,6 @@ def _panel_batch_status(service_number: int, order_ids: list[int], timeout: int 
         entries = extract_batch_status_entries(payload, order_ids)
         if entries:
             return {"ok": True, "entries": entries}
-        text_for_check = " ".join(part for part in [stringify_for_matching(payload), stringify_for_matching(raw_text)] if part).strip()
-        if not invalid_json and (http_status is None or http_status < 500) and is_incorrect_order_id_text(text_for_check):
-            return {
-                "ok": False,
-                "error": "incorrect_order_id",
-                "detail": sanitize_secret_text(text_for_check or "Incorrect order ID", api_key),
-                "raw": payload if payload is not None else raw_text,
-            }
         classified = classify_panel_api_result(
             action="status",
             response=response,
@@ -221,6 +215,21 @@ def _panel_batch_status(service_number: int, order_ids: list[int], timeout: int 
             invalid_json=invalid_json,
             secret_value=api_key,
         )
+        if http_status in (401, 403, 429):
+            return {
+                "ok": False,
+                "error": classified.get("error", "http_error"),
+                "detail": sanitize_secret_text(classified.get("detail", f"HTTP {http_status}"), api_key),
+                "raw": classified.get("response"),
+            }
+        text_for_check = " ".join(part for part in [stringify_for_matching(payload), stringify_for_matching(raw_text)] if part).strip()
+        if not invalid_json and (http_status is None or http_status < 500) and is_incorrect_order_id_text(text_for_check):
+            return {
+                "ok": False,
+                "error": "incorrect_order_id",
+                "detail": sanitize_secret_text(text_for_check or "Incorrect order ID", api_key),
+                "raw": payload if payload is not None else raw_text,
+            }
         if classified.get("error") != "success":
             logger.error(
                 f"BATCH STATUS ERROR: service=#{service_number}, orders={orders_param}, "
@@ -289,15 +298,16 @@ def get_panel_balance_for_risk_check(service_number: Any) -> dict[str, Any]:
         return {"ok": False, "error": "invalid_api_url", "text": "недоступно"}
 
     try:
-        _response, payload, _raw_text, invalid_json = panel_api_json(
+        response, payload, _raw_text, invalid_json = panel_api_json(
             api_url,
             {"key": api_key, "action": "balance"},
             timeout=6,
         )
-        if invalid_json or not isinstance(payload, dict) or "balance" not in payload:
-            raise ValueError("панель не вернула balance")
-        balance_value = parse_panel_balance_value(payload.get("balance"))
-        currency = str(payload.get("currency") or "RUB").upper().strip() or "RUB"
+        parsed, reason, detail = parse_balance_ok_payload(response, payload, invalid_json)
+        if parsed is None:
+            raise ValueError(detail or reason or "панель не вернула balance")
+        balance_value = float(parsed["balance_value"])
+        currency = str(parsed["currency"])
         return {
             "ok": True,
             "balance": balance_value,
