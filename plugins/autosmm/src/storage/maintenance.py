@@ -10,7 +10,6 @@ import tempfile
 from .. import runtime as rt
 from . import db
 from .config_storage import CONFIG_LOCK
-from .storage import ORDERS_LOCK, STATE_LOCK
 
 logger = logging.getLogger("FPC.autosmm")
 
@@ -27,7 +26,7 @@ def wipe_all_autosmm_data(
     target_ui = ui if ui is not None else rt.UI
     removed = 0
     failed: list[str] = []
-    with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
+    with CONFIG_LOCK, db.get_db_lock(paths=target_paths):
         base_dir = target_paths.base_storage_dir
         wipe_targets = [
             target_paths.db_path,
@@ -70,6 +69,13 @@ def wipe_all_autosmm_data(
                 logger.error(f"Failed to remove storage file {path_value}: {exc}")
         rt.clear_memory_contexts(state=target_state, ui=target_ui)
         rt.invalidate_panel_balance_cache(ui=target_ui)
+        seq_state = target_state.order_seq
+        with seq_state.lock:
+            seq_state.restore_epoch += 1
+            seq_state.seeded_db = None
+            epoch = seq_state.restore_epoch
+        with target_state.context_lock:
+            target_state.status_restore_epoch = epoch
         db.invalidate_schema_cache(target_paths.db_path)
     return removed, failed
 

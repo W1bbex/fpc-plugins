@@ -378,6 +378,8 @@ def rename_orders_service_number(
     ts_now = rt.now_str()
     updated = 0
     with connect(db_path, paths=paths) as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         for row in conn.execute("SELECT * FROM orders").fetchall():
             order = _row_to_order_dict(row)
             if not _remap_order_service_numbers(order, old_num, new_num, target_uid):

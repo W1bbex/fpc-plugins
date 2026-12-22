@@ -108,6 +108,15 @@ ORDERS_LOCK = _DynamicDbLock()
 STATE_LOCK = _DynamicDbLock()
 
 
+def get_db_lock_for(
+    db_path: str | None = None,
+    *,
+    paths: rt.AutoSMMPaths | None = None,
+) -> threading.RLock:
+    """Return the reentrant DB lock bound to the given `db_path` or `paths`."""
+    return db.get_db_lock(db_path, paths=paths)
+
+
 def load_autosmm_state(
     *,
     db_path: str | None = None,
@@ -144,6 +153,9 @@ def load_orders_data(
     return db_orders.list_orders(db_path=db_path, paths=paths)
 
 
+STORAGE_READ_ERRORS: tuple[type[BaseException], ...] = (sqlite3.Error, OSError, ValueError)
+
+
 def load_orders_or_empty(
     db_path: str | None = None,
     *,
@@ -152,7 +164,7 @@ def load_orders_or_empty(
     """Return all orders from SQLite, logging and returning [] on read errors."""
     try:
         return load_orders_data(db_path=db_path, paths=paths)
-    except (sqlite3.Error, OSError, ValueError):
+    except STORAGE_READ_ERRORS:
         logger.warning("Failed loading orders list from SQLite; treating as empty", exc_info=True)
         return []
 
@@ -205,6 +217,17 @@ def list_order_records(
 ) -> list[OrderRecord]:
     """Return all orders as strongly typed OrderRecords."""
     return db_orders.list_order_records(db_path=db_path, status=status, paths=paths)
+
+
+def list_orders_for_buyer(
+    buyer_id: Any = None,
+    chat_id: Any = None,
+    *,
+    db_path: str | None = None,
+    paths: rt.AutoSMMPaths | None = None,
+) -> list[dict[str, Any]]:
+    """Return orders matching `buyer_id` or `chat_id` ordered newest first."""
+    return db_orders.list_orders_for_buyer(buyer_id, chat_id, db_path=db_path, paths=paths)
 
 
 def upsert_order_data(
@@ -358,9 +381,9 @@ def rename_panel_service(
             save_config(cfg, paths=target_paths, state=target_state)
         return True, "OK"
 
-    # Keep CONFIG_LOCK and ORDERS_LOCK across the JSON+SQLite swap for cross-store atomicity,
+    # Keep CONFIG_LOCK and the target DB lock across the JSON+SQLite swap for cross-store atomicity,
     # and update in-memory waiting contexts after releasing both locks.
-    with CONFIG_LOCK, ORDERS_LOCK:
+    with CONFIG_LOCK, db.get_db_lock(paths=target_paths):
         cfg = load_config(paths=target_paths)
         services = cfg.get("services", {}) or {}
         if old_key not in services:

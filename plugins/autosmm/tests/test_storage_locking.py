@@ -159,13 +159,37 @@ def test_save_orders_log_preserves_fields_and_returns_bool_on_error():
 
             with (
                 mock.patch.object(
-                    db_orders, "update_order_fields", side_effect=sqlite3.OperationalError("locked")
+                    db_orders, "update_order_fields_on_conn", side_effect=sqlite3.OperationalError("locked")
                 ),
                 mock.patch.object(
-                    db_orders, "upsert_order_dict", side_effect=sqlite3.OperationalError("locked")
+                    db_orders, "save_order_on_conn", side_effect=sqlite3.OperationalError("locked")
                 ),
             ):
                 assert storage.save_orders_log([{"order_id": "FP-KEEP-1", "status": "x"}]) is False
+
+            # Monotonic completion flag and atomic rollback on mid-batch failure.
+            db_orders.update_order_fields("FP-KEEP-1", completed_notification_sent=True)
+            assert storage.save_orders_log([{"order_id": "FP-KEEP-1", "completed_notification_sent": False}]) is True
+            assert db_orders.get_order("FP-KEEP-1")["completed_notification_sent"] is True
+
+            real_save = db_orders.save_order_on_conn
+
+            def _fail_second(conn, order, **kwargs):
+                if order.get("order_id") == "FP-FAIL-2":
+                    raise sqlite3.OperationalError("mid-batch boom")
+                return real_save(conn, order, **kwargs)
+
+            with mock.patch.object(db_orders, "save_order_on_conn", side_effect=_fail_second):
+                assert (
+                    storage.save_orders_log(
+                        [
+                            {"order_id": "FP-NEW-1", "summa": 10.0},
+                            {"order_id": "FP-FAIL-2", "summa": 20.0},
+                        ]
+                    )
+                    is False
+                )
+            assert db_orders.get_order("FP-NEW-1") is None
     finally:
         rt.PATHS.db_path = orig_db
 
@@ -235,6 +259,16 @@ def test_sync_runtime_config_refs_clears_stale_keys_and_snapshot_skips_non_mappi
             )
             assert inserted == 1
             assert db_orders.get_order("FP-VALID-SNAP") is not None
+
+            # Existing order matched via order_id_funpay must not be overwritten; int/str keys deduplicate.
+            inserted_dup = db_state.import_legacy_snapshot(
+                [{"order_id_funpay": "FP-VALID-SNAP", "summa": 999.0}],
+                {1: "int_val", "1": "str_val"},
+                migrated_at="1001.0",
+            )
+            assert inserted_dup == 0
+            assert db_orders.get_order("FP-VALID-SNAP")["summa"] == pytest.approx(42.0)
+            assert db_state.load_state().get("1") == "int_val"
     finally:
         rt.PATHS.db_path = orig_db
         rt.STATE.config.clear()
@@ -549,3 +583,65 @@ def test_path_locks_registry_evicts_released_entries_on_unique_writes():
         assert errors == []
         shared_key = config_storage.os.path.normcase(config_storage.os.path.abspath(str(shared)))
         assert shared_key not in config_storage._PATH_LOCKS
+
+
+def test_update_config_aborts_on_read_oserror_and_reindex_handles_null_lot_mapping():
+    import tempfile
+    from pathlib import Path
+    from unittest import mock
+
+    from src.storage import config_storage
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_file = Path(tmp) / "auto_lots.json"
+        bak_file = Path(tmp) / "auto_lots.json.bak"
+        original = {"services": {"1": {"name": "KeepMe"}}, "lot_mapping": {}}
+        cfg_file.write_text(json.dumps(original), encoding="utf-8")
+        bak_file.write_text(json.dumps(original), encoding="utf-8")
+
+        with mock.patch.object(
+            config_storage, "_read_config_file", return_value=(None, PermissionError("locked"))
+        ):
+            with pytest.raises(PermissionError, match="locked"):
+                config_storage.update_config(
+                    lambda cfg: cfg.__setitem__("services", {}),
+                    config_path=str(cfg_file),
+                    config_bak_path=str(bak_file),
+                )
+
+        assert json.loads(cfg_file.read_text(encoding="utf-8")) == original
+        assert json.loads(bak_file.read_text(encoding="utf-8")) == original
+
+        null_cfg = {"services": {}, "lot_mapping": None}
+        config_storage.reindex_lots(null_cfg, config_path=str(cfg_file), config_bak_path=str(bak_file))
+        assert null_cfg["lot_mapping"] == {}
+
+
+def test_get_db_lock_for_targets_explicit_paths_and_writes_begin_immediate(tmp_path):
+    p1 = tmp_path / "one.db"
+    p2 = tmp_path / "two.db"
+    assert storage.get_db_lock_for(db_path=str(p1)) is db.get_db_lock(str(p1))
+    assert storage.get_db_lock_for(db_path=str(p1)) is not storage.get_db_lock_for(db_path=str(p2))
+
+    seen_sql: list[str] = []
+    real_connect = db.connect
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _traced_connect(*args, **kwargs):
+        with real_connect(*args, **kwargs) as conn:
+            conn.set_trace_callback(seen_sql.append)
+            yield conn
+
+    db.init_db(str(p1))
+    with mock.patch.object(db_orders, "connect", _traced_connect):
+        db_orders.upsert_order(1, "FP-BI-1", 10, "pending", 5.0, "", 1, 1, db_path=str(p1))
+        assert any("BEGIN IMMEDIATE" in stmt for stmt in seen_sql)
+        seen_sql.clear()
+        db_orders.update_order_fields("FP-BI-1", db_path=str(p1), status="completed")
+        assert any("BEGIN IMMEDIATE" in stmt for stmt in seen_sql)
+    seen_sql.clear()
+    with mock.patch.object(db_order_claims, "connect", _traced_connect):
+        db_order_claims.rename_orders_service_number(1, 2, db_path=str(p1))
+        assert any("BEGIN IMMEDIATE" in stmt for stmt in seen_sql)

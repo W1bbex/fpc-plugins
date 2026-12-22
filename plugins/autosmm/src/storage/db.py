@@ -15,7 +15,7 @@ from .. import runtime as rt
 
 logger = logging.getLogger("FPC.autosmm")
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 DEFAULT_CONNECT_TIMEOUT = 15.0
 
 _DB_LOCKS_GUARD = threading.Lock()
@@ -31,6 +31,8 @@ _INBOX_SCHEMA_STATEMENTS = (
     status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
+    lease_until INTEGER,
+    claim_token TEXT,
     created_at INTEGER NOT NULL,
     updated_at TEXT
 )""",
@@ -135,6 +137,12 @@ def _migrate_schema_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE orders ADD COLUMN spent_rub REAL")
     if "fx_rate_to_rub" not in cols:
         conn.execute("ALTER TABLE orders ADD COLUMN fx_rate_to_rub REAL")
+    if _table_exists(conn, "event_inbox"):
+        inbox_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(event_inbox)").fetchall()}
+        if "lease_until" not in inbox_cols:
+            conn.execute("ALTER TABLE event_inbox ADD COLUMN lease_until INTEGER")
+        if "claim_token" not in inbox_cols:
+            conn.execute("ALTER TABLE event_inbox ADD COLUMN claim_token TEXT")
 
 
 def _has_current_schema_version(conn: sqlite3.Connection) -> bool:
@@ -194,6 +202,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             _migrate_schema_columns(conn)
         for statement in _INBOX_SCHEMA_STATEMENTS:
             conn.execute(statement)
+        inbox_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(event_inbox)").fetchall()}
+        if "lease_until" not in inbox_cols:
+            conn.execute("ALTER TABLE event_inbox ADD COLUMN lease_until INTEGER")
+        if "claim_token" not in inbox_cols:
+            conn.execute("ALTER TABLE event_inbox ADD COLUMN claim_token TEXT")
     conn.execute(
         "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
         ("schema_version", SCHEMA_VERSION),
@@ -271,6 +284,8 @@ def connect(
         finally:
             try:
                 conn.rollback()
+            except sqlite3.Error:
+                logger.debug("SQLite read-only rollback failed", exc_info=True)
             finally:
                 conn.close()
         return
@@ -288,7 +303,10 @@ def connect(
             yield conn
             conn.commit()
         except Exception:
-            conn.rollback()
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                logger.debug("SQLite rollback failed during exception handling", exc_info=True)
             raise
         finally:
             conn.close()

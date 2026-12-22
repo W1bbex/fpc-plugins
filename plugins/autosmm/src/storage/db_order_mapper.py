@@ -189,20 +189,30 @@ def apply_fallback_fields(target: dict[str, Any], fallback_used: Any, fallback_r
         target.pop("fallback_reason", None)
 
 
+def _apply_funpay_status_field(order: dict[str, Any], value: Any) -> None:
+    existing_fp = normalize_funpay_status(order.get("funpay_status"))
+    norm_status = normalize_funpay_status(value)
+    if existing_fp == "refunded":
+        return
+    if existing_fp == "partially_refunded" and norm_status != "refunded":
+        return
+    if norm_status:
+        order["funpay_status"] = norm_status
+    elif value is None:
+        order.pop("funpay_status", None)
+
+
 def apply_partial_order_field(order: dict[str, Any], key: str, value: Any) -> None:
     """Apply a single partial field update onto an order dict while respecting aliases and nulls."""
     if key == "funpay_status":
-        norm_status = normalize_funpay_status(value)
-        if norm_status:
-            order["funpay_status"] = norm_status
-        elif value is None:
-            order.pop("funpay_status", None)
+        _apply_funpay_status_field(order, value)
         return
     if key in _PANEL_ID_ALIASES:
         oid_val = safe_int(value)
         if oid_val is None:
             order.pop("panel_order_id", None)
             order.pop("id_zakaz", None)
+            order.pop("twiboost_id", None)
         else:
             order["panel_order_id"] = oid_val
             order["id_zakaz"] = oid_val
@@ -227,7 +237,9 @@ def apply_partial_order_fields(order: dict[str, Any], fields: Mapping[str, Any])
         if key not in ("fallback_used", "fallback_reason", "is_refunded"):
             apply_partial_order_field(order, key, value)
     if "fallback_used" in fields or "fallback_reason" in fields:
-        apply_fallback_fields(order, fields.get("fallback_used"), fields.get("fallback_reason"))
+        fb_used = fields["fallback_used"] if "fallback_used" in fields else order.get("fallback_used")
+        fb_reason = fields["fallback_reason"] if "fallback_reason" in fields else order.get("fallback_reason")
+        apply_fallback_fields(order, fb_used, fb_reason)
 
 
 def _decode_fallback_metadata(data: dict[str, Any], row: sqlite3.Row) -> None:

@@ -45,6 +45,7 @@ __all__ = [
     "get_order_record",
     "list_order_records",
     "list_orders",
+    "list_orders_for_buyer",
     "replace_all_orders",
     "save_order_on_conn",
     "update_order_fields",
@@ -114,6 +115,31 @@ def list_orders(
         params.extend(excluded)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"SELECT * FROM orders {where_sql} ORDER BY created_at ASC, rowid ASC"
+    with connect(db_path, read_only=True, paths=paths) as conn:
+        rows = conn.execute(sql, params).fetchall()
+        return [row_to_order_dict(row) for row in rows]
+
+
+def list_orders_for_buyer(
+    buyer_id: Any = None,
+    chat_id: Any = None,
+    *,
+    db_path: str | None = None,
+    paths: rt.AutoSMMPaths | None = None,
+) -> list[dict[str, Any]]:
+    """Return orders matching `buyer_id` or `chat_id` ordered newest first."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if buyer_id is not None and str(buyer_id).strip() != "":
+        clauses.append("buyer_id = ?")
+        params.append(str(buyer_id))
+    norm_chat_id = normalize_chat_id(chat_id) if chat_id is not None else None
+    if norm_chat_id is not None:
+        clauses.append("chat_id = ?")
+        params.append(norm_chat_id)
+    if not clauses:
+        return []
+    sql = f"SELECT * FROM orders WHERE {' OR '.join(clauses)} ORDER BY created_at DESC, rowid DESC"
     with connect(db_path, read_only=True, paths=paths) as conn:
         rows = conn.execute(sql, params).fetchall()
         return [row_to_order_dict(row) for row in rows]
@@ -269,6 +295,8 @@ def upsert_order(
     target_id = str(order_id or "").strip()
     conn_cm = contextlib.nullcontext(conn) if conn is not None else connect(db_path, paths=paths)
     with conn_cm as active_conn:
+        if conn is None and not active_conn.in_transaction:
+            active_conn.execute("BEGIN IMMEDIATE")
         result = _upsert_order_on_conn(
             active_conn,
             chat_id,
@@ -321,6 +349,8 @@ def update_order_fields(
     if conn is not None:
         return update_order_fields_on_conn(conn, target_id, fields)
     with connect(db_path, paths=paths) as owned_conn:
+        if not owned_conn.in_transaction:
+            owned_conn.execute("BEGIN IMMEDIATE")
         return update_order_fields_on_conn(owned_conn, target_id, fields)
 
 

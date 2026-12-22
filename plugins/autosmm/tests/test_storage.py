@@ -502,3 +502,63 @@ class RuntimeStorageTests:
 
         ordered = storage.sort_service_items({"10": {"name": "Ten"}, "2": {"name": "Two"}, "alpha": {"name": "Alpha"}})
         assert [k for k, _ in ordered] == ["2", "10", "alpha"]
+
+    def test_partial_order_field_monotonicity_twiboost_clear_and_fallback_merge(self):
+        from src.storage import db_order_mapper
+
+        refunded_order = {"funpay_status": "refunded", "panel_order_id": 10, "id_zakaz": 10, "twiboost_id": 10}
+        db_order_mapper.apply_partial_order_field(refunded_order, "funpay_status", "open")
+        assert refunded_order["funpay_status"] == "refunded"
+        db_order_mapper.apply_partial_order_field(refunded_order, "funpay_status", None)
+        assert refunded_order["funpay_status"] == "refunded"
+        db_order_mapper.apply_partial_order_field(refunded_order, "panel_order_id", None)
+        assert "panel_order_id" not in refunded_order
+        assert "id_zakaz" not in refunded_order
+        assert "twiboost_id" not in refunded_order
+
+        partial_order = {"funpay_status": "partially_refunded"}
+        db_order_mapper.apply_partial_order_field(partial_order, "funpay_status", "closed")
+        assert partial_order["funpay_status"] == "partially_refunded"
+        db_order_mapper.apply_partial_order_field(partial_order, "funpay_status", "refunded")
+        assert partial_order["funpay_status"] == "refunded"
+
+        fb_order = {"fallback_used": True, "fallback_reason": "insufficient_funds"}
+        db_order_mapper.apply_partial_order_fields(fb_order, {"fallback_used": True})
+        assert fb_order["fallback_used"] is True
+        assert fb_order["fallback_reason"] == "insufficient_funds"
+        db_order_mapper.apply_partial_order_fields(fb_order, {"fallback_reason": "panel_timeout"})
+        assert fb_order["fallback_used"] is True
+        assert fb_order["fallback_reason"] == "panel_timeout"
+
+    def test_list_orders_for_buyer_filters_and_orders_newest_first(self, tmp_path):
+        db_path = str(tmp_path / "buyer_orders.db")
+        db.init_db(db_path)
+        db_orders.upsert_order(100, "FP-B1", 1, "pending", 10.0, "", 1, 1, buyer_id="buyer_1", created_at=10, db_path=db_path)
+        db_orders.upsert_order(200, "FP-B2", 2, "pending", 10.0, "", 1, 1, buyer_id="buyer_2", created_at=20, db_path=db_path)
+        db_orders.upsert_order(300, "FP-B3", 3, "pending", 10.0, "", 1, 1, buyer_id="buyer_1", created_at=30, db_path=db_path)
+
+        matched = storage.list_orders_for_buyer("buyer_1", 200, db_path=db_path)
+        assert [row["order_id"] for row in matched] == ["FP-B3", "FP-B2", "FP-B1"]
+        assert storage.list_orders_for_buyer(None, None, db_path=db_path) == []
+
+    def test_db_connect_rollback_error_does_not_mask_original_exception(self, tmp_path):
+        db_path = str(tmp_path / "rollback_mask.db")
+        db.init_db(db_path)
+        orig_connect = sqlite3.connect
+
+        class _FailingRollbackConn:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def rollback(self):
+                raise sqlite3.OperationalError("rollback boom")
+
+        with (
+            mock.patch.object(db.sqlite3, "connect", side_effect=lambda *a, **kw: _FailingRollbackConn(orig_connect(*a, **kw))),
+            pytest.raises(RuntimeError, match="original boom"),
+        ):
+            with db.connect(db_path):
+                raise RuntimeError("original boom")
