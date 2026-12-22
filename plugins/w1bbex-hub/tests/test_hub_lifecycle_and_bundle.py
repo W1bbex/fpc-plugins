@@ -40,6 +40,7 @@ def test_delayed_report_ignores_marker_created_after_it_was_scheduled(isolated_h
     cardinal.telegram.bot.send_message.assert_not_called()
 
 
+@pytest.fixture
 def _cleanup_bundle_artifacts():
     orig_meta = list(sys.meta_path)
     orig_modules = set(sys.modules.keys())
@@ -131,7 +132,9 @@ def test_run_update_check_cycle_preserves_concurrent_key_updates(
     assert final_data["notified_updates"]["autooffline_v2.0"] == -1
 
 
-def test_built_w1bbex_hub_bundle_matches_cardinal_and_server_contracts(tmp_path: Path) -> None:
+def test_built_w1bbex_hub_bundle_matches_cardinal_and_server_contracts(
+    tmp_path: Path, _cleanup_bundle_artifacts: None
+) -> None:
     built_path = hub_build.build(tmp_path / "W1bbexHub.py")
     raw = built_path.read_bytes()
     text = raw.decode("utf-8")
@@ -358,13 +361,13 @@ def test_post_restart_preserves_marker_on_send_failure_and_delivers_hub_main_men
     edited_text = cardinal.telegram.bot.edit_message_text.call_args.args[0]
     assert "3–10 секунд" not in edited_text
 
-    # First delivery fails on both internal attempts -> marker must survive
+    # First delivery fails on both internal attempts -> marker and old message must survive
     cardinal.telegram.bot.send_message.side_effect = RuntimeError("Temporary Telegram timeout")
     assert post_restart.process_post_restart_notice(cardinal, retry_delay=0.0) is False
     assert storage.peek_pending_restart(300) is not None
-    cardinal.telegram.bot.delete_message.assert_called_with(777, 321)
+    cardinal.telegram.bot.delete_message.assert_not_called()
 
-    # Subsequent delivery succeeds -> main menu with banner is sent and marker is cleared
+    # Subsequent delivery succeeds -> main menu with banner is sent, old message deleted, and marker cleared
     storage.save_pending_restart(
         {
             "action": "hub",
@@ -376,6 +379,7 @@ def test_post_restart_preserves_marker_on_send_failure_and_delivers_hub_main_men
     cardinal.telegram.bot.send_message.side_effect = None
     assert post_restart.process_post_restart_notice(cardinal, retry_delay=0.0) is True
     assert storage.peek_pending_restart(300) is None
+    cardinal.telegram.bot.delete_message.assert_called_with(777, 321)
 
     delivered_text = cardinal.telegram.bot.send_message.call_args.args[1]
     delivered_kb = cardinal.telegram.bot.send_message.call_args.kwargs["reply_markup"]
@@ -606,3 +610,78 @@ def test_stop_hub_joins_update_and_fallback_threads_before_closing_logs(
     assert not fallback_thread.is_alive()
     assert events.index("update_done") < events.index("logs_closed")
     assert events.index("fallback_done") < events.index("logs_closed")
+
+
+def test_post_restart_deletes_old_message_only_after_send_succeeds(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    def _fail_send(*_a, **_kw):
+        events.append("send_fail")
+        raise RuntimeError("tg down")
+
+    def _record_delete(*_a, **_kw):
+        events.append("delete")
+
+    bot_fail = SimpleNamespace(send_message=_fail_send, delete_message=_record_delete)
+    monkeypatch.setattr(post_restart, "clear_pending_restart", lambda *_a, **_kw: None)
+    assert post_restart._deliver_post_restart_message(
+        bot_fail, 1, {"message_id": 99, "action": "general"}, "Done", None, 0.0
+    ) is False
+    assert "delete" not in events
+
+    events.clear()
+    bot_ok = SimpleNamespace(
+        send_message=lambda *_a, **_kw: events.append("send_ok"),
+        delete_message=_record_delete,
+    )
+    assert post_restart._deliver_post_restart_message(
+        bot_ok, 1, {"message_id": 99, "action": "general"}, "Done", None, 0.0
+    ) is True
+    assert events == ["send_ok", "delete"]
+
+
+def test_stop_hub_joins_tracked_threads_before_closing_logs(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+    started = threading.Event()
+
+    def worker() -> None:
+        started.set()
+        time.sleep(0.06)
+        events.append("bg_done")
+
+    runtime.start_tracked_thread(worker, name="test-tracked")
+    assert started.wait(1.0)
+    monkeypatch.setattr(lifecycle, "close_file_logging", lambda: events.append("logs_closed"))
+
+    lifecycle.stop_hub(timeout=2.0)
+
+    assert "bg_done" in events
+    assert events.index("bg_done") < events.index("logs_closed")
+
+
+def test_update_checker_loop_preserves_wakeup_fired_during_cycle(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop_event = threading.Event()
+    wake_event = threading.Event()
+    cycles = 0
+
+    def fake_cycle(_cardinal) -> int:
+        nonlocal cycles
+        cycles += 1
+        if cycles == 1:
+            wake_event.set()
+        elif cycles == 2:
+            stop_event.set()
+        return 0
+
+    monkeypatch.setattr(lifecycle, "UPDATE_CHECK_INITIAL_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(lifecycle, "run_update_check_cycle", fake_cycle)
+    started = time.monotonic()
+    lifecycle._update_checker_loop(make_fake_cardinal(), stop_event, wake_event)
+    assert cycles == 2
+    assert (time.monotonic() - started) < 2.0

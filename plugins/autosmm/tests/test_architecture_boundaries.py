@@ -108,6 +108,10 @@ def test_env_reads_confined_to_config() -> None:
                 and node.attr in {"environ", "getenv"}
             ):
                 violations.append(f"{rel}:{node.lineno} uses os.{node.attr}")
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                for alias in node.names:
+                    if alias.name in {"environ", "getenv"}:
+                        violations.append(f"{rel}:{node.lineno} imports os.{alias.name}")
     assert not violations, f"os.environ/getenv outside config: {violations}"
 
 
@@ -174,6 +178,25 @@ def test_test_file_hygiene() -> None:
     assert not violations, f"Test hygiene violations: {violations}"
 
 
+def _collect_import_targets(node: ast.stmt) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [a.name for a in node.names]
+    if isinstance(node, ast.ImportFrom):
+        if node.module:
+            return [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
+        return [a.name for a in node.names]
+    return []
+
+
+def _matches_forbidden_import(name: str, forbidden: tuple[str, ...]) -> bool:
+    candidates = (name, name[4:]) if name.startswith("src.") else (name,)
+    return any(
+        cand == bad or cand.startswith(bad + ".")
+        for cand in candidates
+        for bad in forbidden
+    )
+
+
 def test_layer_import_boundaries() -> None:
     violations: list[str] = []
     for path in _iter_prod_files():
@@ -185,20 +208,7 @@ def test_layer_import_boundaries() -> None:
         forbidden = FORBIDDEN_LAYER_IMPORTS[layer]
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
-            elif isinstance(node, ast.ImportFrom):
-                names = [a.name for a in node.names]
-            else:
-                continue
-            for name in names:
-                if any(
-                    name == bad
-                    or name.startswith(bad + ".")
-                    or (bad.startswith("storage.") and (name == f"src.{bad}" or name.startswith(f"src.{bad}.")))
-                    for bad in forbidden
-                ):
+            for name in _collect_import_targets(node):
+                if _matches_forbidden_import(name, forbidden):
                     violations.append(f"{rel}:{node.lineno} imports {name}")
     assert not violations, f"Layer boundary violations: {violations}"
