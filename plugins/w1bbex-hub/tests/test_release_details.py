@@ -101,3 +101,15 @@ def test_older_background_result_does_not_overwrite_navigation(isolated_hub, mon
     finish.set()
     assert fetched.wait(2)
     assert "Устаревший экран" not in cardinal.telegram.bot.edit_message_text.call_args.args[0]
+
+
+def test_parse_release_fields_supports_multiline_and_truncated_tail() -> None:
+    raw = (
+        b'VERSION = "1.2.3"\n'
+        b'RELEASE_NOTES = """Line one\n'
+        b'Line two"""\n'
+        b'DESCRIPTION = "Demo"\n'
+        b'def unfinished(:\n'
+    )
+    fields = release_notes._parse_release_fields(raw)
+    assert fields == {"VERSION": "1.2.3", "RELEASE_NOTES": "Line one\nLine two"}

@@ -219,3 +219,63 @@ def test_broken_reason_differentiates_stub_and_build(isolated_hub: Path) -> None
     assert state_missing_stub["broken_reason"] == "missing_stub"
     text_stub, _ = ui.render_plugin_info(state_missing_stub)
     assert "Файл загрузчика не найден" in text_stub
+
+
+def test_mask_key_and_inspector_never_expose_short_keys() -> None:
+    for short in ("A1", "ABCD", "TRIAL-123", "1234567890", "123456789012"):
+        has_key, masked = plugin_inspector._extract_key_status({"demo": short}, "demo")
+        assert has_key is True
+        assert masked != short
+        assert core.mask_key(short) == masked
+        assert "…" in masked if len(short) > 10 else set(masked) == {"•"}
+
+    has_long, masked_long = plugin_inspector._extract_key_status({"demo": "ABCDEFGH12345678WXYZ"}, "demo")
+    assert has_long is True
+    assert masked_long == "ABCD…WXYZ"
+
+
+def test_hub_api_rejects_json_null_version_and_trial_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    tg_user = SimpleNamespace(id=1, username="u")
+    init_resp = MagicMock(status_code=200)
+    init_resp.json.return_value = {"latest_version": None}
+    monkeypatch.setattr(hub_api.requests, "post", lambda *a, **kw: init_resp)
+    latest, has_newer = hub_api.fetch_hub_latest_version(make_fake_cardinal(), tg_user)
+    assert latest == runtime.VERSION
+    assert has_newer is False
+
+    trial_resp = MagicMock(status_code=200)
+    trial_resp.json.return_value = {"success": True, "key": None}
+    monkeypatch.setattr(hub_api.requests, "post", lambda *a, **kw: trial_resp)
+    ok, result = hub_api.request_trial_key(make_fake_cardinal(), "demo", tg_user)
+    assert ok is False
+    assert result != "None"
+
+
+def test_catalog_rejects_invalid_or_multiline_plugin_ids(isolated_hub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hub import catalog
+
+    for bad_id in ("demo\nimport os", "demo\r# x", 123, "", "bad id", "../evil"):
+        runtime.PLUGINS_CACHE.update(items=[], fetched_at=0.0, checked_at=0.0, last_attempt_at=0.0, error=False)
+        resp = MagicMock(status_code=200)
+        resp.json.return_value = {"success": True, "plugins": [{"id": bad_id, "name": "Demo"}]}
+        monkeypatch.setattr(catalog.requests, "get", lambda *a, _r=resp, **kw: _r)
+        assert catalog.fetch_catalog(force_refresh=True) == []
+        assert catalog.catalog_status()["available"] is False
+
+
+@pytest.mark.parametrize(
+    ("raw", "fallback", "expected"),
+    [
+        ("CON", "item", "_CON"),
+        ("con.txt", "item", "_con.txt"),
+        ("nul", "item", "_nul"),
+        ("COM1", "item", "_COM1"),
+        ("LPT9.py", "item", "_LPT9.py"),
+        ("///", "AUX", "_AUX"),
+        ("normal_name", "CON", "normal_name"),
+    ],
+)
+def test_sanitize_segment_escapes_windows_reserved_device_names(
+    raw: str, fallback: str, expected: str
+) -> None:
+    assert core.sanitize_segment(raw, fallback) == expected

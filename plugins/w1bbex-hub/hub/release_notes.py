@@ -24,19 +24,35 @@ def clear_release_notes_cache() -> None:
         _CACHED_RELEASE["ts"] = 0.0
 
 
+def _parse_release_module(text: str) -> ast.Module | None:
+    try:
+        return ast.parse(text)
+    except SyntaxError as exc:
+        if exc.lineno and exc.lineno > 1:
+            try:
+                return ast.parse("\n".join(text.splitlines()[: exc.lineno - 1]))
+            except SyntaxError:
+                return None
+        return None
+
+
 def _parse_release_fields(prefix: bytes) -> dict[str, str]:
-    """Extract VERSION and RELEASE_NOTES string constants from a bundle prefix."""
+    """Extract VERSION and RELEASE_NOTES string constants from a bundle prefix via AST."""
+    tree = _parse_release_module(prefix.decode("utf-8", errors="replace"))
+    if tree is None:
+        return {}
     fields: dict[str, str] = {}
-    for line in prefix.decode("utf-8", errors="replace").splitlines():
-        if not line.startswith(("VERSION = ", "RELEASE_NOTES = ")):
+    for node in tree.body:
+        val_node = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+        if not isinstance(val_node, ast.Constant) or not isinstance(val_node.value, str):
             continue
-        name, value = line.split(" = ", 1)
-        try:
-            parsed = ast.literal_eval(value)
-        except (SyntaxError, ValueError):
-            continue
-        if isinstance(parsed, str):
-            fields[name] = parsed
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in ("VERSION", "RELEASE_NOTES"):
+                    fields[target.id] = val_node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id in ("VERSION", "RELEASE_NOTES"):
+                fields[node.target.id] = val_node.value
     return fields
 
 

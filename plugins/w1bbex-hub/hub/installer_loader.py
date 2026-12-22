@@ -13,6 +13,7 @@ from typing import Any
 from .core import (
     LOADER_PLUGIN_ID_PREFIX,
     extract_loader_owner_id,
+    is_valid_plugin_id,
     iter_matching_legacy_files,
     plugin_storage_key,
     sanitize_segment,
@@ -30,7 +31,7 @@ def remove_hub_stub(stub_path: str | None) -> tuple[bool, str | None]:
             first_line = f.readline()
     except OSError as exc:
         logger.error("Failed reading stub %s: %s", stub_path, exc)
-        return False, f"Ошибка чтения лоадера: {exc}"
+        return False, "Ошибка чтения файла лоадера."
 
     if LOADER_HEADER not in first_line:
         logger.warning("Refusing to remove %s: not a W1bbex Hub loader", stub_path)
@@ -40,7 +41,7 @@ def remove_hub_stub(stub_path: str | None) -> tuple[bool, str | None]:
         return True, None
     except OSError as exc:
         logger.error("Failed removing stub %s: %s", stub_path, exc)
-        return False, f"Не удалось удалить файл лоадера: {exc}"
+        return False, "Не удалось удалить файл лоадера."
 
 
 def clean_old_plugin(
@@ -111,7 +112,7 @@ def archive_legacy_plugins(
             logger.exception("Failed archiving legacy plugin %s", file_path)
             _restore_archived_files(archived)
             raise LegacyMigrationError(
-                f"Не удалось перенести старую копию плагина {filename} в архив: {exc}"
+                f"Не удалось перенести старую копию плагина {filename} в архив."
             ) from exc
     return archived
 
@@ -167,6 +168,13 @@ def ensure_install_paths_owned(
     ensure_loader_file_owned(plugin_name, expected_loader_path)
 
 
+def _validate_loader_plugin_name(plugin_name: Any) -> str:
+    """Reject non-string or multiline plugin IDs before embedding into a loader header comment."""
+    if not isinstance(plugin_name, str) or not is_valid_plugin_id(plugin_name):
+        raise ValueError(f"Некорректный идентификатор плагина для лоадера: {plugin_name!r}")
+    return plugin_name
+
+
 def _render_loader_body(
     plugin_name: str,
     safe_folder: str,
@@ -174,9 +182,10 @@ def _render_loader_body(
     mod_symbol: str,
 ) -> str:
     """Render dynamic binary lookup and module loading section of a Hub loader stub."""
+    safe_plugin_id = _validate_loader_plugin_name(plugin_name)
     return (
         f"{LOADER_HEADER}\n"
-        f"{LOADER_PLUGIN_ID_PREFIX} {plugin_name}\n"
+        f"{LOADER_PLUGIN_ID_PREFIX} {safe_plugin_id}\n"
         "import os\n"
         "import sys\n"
         "import importlib.util\n\n"
@@ -189,7 +198,7 @@ def _render_loader_body(
         "    else:\n"
         "        for _exts in (('.pyd', '.so'), ('.py',)):\n"
         "            for fname in sorted(os.listdir(base_dir)):\n"
-        "                if fname.endswith(_exts):\n"
+        "                if fname.lower().endswith(_exts):\n"
         "                    pyd_path = os.path.join(base_dir, fname)\n"
         "                    break\n"
         "            if pyd_path:\n"
@@ -267,22 +276,23 @@ def generate_loader(
 ) -> str:
     """Generate and atomically write the Cardinal loader stub for a plugin binary."""
     del plugin_label
-    storage_key = plugin_storage_key(plugin_name)
+    safe_plugin_name = _validate_loader_plugin_name(plugin_name)
+    storage_key = plugin_storage_key(safe_plugin_name)
     effective_stem = sanitize_segment(loader_stem or f"w1bbex_{storage_key}", "plugin")
     safe_folder = sanitize_segment(folder_name, "plugin_build")
     safe_target = os.path.basename(target_filename) if target_filename else ""
     loader_path = os.path.join(PATHS.plugins_dir, f"{effective_stem}.py")
-    ensure_loader_file_owned(plugin_name, loader_path)
+    ensure_loader_file_owned(safe_plugin_name, loader_path)
     mod_symbol = f"w1bbex_plugin_{storage_key}"
     clean_expected_uuid = str(expected_uuid or "").strip() or None
     fallback_uuid = str(
         uuid.UUID(
-            bytes=hashlib.sha256(f"w1bbex:{plugin_name}".encode()).digest()[:16],
+            bytes=hashlib.sha256(f"w1bbex:{safe_plugin_name}".encode()).digest()[:16],
             version=4,
         )
     )
     loader_code = (
-        _render_loader_body(plugin_name, safe_folder, safe_target, mod_symbol)
+        _render_loader_body(safe_plugin_name, safe_folder, safe_target, mod_symbol)
         + _render_loader_exports(api_name, api_version, api_desc, clean_expected_uuid, fallback_uuid)
     )
     write_bytes_fn(loader_path, loader_code.encode("utf-8"))

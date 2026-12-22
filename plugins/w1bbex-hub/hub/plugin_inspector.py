@@ -11,6 +11,7 @@ from .core import (
     extract_py_plugin_metadata,
     find_manual_plugin_files,
     is_newer_version,
+    mask_key,
     plugin_label_from_info,
     sanitize_segment,
 )
@@ -179,11 +180,13 @@ def _resolve_manual_version(
     """Resolve single or loaded manual installation version for a plugin."""
     manual_versions = {item["version"] for item in manual_files if item.get("version")}
     matching_paths = {_normalize_plugin_path(item["path"]) for item in manual_files}
+    norm_loaded_uuid = str(loaded_uuid or "").strip().lower()
+    norm_info_uuid = str(plugin_info.get("uuid") or "").strip().lower()
     matched_loaded = bool(
         loaded_version
         and (
-            str(loaded_uuid or "").lower() == str(plugin_info.get("uuid") or "").lower()
-            or loaded_path in matching_paths
+            (norm_loaded_uuid and norm_info_uuid and norm_loaded_uuid == norm_info_uuid)
+            or (loaded_path and loaded_path in matching_paths)
         )
     )
     if matched_loaded:
@@ -209,7 +212,7 @@ def _extract_installed_entry_fields(
     if stub_exists and bin_dir:
         try:
             with os.scandir(bin_dir) as entries:
-                build_exists = any(item.name.endswith((".pyd", ".so", ".py")) and item.is_file() for item in entries)
+                build_exists = any(item.name.lower().endswith((".pyd", ".so", ".py")) and item.is_file() for item in entries)
         except (FileNotFoundError, NotADirectoryError):
             build_exists = False
         except OSError:
@@ -223,8 +226,7 @@ def _extract_key_status(keys: dict[str, Any] | None, pid: str) -> tuple[bool, st
     key_val = str(keys_map.get(pid) or "")
     if not key_val:
         return False, ""
-    masked_key = f"{key_val[:6]}…{key_val[-4:]}" if len(key_val) > 12 else key_val
-    return True, masked_key
+    return True, mask_key(key_val)
 
 
 def _evaluate_lifecycle_status(

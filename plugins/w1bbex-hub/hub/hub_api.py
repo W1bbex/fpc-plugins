@@ -9,10 +9,10 @@ from typing import Any
 
 import requests
 
-from .catalog import fetch_catalog, merge_local_plugins
+from .catalog import fetch_catalog, get_cached_catalog, merge_local_plugins
 from .core import is_newer_version, scan_legacy_plugin_files
 from .plugin_inspector import inspect_plugin_state
-from .runtime import API_BASE, CACHE_LOCK, NO_PROXY, PLUGINS_CACHE, VERSION, logger
+from .runtime import API_BASE, NO_PROXY, VERSION, logger
 from .storage import load_data
 
 
@@ -103,7 +103,8 @@ def fetch_hub_latest_version(cardinal: Any, tg_user: Any) -> tuple[str, bool]:
         if resp.status_code == 200:
             data = safe_json(resp)
             if data:
-                latest = str(data.get("latest_version", VERSION))
+                raw_latest = data.get("latest_version")
+                latest = raw_latest.strip() if isinstance(raw_latest, str) and raw_latest.strip() else VERSION
                 return latest, is_newer_version(latest, VERSION)
     except requests.RequestException as exc:
         logger.error("Hub init error: %s", exc)
@@ -124,15 +125,21 @@ def request_trial_key(cardinal: Any, plugin_name: str, tg_user: Any) -> tuple[bo
     try:
         resp = requests.post(f"{API_BASE}/trial", json=payload, timeout=10, proxies=NO_PROXY)
     except requests.RequestException as exc:
-        return False, f"Ошибка сети: {exc}"
+        logger.error("Trial request error for %s: %s", plugin_name, exc)
+        return False, "Ошибка сети при запросе пробного ключа."
 
     data = safe_json(resp)
     if resp.status_code != 200 or not data:
-        return False, str((data or {}).get("error", f"HTTP {resp.status_code}"))
+        raw_err = (data or {}).get("error")
+        err_msg = raw_err.strip() if isinstance(raw_err, str) and raw_err.strip() else f"HTTP {resp.status_code}"
+        return False, err_msg
     if not data.get("success", False):
-        return False, str(data.get("error", "Ошибка проверки"))
+        raw_err = data.get("error")
+        err_msg = raw_err.strip() if isinstance(raw_err, str) and raw_err.strip() else "Ошибка проверки"
+        return False, err_msg
 
-    trial_key = str(data.get("key", "")).strip()
+    raw_key = data.get("key")
+    trial_key = raw_key.strip() if isinstance(raw_key, str) else ""
     if not trial_key:
         return False, "Сервер вернул пустой ключ"
     return True, trial_key
@@ -145,8 +152,7 @@ def build_plugin_states(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Build synchronized plugin state snapshots merged with locally installed entries."""
     if cached_only:
-        with CACHE_LOCK:
-            plugins = [dict(item) for item in PLUGINS_CACHE["items"]]
+        plugins = get_cached_catalog()
     else:
         plugins = get_plugins(force_refresh=force_refresh) if force_refresh else get_plugins()
     data = load_data()

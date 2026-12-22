@@ -36,7 +36,7 @@ def test_download_plugin_rolls_back_written_files_on_failure(
     cardinal = make_fake_cardinal()
     ok, msg = installer.download_plugin(cardinal, "demo", None, SimpleNamespace(id=42, username="u"))
     assert ok is False
-    assert "disk full" in msg
+    assert "Ошибка сохранения" in msg
 
     plugin_dir = Path(runtime.PATHS.plugins_dir) / "w1bbex" / "demo"
     assert list(plugin_dir.glob("*")) == []
@@ -260,7 +260,7 @@ def test_download_plugin_preserves_old_artifacts_when_config_update_fails(
     ok, msg = installer.download_plugin(cardinal, "demo", None, SimpleNamespace(id=42, username="u"))
 
     assert ok is False
-    assert "disk write failed" in msg
+    assert "Ошибка сохранения" in msg
 
     assert old_stub_path.exists()
     assert "# Old loader code" in old_stub_path.read_text(encoding="utf-8")

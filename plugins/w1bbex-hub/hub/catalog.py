@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import time
 from typing import Any
 
 import requests
 
+from .core import is_valid_plugin_id
 from .runtime import (
     API_BASE,
     CACHE_LOCK,
@@ -16,6 +18,15 @@ from .runtime import (
     PLUGINS_CACHE,
     logger,
 )
+
+
+def get_cached_catalog() -> list[dict[str, Any]]:
+    """Return deep copies of cached catalog items safely under CACHE_LOCK."""
+    with CACHE_LOCK:
+        raw_items = PLUGINS_CACHE.get("items")
+        if not isinstance(raw_items, list):
+            return []
+        return [copy.deepcopy(item) for item in raw_items if isinstance(item, dict)]
 
 
 def fetch_catalog(force_refresh: bool = False) -> list[dict[str, Any]]:
@@ -41,7 +52,7 @@ def fetch_catalog(force_refresh: bool = False) -> list[dict[str, Any]]:
         response.raise_for_status()
         payload = response.json()
         if isinstance(payload, dict) and payload.get("success") is True and isinstance(payload.get("plugins"), list):
-            if all(isinstance(item, dict) and item.get("id") for item in payload["plugins"]):
+            if all(isinstance(item, dict) and is_valid_plugin_id(item.get("id")) for item in payload["plugins"]):
                 fetched = payload["plugins"]
     except (requests.RequestException, ValueError):
         logger.warning("Catalog request failed", exc_info=True)

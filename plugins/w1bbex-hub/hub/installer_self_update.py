@@ -10,6 +10,7 @@ import sys
 import threading
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
 import requests
 
@@ -18,6 +19,10 @@ from .hub_api import extract_json_error, safe_json
 from .runtime import API_BASE, NO_PROXY, PATHS, VERSION, logger
 from .runtime import UUID as HUB_UUID
 from .storage import atomic_write_bytes
+
+_MAX_HUB_DOWNLOAD_BYTES = 25 * 1024 * 1024
+_MAX_HUB_REDIRECTS = 3
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
 def validate_sha256(
@@ -77,6 +82,9 @@ def validate_hub_source(raw_bytes: bytes, content_type: str = "") -> tuple[bool,
     assigned = _extract_hub_top_level_assignments(tree)
     if not {"VERSION", "UUID", "BIND_TO_PRE_INIT"}.issubset(assigned):
         return False, "Скачанный файл не содержит обязательных метаданных W1bbex Hub."
+    version_val = assigned.get("VERSION")
+    if not isinstance(version_val, str) or not version_val.strip():
+        return False, "Скачанный файл не содержит корректную версию W1bbex Hub."
     if (assigned.get("UUID") or "").strip().lower() != HUB_UUID.strip().lower():
         return False, "UUID скачанного файла не совпадает с W1bbex Hub."
     return True, ""
@@ -107,6 +115,69 @@ def _backup_current_hub_file(dest: str) -> str | None:
         return None
 
 
+def _read_stream_bounded(resp: Any, max_bytes: int) -> tuple[bytes | None, str | None]:
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in resp.iter_content(chunk_size=65536):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            return None, "Файл обновления Hub превышает допустимый размер."
+        chunks.append(chunk)
+    return b"".join(chunks), None
+
+
+def _read_bounded_response_bytes(resp: Any, max_bytes: int) -> tuple[bytes | None, str | None]:
+    headers = getattr(resp, "headers", None) or {}
+    raw_len = headers.get("Content-Length") or headers.get("content-length")
+    if isinstance(raw_len, str) and raw_len.strip().isascii() and raw_len.strip().isdigit():
+        if int(raw_len.strip()) > max_bytes:
+            return None, "Файл обновления Hub превышает допустимый размер."
+
+    if isinstance(resp, requests.Response):
+        return _read_stream_bounded(resp, max_bytes)
+    raw_dict = getattr(resp, "__dict__", {})
+    if callable(getattr(resp, "iter_content", None)) and ("iter_content" in raw_dict or not hasattr(resp, "content")):
+        return _read_stream_bounded(resp, max_bytes)
+
+    content = bytes(getattr(resp, "content", b""))
+    if len(content) > max_bytes:
+        return None, "Файл обновления Hub превышает допустимый размер."
+    return content, None
+
+
+def _close_response_quietly(resp: Any) -> None:
+    close_fn = getattr(resp, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            logger.debug("Failed closing HTTP response", exc_info=True)
+
+
+def _fetch_hub_response_same_host(url: str) -> tuple[Any | None, str | None]:
+    base = urlparse(url)
+    base_host = (base.hostname or "").lower()
+    current_url = url
+    for _ in range(_MAX_HUB_REDIRECTS + 1):
+        resp = requests.get(current_url, timeout=15, proxies=NO_PROXY, stream=True, allow_redirects=False)
+        status = getattr(resp, "status_code", 200)
+        if status not in _REDIRECT_STATUSES:
+            return resp, None
+        headers = getattr(resp, "headers", None) or {}
+        location = headers.get("Location") or headers.get("location")
+        _close_response_quietly(resp)
+        if not isinstance(location, str) or not location.strip():
+            return None, "Сервер вернул некорректное перенаправление."
+        next_url = urljoin(current_url, location.strip())
+        parsed = urlparse(next_url)
+        if parsed.scheme.lower() != "https" or (parsed.hostname or "").lower() != base_host:
+            return None, "Загрузка отклонена: перенаправление на недоверенный адрес."
+        current_url = next_url
+    return None, "Слишком много перенаправлений при скачивании обновления Hub."
+
+
 def download_and_update_hub(
     target_path: str | None = None,
     *,
@@ -116,19 +187,29 @@ def download_and_update_hub(
 ) -> tuple[bool, str]:
     """Download latest W1bbexHub.py, validate syntax/metadata, back up current file, and write atomically."""
     try:
-        resp = requests.get(f"{API_BASE}/download_client", timeout=15, proxies=NO_PROXY)
+        resp, redirect_err = _fetch_hub_response_same_host(f"{API_BASE}/download_client")
     except requests.RequestException as exc:
         logger.error("Hub self-update network error: %s", exc)
         return False, "Ошибка сети при скачивании обновления Hub."
+    if redirect_err or resp is None:
+        return False, redirect_err or "Ошибка скачивания обновления Hub."
 
-    if resp.status_code != 200:
-        err_json = safe_json(resp)
-        err_msg = err_json.get("error") if err_json else f"HTTP {resp.status_code}"
-        return False, f"Ошибка скачивания: {err_msg}"
+    try:
+        if resp.status_code != 200:
+            err_json = safe_json(resp)
+            err_msg = err_json.get("error") if err_json else f"HTTP {resp.status_code}"
+            return False, f"Ошибка скачивания: {err_msg}"
 
-    expected_sha = resp.headers.get("X-File-SHA256") or resp.headers.get("X-SHA256")
+        content, size_err = _read_bounded_response_bytes(resp, _MAX_HUB_DOWNLOAD_BYTES)
+        if size_err or content is None:
+            return False, size_err or "Ошибка чтения файла обновления Hub."
+        headers = getattr(resp, "headers", None) or {}
+    finally:
+        _close_response_quietly(resp)
+
+    expected_sha = headers.get("X-File-SHA256") or headers.get("X-SHA256")
     sha_error = validate_sha256(
-        resp.content,
+        content,
         expected_sha,
         missing_msg="Сервер не передал корректную контрольную сумму (SHA-256) файла обновления Hub.",
         mismatch_msg="Контрольная сумма (SHA-256) файла обновления Hub не совпадает.",
@@ -136,12 +217,12 @@ def download_and_update_hub(
     if sha_error:
         return False, sha_error
 
-    ok, reason = validate_hub_source(resp.content, resp.headers.get("Content-Type", ""))
+    ok, reason = validate_hub_source(content, headers.get("Content-Type", ""))
     if not ok:
         return False, reason
 
-    new_version = _extract_hub_version(resp.content)
-    if confirmed_version is not None and (new_version or "").lstrip("vV") != confirmed_version.lstrip("vV"):
+    new_version = _extract_hub_version(content)
+    if confirmed_version is not None and (new_version or "").strip().lstrip("vV") != confirmed_version.strip().lstrip("vV"):
         return False, "Версия Hub изменилась. Снова откройте описание релиза и подтвердите обновление."
     if not force and new_version and is_newer_version(VERSION, new_version):
         return False, f"Скачанная версия Hub ({new_version}) старее текущей ({VERSION})."
@@ -149,7 +230,7 @@ def download_and_update_hub(
     dest = os.path.abspath(target_path or PATHS.hub_file)
     _backup_current_hub_file(dest)
     try:
-        write_bytes_fn(dest, resp.content)
+        write_bytes_fn(dest, content)
     except OSError as exc:
         logger.exception("Failed writing Hub update: %s", exc)
         return False, "Ошибка записи файла обновления на диск."

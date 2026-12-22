@@ -13,19 +13,50 @@ from typing import Any
 from .runtime import LOADER_HEADER, PATHS, logger
 
 LOADER_PLUGIN_ID_PREFIX = "# W1BBEX_HUB_PLUGIN_ID:"
+PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def is_valid_plugin_id(value: Any) -> bool:
+    """Return True only for single-line allowlisted string plugin identifiers."""
+    return isinstance(value, str) and bool(PLUGIN_ID_RE.fullmatch(value))
+
+
+def mask_key(key: Any) -> str:
+    """Mask license keys consistently without exposing short keys in plaintext."""
+    value = str(key or "")
+    return f"{value[:4]}…{value[-4:]}" if len(value) > 10 else "•" * max(4, len(value))
+
+
+_WIN_RESERVED_NAMES: frozenset[str] = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{idx}" for idx in range(1, 10)),
+        *(f"LPT{idx}" for idx in range(1, 10)),
+    }
+)
 
 
 def _clean_segment(raw: Any) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(raw or "").strip()).strip("._")
 
 
+def _escape_reserved_name(segment: str) -> str:
+    stem = segment.split(".", 1)[0].upper()
+    return f"_{segment}" if stem in _WIN_RESERVED_NAMES else segment
+
+
 def sanitize_segment(raw: Any, fallback: str) -> str:
-    """Sanitize a filename or directory component against path traversal."""
+    """Sanitize a filename or directory component against path traversal and Windows device names."""
     cleaned = _clean_segment(raw)
     if cleaned and cleaned not in (".", ".."):
-        return cleaned
+        return _escape_reserved_name(cleaned)
     safe_fallback = _clean_segment(fallback)
-    return safe_fallback if (safe_fallback and safe_fallback not in (".", "..")) else "item"
+    if safe_fallback and safe_fallback not in (".", ".."):
+        return _escape_reserved_name(safe_fallback)
+    return "item"
 
 
 def plugin_storage_key(plugin_id: str) -> str:

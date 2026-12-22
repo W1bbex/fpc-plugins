@@ -273,3 +273,35 @@ def test_delete_plugin_files_rolls_back_on_interrupt_after_stub_remove(
     assert any(bin_dir.iterdir())
     assert list((Path(runtime.PATHS.plugins_dir) / "w1bbex").glob(".del_*")) == []
     assert "demo" in storage.load_data().get("installed", {})
+
+
+def test_delete_plugin_files_aborts_when_stub_snapshot_unreadable(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub = Path(runtime.PATHS.plugins_dir) / "Demo.py"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    stub.write_text(f"{runtime.LOADER_HEADER}\n", encoding="utf-8")
+    bin_dir = Path(runtime.PATHS.plugins_dir) / "w1bbex" / "demo"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    storage.save_data({"installed": {"demo": {"stub_path": str(stub), "bin_dir": str(bin_dir)}}})
+
+    monkeypatch.setattr(installer_fs, "_read_stub_snapshot", lambda _p: (None, PermissionError("stub locked")))
+    remove_called = False
+
+    def _forbid_remove(_p):
+        nonlocal remove_called
+        remove_called = True
+        return True, None
+
+    monkeypatch.setattr(installer_fs, "remove_hub_stub", _forbid_remove)
+    result = installer.delete_plugin_files("demo")
+    assert result["ok"] is False
+    assert remove_called is False
+    assert stub.is_file()
+    assert "demo" in storage.load_data()["installed"]
+
+
+def test_pop_installed_entry_handles_corrupt_non_dict_installed() -> None:
+    data: dict[str, object] = {"installed": ["bad", "type"]}
+    installer_fs._pop_installed_entry(data, "demo")
+    assert data["installed"] == ["bad", "type"]

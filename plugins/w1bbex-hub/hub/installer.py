@@ -169,7 +169,7 @@ def _fetch_download_response(
         resp = requests.post(f"{API_BASE}/download", json=payload, timeout=15, proxies=NO_PROXY)
     except requests.RequestException as exc:
         logger.error("Download plugin error: %s", exc)
-        return None, f"Ошибка сети: {exc}"
+        return None, "Ошибка сети при скачивании плагина."
 
     if resp.status_code != 200:
         err_json = safe_json(resp)
@@ -389,7 +389,7 @@ def _format_install_error(plugin_name: str, exc: Exception) -> str:
         logger.exception("Plugin binary locked during reinstall of %s", plugin_name)
         return "Файл плагина занят процессом. Удалите плагин в Hub, выполните /restart и установите снова."
     logger.exception("Failed saving plugin %s", plugin_name)
-    return f"Ошибка сохранения файлов на диск: {exc}"
+    return "Ошибка сохранения файлов на диск."
 
 
 def _prepare_download_payload(

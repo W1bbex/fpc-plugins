@@ -167,14 +167,21 @@ def _rollback_delete_files(
             logger.warning("Rollback failed restoring loader stub %s", stub_path, exc_info=True)
 
 
-def _read_stub_snapshot(stub_path_str: str | None) -> bytes | None:
+def _read_stub_snapshot(stub_path_str: str | None) -> tuple[bytes | None, OSError | None]:
     if not stub_path_str or not os.path.isfile(stub_path_str):
-        return None
+        return None, None
     try:
         with open(stub_path_str, "rb") as sf:
-            return sf.read()
-    except OSError:
-        return None
+            return sf.read(), None
+    except OSError as exc:
+        logger.warning("Failed snapshotting loader stub %s before deletion: %s", stub_path_str, exc)
+        return None, exc
+
+
+def _pop_installed_entry(data: dict[str, Any], plugin_name: str) -> None:
+    installed_map = data.get("installed")
+    if isinstance(installed_map, dict):
+        installed_map.pop(plugin_name, None)
 
 
 def _build_staged_bin_paths(bin_dir_str: str | None) -> tuple[str | None, str | None]:
@@ -250,7 +257,9 @@ def delete_plugin_files(plugin_name: str, *, expected_token: str | None = None) 
         stub_path_str: str | None = stub_path if isinstance(stub_path, str) and stub_path else None
         bin_dir_str: str | None = bin_dir if isinstance(bin_dir, str) and bin_dir else None
 
-        stub_bytes = _read_stub_snapshot(stub_path_str)
+        stub_bytes, stub_read_err = _read_stub_snapshot(stub_path_str)
+        if stub_read_err is not None:
+            return {"ok": False, "error": "Не удалось прочитать файл загрузчика перед удалением."}
         abs_bin, candidate_stage = _build_staged_bin_paths(bin_dir_str)
 
         staged_bin_dir: str | None = None
@@ -266,7 +275,7 @@ def delete_plugin_files(plugin_name: str, *, expected_token: str | None = None) 
                 except OSError:
                     staged_bin_dir = None
 
-            update_data(lambda cur: (cur.get("installed") or {}).pop(plugin_name, None))
+            update_data(lambda cur: _pop_installed_entry(cur, plugin_name))
         except BaseException:
             _rollback_delete_files(
                 stub_path_str,

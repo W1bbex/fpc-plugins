@@ -201,7 +201,7 @@ def test_validate_hub_source_accepts_built_bundle_containing_word_success(
 
     target_hub = isolated_hub / "plugins" / "W1bbexHub.py"
 
-    def fake_get(url: str, timeout: int, proxies: dict):
+    def fake_get(url: str, timeout: int, proxies: dict, **kwargs):
         resp = MagicMock()
         resp.status_code = 200
         resp.headers = {
@@ -687,3 +687,63 @@ def test_verify_downloaded_content_fail_closed_for_py_and_checks_native_uuid_hea
         ok_native_resp, "demo.pyd", {"uuid": "11111111-2222-4333-8444-555555555555"}
     )
     assert err_ok is None
+
+
+@pytest.mark.parametrize("bad_id", ["demo\nimport os", "demo\r\n__import__('os')", 123, "", "a b", "../x"])
+def test_generate_loader_rejects_unsafe_plugin_id(isolated_hub: Path, bad_id: object) -> None:
+    with pytest.raises(ValueError):
+        installer.generate_loader(bad_id, "Demo", "demo", "Demo", "1.0", "Desc")  # type: ignore[arg-type]
+
+
+def test_validate_hub_source_requires_non_empty_string_version() -> None:
+    for bad_ver in ("VERSION = None", "VERSION = 123", 'VERSION = "   "'):
+        src = f"{bad_ver}\nUUID = {installer.HUB_UUID!r}\nBIND_TO_PRE_INIT = []\n".encode()
+        ok, msg = installer.validate_hub_source(src)
+        assert ok is False
+        assert "верси" in msg.lower()
+
+
+def test_hub_self_update_streams_cap_validates_redirects_and_strips_version(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hub import installer_self_update
+
+    payload = f'VERSION = " 9.9.9 "\nUUID = {installer.HUB_UUID!r}\nBIND_TO_PRE_INIT = []\n'.encode()
+    sha = hashlib.sha256(payload).hexdigest()
+    target = isolated_hub / "plugins" / "W1bbexHub.py"
+
+    # Rejects cross-host and http redirects
+    for bad_loc in ("https://evil.example/W1bbexHub.py", "http://api.w1bbex.ru/hub/v1/download_client"):
+        redir = SimpleNamespace(status_code=302, headers={"Location": bad_loc}, content=b"")
+        monkeypatch.setattr(installer_self_update.requests, "get", lambda *a, r=redir, **kw: r)
+        ok, msg = installer_self_update.download_and_update_hub(str(target))
+        assert ok is False and "перенаправление" in msg.lower()
+
+    # Allows same-host https redirect + strips confirmed_version whitespace
+    seen_urls: list[str] = []
+
+    def fake_redirect_get(url: str, **_kw):
+        seen_urls.append(url)
+        if len(seen_urls) == 1:
+            return SimpleNamespace(status_code=302, headers={"Location": "/hub/v1/real_hub"}, content=b"")
+        return SimpleNamespace(
+            status_code=200,
+            headers={"Content-Type": "text/plain", "X-File-SHA256": sha},
+            iter_content=lambda chunk_size=65536: iter([payload[:20], payload[20:]]),
+        )
+
+    monkeypatch.setattr(installer_self_update.requests, "get", fake_redirect_get)
+    ok_redir, _ = installer_self_update.download_and_update_hub(str(target), confirmed_version=" v9.9.9 ")
+    assert ok_redir is True
+    assert seen_urls[1] == "https://api.w1bbex.ru/hub/v1/real_hub"
+
+    # Enforces byte cap on streamed body
+    monkeypatch.setattr(installer_self_update, "_MAX_HUB_DOWNLOAD_BYTES", 10)
+    oversized = SimpleNamespace(
+        status_code=200,
+        headers={"Content-Type": "text/plain"},
+        iter_content=lambda chunk_size=65536: iter([b"123456", b"789012"]),
+    )
+    monkeypatch.setattr(installer_self_update.requests, "get", lambda *a, **kw: oversized)
+    ok_cap, msg_cap = installer_self_update.download_and_update_hub(str(target))
+    assert ok_cap is False and "размер" in msg_cap.lower()

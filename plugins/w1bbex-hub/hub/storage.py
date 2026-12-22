@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -163,12 +164,14 @@ def queue_pending_deletion(target_dir: str | None) -> bool:
         return False
 
     pending_file = PATHS.pending_delete_file
+    norm_target = os.path.abspath(target_dir)
+    norm_target_key = os.path.normcase(norm_target)
     with DELETE_LOCK:
         try:
-            shutil.rmtree(target_dir)
+            shutil.rmtree(norm_target)
             return False
         except OSError as exc:
-            logger.warning("Deferring deletion of locked folder %s: %s", target_dir, exc)
+            logger.warning("Deferring deletion of locked folder %s: %s", norm_target, exc)
 
         pending: list[str] = []
         if os.path.exists(pending_file):
@@ -177,10 +180,14 @@ def queue_pending_deletion(target_dir: str | None) -> bool:
                     loaded = json.load(f)
                 if isinstance(loaded, list):
                     pending = [p for p in loaded if isinstance(p, str)]
-            except (OSError, ValueError):
+            except ValueError:
                 logger.warning("Rebuilding corrupt pending_delete.json", exc_info=True)
-        if target_dir not in pending:
-            pending.append(target_dir)
+            except OSError:
+                logger.error("Failed reading pending_delete.json; refusing to overwrite queue", exc_info=True)
+                raise
+        existing_keys = {os.path.normcase(os.path.abspath(p)) for p in pending}
+        if norm_target_key not in existing_keys:
+            pending.append(norm_target)
         atomic_write_json(pending_file, pending)
         return True
 
@@ -216,7 +223,7 @@ def load_data() -> dict[str, Any]:
         except ValueError:
             logger.exception("Failed reading Hub config at %s", data_file)
 
-        corrupt_backup = f"{data_file}.corrupt.{int(time.time())}"
+        corrupt_backup = f"{data_file}.corrupt.{int(time.time())}.{uuid.uuid4().hex[:8]}"
         try:
             os.replace(data_file, corrupt_backup)
         except OSError:
@@ -256,9 +263,14 @@ def _validate_pending_restart(raw: Any, max_age_seconds: float) -> dict[str, Any
     """Return shallow copy when pending_restart is a valid dict within max_age_seconds."""
     if not isinstance(raw, dict):
         return None
+    raw_created = raw.get("created_at", 0.0)
+    if isinstance(raw_created, bool):
+        return None
     try:
-        created_at = float(raw.get("created_at", 0.0))
+        created_at = float(raw_created)
     except (TypeError, ValueError):
+        return None
+    if not math.isfinite(created_at):
         return None
     if max_age_seconds > 0 and (time.time() - created_at) > max_age_seconds:
         return None

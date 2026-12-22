@@ -149,6 +149,41 @@ def test_load_data_propagates_oserror_without_wiping_or_renaming_config(
     assert storage.load_data() == original
 
 
+def test_queue_pending_deletion_preserves_queue_on_oserror_and_normalizes_paths(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import builtins
+
+    plugin_dir_a = Path(runtime.PATHS.plugins_dir) / "w1bbex" / "demo_a"
+    plugin_dir_b = Path(runtime.PATHS.plugins_dir) / "w1bbex" / "demo_b"
+    plugin_dir_a.mkdir(parents=True, exist_ok=True)
+    plugin_dir_b.mkdir(parents=True, exist_ok=True)
+    pending_file = Path(runtime.PATHS.pending_delete_file)
+    pending_file.parent.mkdir(parents=True, exist_ok=True)
+    pending_file.write_text(json.dumps([str(plugin_dir_a)]), encoding="utf-8")
+
+    monkeypatch.setattr(storage.shutil, "rmtree", lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("locked")))
+    real_open = builtins.open
+
+    def fail_pending_read(file, *args, **kwargs):
+        if Path(file) == pending_file:
+            raise PermissionError("queue locked")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fail_pending_read)
+    with pytest.raises(PermissionError, match="queue locked"):
+        storage.queue_pending_deletion(str(plugin_dir_b))
+
+    monkeypatch.undo()
+    assert json.loads(pending_file.read_text(encoding="utf-8")) == [str(plugin_dir_a)]
+
+    # Duplicate relative path normalizes to the existing absolute entry.
+    rel_a = str(plugin_dir_a / ".." / "demo_a")
+    monkeypatch.setattr(storage.shutil, "rmtree", lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("locked")))
+    assert storage.queue_pending_deletion(rel_a) is True
+    assert json.loads(pending_file.read_text(encoding="utf-8")) == [str(plugin_dir_a)]
+
+
 def test_reinstall_clears_pending_deletion_and_protects_active_folder(
     isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -180,3 +215,23 @@ def test_reinstall_clears_pending_deletion_and_protects_active_folder(
     storage.process_pending_deletions()
     assert plugin_file.exists()
     assert not Path(runtime.PATHS.pending_delete_file).exists()
+
+
+@pytest.mark.parametrize("bad_ts", [float("nan"), float("inf"), float("-inf"), True])
+def test_validate_pending_restart_rejects_non_finite_and_bool(bad_ts: object) -> None:
+    assert storage._validate_pending_restart({"created_at": bad_ts}, 300.0) is None
+
+
+def test_corrupt_backups_in_same_second_do_not_overwrite(
+    isolated_hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(storage.time, "time", lambda: 1700000000.0)
+    data_path = Path(runtime.PATHS.data_file)
+    data_path.parent.mkdir(parents=True, exist_ok=True)
+    data_path.write_text("{first", encoding="utf-8")
+    storage.load_data()
+    data_path.write_text("{second", encoding="utf-8")
+    storage.load_data()
+    backups = sorted(Path(runtime.PATHS.hub_folder).glob("config.json.corrupt.1700000000.*"))
+    assert len(backups) == 2
+    assert {b.read_text(encoding="utf-8") for b in backups} == {"{first", "{second"}
