@@ -20,7 +20,7 @@
 | Плагин | Версия | Команды | Доступ | Назначение |
 | :--- | :---: | :--- | :---: | :--- |
 | **[W1bbex Hub](./plugins/w1bbex-hub/README.md)** | `0.6.1` | `/hub` | Бесплатный | Менеджер каталога, лицензий, установки и автообновления плагинов |
-| **[AutoSMM](./plugins/autosmm/README.md)** | `1.1.1` | `/autosmm`, `/chatid` | Бесплатный | Автоматическая обработка и трекинг SMM-заказов через PerfectPanel / Peakerr / SocPanel / Vingboost API |
+| **[AutoSMM](./plugins/autosmm/README.md)** | `1.1.1` | `/autosmm`, `/chatid`, `/autosmm_debug` | Бесплатный | Автоматическая обработка и трекинг SMM-заказов через PerfectPanel / Peakerr / SocPanel / Vingboost API |
 
 ---
 
