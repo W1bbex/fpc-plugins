@@ -13,6 +13,7 @@ from telebot import types
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import runtime as rt
+from ..services.tg_delivery import truncate_telegram_message
 from ..storage.backups import create_full_backup, restore_backup_wrapper
 from ..storage.maintenance import read_log_export_bytes, wipe_all_autosmm_data
 from ..storage.storage import (
@@ -38,6 +39,9 @@ from .inbox_ui import (
     inbox_clear_dead_callback as inbox_clear_dead_callback,
 )
 from .inbox_ui import (
+    inbox_clear_dead_confirm_callback as inbox_clear_dead_confirm_callback,
+)
+from .inbox_ui import (
     inbox_dead_letters_menu as inbox_dead_letters_menu,
 )
 from .inbox_ui import (
@@ -48,6 +52,7 @@ from .inbox_ui import (
 )
 
 MAX_BACKUP_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_LOG_EXPORT_BYTES = 50 * 1024 * 1024
 
 
 def _render_files_menu(call: types.CallbackQuery) -> None:
@@ -94,17 +99,20 @@ def files_menu_callback(call: types.CallbackQuery) -> None:
 
 def _delete_autosmm_data_for_chat(chat_id: int) -> None:
     """Wipe all AutoSMM data for the specified chat after creating an emergency backup."""
-    with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
-        try:
-            backup_path = create_full_backup(reason="before_delete")
-        except Exception as ex:
-            rt.logger.exception(f"Failed to create emergency backup before wipe: {ex}")
-            backup_path = None
-        if backup_path:
-            rt.STATE.running = False
+    # Create emergency backup outside storage locks so fsync/pruning do not stall writers.
+    try:
+        backup_path = create_full_backup(reason="before_delete")
+    except Exception as ex:
+        rt.logger.exception(f"Failed to create emergency backup before wipe: {ex}")
+        backup_path = None
+    if backup_path:
+        rt.STATE.running = False
+        rt.STATE.stop_event.set()
+        rt.join_background_threads(timeout=2.0)
+        with CONFIG_LOCK, ORDERS_LOCK, STATE_LOCK:
             removed, failed = wipe_all_autosmm_data()
-        else:
-            removed, failed = 0, []
+    else:
+        removed, failed = 0, []
     if not backup_path:
         rt.STATE.bot.send_message(
             chat_id,
@@ -187,14 +195,15 @@ def full_backup_confirm(call: types.CallbackQuery) -> None:
             else:
                 rt.STATE.bot.send_message(
                     chat_id,
-                    f"Бэкап превышает лимит загрузки 20 МиБ. Копия сохранена локально: <code>{h(os.path.basename(backup_path))}</code>.",
+                    f"Бэкап превышает лимит загрузки 20 МБ. Копия сохранена локально: <code>{h(os.path.basename(backup_path))}</code>.",
                     reply_markup=_files_back_kb(),
                     parse_mode="HTML",
                 )
     except Exception as ex:
+        rt.logger.error(f"Failed to send manual AutoSMM backup: {ex}")
         rt.STATE.bot.send_message(
             chat_id,
-            f"❌ Не удалось отправить бэкап: {h(ex)}",
+            "❌ Не удалось отправить бэкап. Подробности записаны в лог.",
             reply_markup=_files_back_kb(),
             parse_mode="HTML",
         )
@@ -208,13 +217,13 @@ def restore_backup_prompt(call: types.CallbackQuery) -> None:
         return
     clear_step_handler(chat_id)
     clear_navigation_states(chat_id)
-    if user_id is not None and message_id is not None:
-        set_tg_state(
-            chat_id,
-            message_id,
-            user_id,
-            STATE_RESTORE_BACKUP,
-        )
+    if user_id is None:
+        err_txt = "❌ Не удалось определить пользователя для загрузки бэкапа."
+        if message_id is not None:
+            safe_edit_message_text(err_txt, chat_id, message_id, parse_mode="HTML", reply_markup=_files_back_kb())
+        else:
+            rt.STATE.bot.send_message(chat_id, err_txt, parse_mode="HTML", reply_markup=_files_back_kb())
+        return
     kb_ = InlineKeyboardMarkup(row_width=1)
     kb_.add(InlineKeyboardButton("◀️ Назад", callback_data="asmm:files_menu"))
     txt_ = (
@@ -223,9 +232,13 @@ def restore_backup_prompt(call: types.CallbackQuery) -> None:
         "Перед загрузкой AutoSMM создаст аварийный бэкап текущих данных."
     )
     if message_id is not None:
+        set_tg_state(chat_id, message_id, user_id, STATE_RESTORE_BACKUP)
         safe_edit_message_text(txt_, chat_id, message_id, parse_mode="HTML", reply_markup=kb_)
     else:
-        rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
+        sent = rt.STATE.bot.send_message(chat_id, txt_, parse_mode="HTML", reply_markup=kb_)
+        sent_id = getattr(sent, "message_id", None)
+        if isinstance(sent_id, int):
+            set_tg_state(chat_id, sent_id, user_id, STATE_RESTORE_BACKUP)
 
 
 def autosmm_cleanup_menu(call: types.CallbackQuery) -> None:
@@ -307,6 +320,14 @@ def send_log_file_async(chat_id: int, caption_prefix: str, on_empty_text: str = 
             return
 
         try:
+            if os.path.getsize(log_path) > MAX_LOG_EXPORT_BYTES:
+                rt.STATE.bot.send_message(
+                    chat_id,
+                    "❌ Файл логов превышает лимит Telegram (50 МБ).",
+                    reply_markup=_files_back_kb(),
+                    parse_mode="HTML",
+                )
+                return
             filename, data_bytes, size_kb = read_log_export_bytes()
             full_caption = (
                 f"{caption_prefix}\n"
@@ -322,14 +343,16 @@ def send_log_file_async(chat_id: int, caption_prefix: str, on_empty_text: str = 
             try:
                 rt.STATE.bot.send_message(
                     chat_id,
-                    f"❌ Ошибка отправки лог-файла: {h(ex)}",
+                    "❌ Ошибка отправки лог-файла. Подробности записаны в лог.",
                     reply_markup=_files_back_kb(),
                     parse_mode="HTML",
                 )
             except Exception as notify_exc:
                 rt.logger.debug(f"Failed sending log export error to chat {chat_id}: {notify_exc}")
 
-    threading.Thread(target=_worker, daemon=True).start()
+    worker = threading.Thread(target=_worker, daemon=True, name="autosmm-log-export")
+    rt.register_background_thread(worker)
+    worker.start()
 
 
 def export_errors(call: types.CallbackQuery) -> None:
@@ -371,20 +394,19 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
         )
         return False, None
 
-    clear_tg_state(chat_id, user_id)
-
     try:
         file_info = rt.STATE.bot.get_file(document.file_id)
         downloaded_file = rt.STATE.bot.download_file(file_info.file_path)
         if len(downloaded_file) > MAX_BACKUP_UPLOAD_BYTES:
-            rt.STATE.bot.send_message(chat_id, "Файл бэкапа превышает лимит 20 МиБ.", reply_markup=_files_back_kb())
+            rt.STATE.bot.send_message(chat_id, "Файл бэкапа превышает лимит 20 МБ.", reply_markup=_files_back_kb())
             return False, None
         data = json.loads(downloaded_file.decode("utf-8"))
+        clear_tg_state(chat_id, user_id)
         return True, data
     except json.JSONDecodeError as e:
         rt.STATE.bot.send_message(
             chat_id,
-            f"❌ Ошибка: не удалось считать {h(context_label)}. Проверьте JSON. ({h(e)})",
+            f"❌ Ошибка: не удалось считать {h(context_label)}. Проверьте JSON.",
             reply_markup=_files_back_kb(),
             parse_mode="HTML",
         )
@@ -393,7 +415,7 @@ def _receive_tg_json_document(message: types.Message, *, context_label: str) -> 
     except Exception as e:
         rt.STATE.bot.send_message(
             chat_id,
-            f"❌ Произошла ошибка при загрузке {h(context_label)}: {h(e)}",
+            f"❌ Произошла ошибка при загрузке {h(context_label)}. Подробности записаны в лог.",
             reply_markup=_files_back_kb(),
             parse_mode="HTML",
         )
@@ -409,11 +431,12 @@ def handle_backup_restore_upload(message: types.Message) -> None:
 
     try:
         _ok, result_text = restore_backup_wrapper(data)
-        rt.STATE.bot.send_message(message.chat.id, h(result_text), reply_markup=_files_back_kb(), parse_mode="HTML")
+        safe_result = truncate_telegram_message(h(result_text), parse_mode="HTML")
+        rt.STATE.bot.send_message(message.chat.id, safe_result, reply_markup=_files_back_kb(), parse_mode="HTML")
     except Exception as e:
         rt.STATE.bot.send_message(
             message.chat.id,
-            f"❌ Произошла ошибка при восстановлении бэкапа: {h(e)}",
+            "❌ Произошла ошибка при восстановлении бэкапа. Подробности записаны в лог.",
             reply_markup=_files_back_kb(),
             parse_mode="HTML",
         )

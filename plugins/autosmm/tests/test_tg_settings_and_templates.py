@@ -110,6 +110,15 @@ class TestTgSettings:
         tg_settings.process_notification_chat_id(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="-100123"))
         assert storage.load_config()["notification_chat_id"] == -100123
 
+        repeated.clear()
+        with mock.patch.object(tg_settings, "repeat_ui_input_flow", side_effect=lambda cid, txt: repeated.append((cid, txt))):
+            tg_settings.process_notification_chat_id(SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="١٢٣"))
+        assert len(repeated) == 1
+
+        tg_settings.buyer_flow_settings(_call("asmm:buyer_flow_settings"))
+        confirm_btn = edited[-1][3]["reply_markup"].keyboard[0][0].text
+        assert confirm_btn.count("✅") <= 1
+
         with mock.patch.object(tg_settings, "_open_main_settings_menu") as open_mock:
             tg_settings.return_to_settings(_call("asmm:return_to_settings", chat_id=10, message_id=20))
         open_mock.assert_called_once_with(10, message_id=20)

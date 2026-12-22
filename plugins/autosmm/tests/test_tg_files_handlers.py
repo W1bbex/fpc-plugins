@@ -152,9 +152,10 @@ class TestTgFilesHandlers:
                 tg_files.handle_backup_restore_upload(_msg(SimpleNamespace(file_id="bad", file_size=10)))
             assert "Проверьте JSON" in sent[-1][1]
 
-            with mock.patch.object(rt.STATE.bot, "download_file", side_effect=RuntimeError("dl fail")):
+            with mock.patch.object(rt.STATE.bot, "download_file", side_effect=RuntimeError("https://api.telegram.org/file/botSECRET123/x")):
                 tg_files.handle_backup_restore_upload(_msg(SimpleNamespace(file_id="err", file_size=10)))
             assert "ошибка при загрузке" in sent[-1][1]
+            assert "SECRET123" not in sent[-1][1]
 
             payload = json.dumps({"autosmm_backup_version": 2}).encode("utf-8")
             with (
@@ -166,7 +167,55 @@ class TestTgFilesHandlers:
 
             with (
                 mock.patch.object(rt.STATE.bot, "download_file", return_value=payload),
-                mock.patch.object(tg_files, "restore_backup_wrapper", side_effect=RuntimeError("boom")),
+                mock.patch.object(tg_files, "restore_backup_wrapper", return_value=(True, "R" * 5000)),
+            ):
+                tg_files.handle_backup_restore_upload(_msg(SimpleNamespace(file_id="ok", file_size=len(payload))))
+            assert len(sent[-1][1]) <= 4096
+
+            with (
+                mock.patch.object(rt.STATE.bot, "download_file", return_value=payload),
+                mock.patch.object(tg_files, "restore_backup_wrapper", side_effect=RuntimeError("SECRET456")),
             ):
                 tg_files.handle_backup_restore_upload(_msg(SimpleNamespace(file_id="boom", file_size=len(payload))))
             assert "ошибка при восстановлении" in sent[-1][1]
+            assert "SECRET456" not in sent[-1][1]
+
+    def test_restore_prompt_rejects_missing_user_and_keeps_state_on_upload_error(self, monkeypatch):
+        sent, edited, docs, answered = [], [], [], []
+        monkeypatch.setattr(rt.STATE, "bot", _make_bot(sent, edited, docs, answered))
+
+        with mock.patch.object(tg_files, "set_tg_state") as set_state_mock:
+            tg_files.restore_backup_prompt(
+                SimpleNamespace(
+                    id="cb_nouser",
+                    data="asmm:restore_backup_prompt",
+                    message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=20),
+                    from_user=None,
+                )
+            )
+        set_state_mock.assert_not_called()
+        assert "Не удалось определить пользователя" in edited[-1][2]
+
+        msg = SimpleNamespace(
+            chat=SimpleNamespace(id=10),
+            from_user=SimpleNamespace(id=42),
+            document=SimpleNamespace(file_id="bad", file_size=10),
+        )
+        with (
+            mock.patch.object(tg_files, "is_authorized_tg_user", return_value=True),
+            mock.patch.object(tg_files, "clear_tg_state") as clear_mock,
+            mock.patch.object(rt.STATE.bot, "download_file", return_value=b"{broken"),
+        ):
+            ok, _ = tg_files._receive_tg_json_document(msg, context_label="файла бэкапа")
+        assert ok is False
+        clear_mock.assert_not_called()
+
+        with (
+            mock.patch.object(tg_files, "is_authorized_tg_user", return_value=True),
+            mock.patch.object(tg_files, "clear_tg_state") as clear_mock,
+            mock.patch.object(rt.STATE.bot, "download_file", return_value=b'{"autosmm_backup_version": 2}'),
+        ):
+            ok, data = tg_files._receive_tg_json_document(msg, context_label="файла бэкапа")
+        assert ok is True
+        assert data == {"autosmm_backup_version": 2}
+        clear_mock.assert_called_once_with(10, 42)

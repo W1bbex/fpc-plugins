@@ -147,7 +147,28 @@ def process_apiurl_change(message: types.Message, service_idx: int) -> None:
     _open_api_service_card(message.chat.id, service_idx)
 
 
+def _best_effort_delete_message(message: types.Message) -> None:
+    delete_fn = getattr(rt.STATE.bot, "delete_message", None)
+    chat_id = getattr(getattr(message, "chat", None), "id", None)
+    message_id = getattr(message, "message_id", None)
+    if not callable(delete_fn) or chat_id is None or message_id is None:
+        return
+    try:
+        delete_fn(chat_id, message_id)
+    except Exception as exc:
+        rt.logger.debug(f"Could not delete API key message {message_id} in chat {chat_id}: {exc}")
+
+
+def _parse_positive_panel_number(raw_text: str) -> int | None:
+    cleaned = raw_text.strip()
+    if not (cleaned.isascii() and cleaned.isdigit()):
+        return None
+    value = int(cleaned)
+    return value if 1 <= value <= MAX_PANEL_SERVICE_NUMBER else None
+
+
 def process_apikey_change(message: types.Message, service_idx: int) -> None:
+    _best_effort_delete_message(message)
     if _abort_if_service_missing(message.chat.id, service_idx):
         return
     new_key = normalize_api_key(getattr(message, "text", None))
@@ -215,31 +236,38 @@ def process_apiname_change(message: types.Message, service_idx: int) -> None:
 
 
 def process_apinum_change(message: types.Message, service_idx: int) -> None:
-    try:
-        new_service_idx = int(str(getattr(message, "text", None) or "").strip())
-        if not (1 <= new_service_idx <= MAX_PANEL_SERVICE_NUMBER):
-            raise ValueError
-    except ValueError:
+    new_service_idx = _parse_positive_panel_number(str(getattr(message, "text", None) or ""))
+    if new_service_idx is None:
         repeat_ui_input_flow(
             message.chat.id,
             f"❌ Ошибка: номер сервиса должен быть числом от 1 до {MAX_PANEL_SERVICE_NUMBER}.",
         )
         return
 
-    cfg = load_config()
-    services = cfg.get("services", {}) or {}
     old_key, new_key = str(service_idx), str(new_service_idx)
+    new_name = ""
+    outcome = "ok"
+    with CONFIG_LOCK:
+        cfg = load_config()
+        services = cfg.get("services", {}) or {}
+        if old_key not in services:
+            outcome = "missing"
+        elif new_key != old_key and new_key in services:
+            outcome = "exists"
+        else:
+            service_cfg = services.get(old_key) or {}
+            new_name = build_service_display_name(
+                new_service_idx, service_cfg.get("api_url"), service_cfg.get("name")
+            )
 
-    if old_key not in services:
+    if outcome == "missing":
         clear_ui_input_state(message.chat.id)
         rt.STATE.bot.send_message(message.chat.id, "❌ Сервис не найден.", reply_markup=_panels_back_kb())
         return
-    if new_key != old_key and new_key in services:
+    if outcome == "exists":
         repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{new_service_idx} уже существует.")
         return
 
-    service_cfg = services.get(old_key) or {}
-    new_name = build_service_display_name(new_service_idx, service_cfg.get("api_url"), service_cfg.get("name"))
     ok, error_text = rename_panel_service(service_idx, new_service_idx, new_name)
     if not ok:
         if error_text == "❌ Сервис не найден.":
@@ -363,11 +391,8 @@ def delete_service(call: types.CallbackQuery) -> None:
 
 
 def process_add_service(message: types.Message) -> None:
-    try:
-        srv_num = int(str(getattr(message, "text", None) or "").strip())
-        if not (1 <= srv_num <= MAX_PANEL_SERVICE_NUMBER):
-            raise ValueError
-    except ValueError:
+    srv_num = _parse_positive_panel_number(str(getattr(message, "text", None) or ""))
+    if srv_num is None:
         repeat_ui_input_flow(
             message.chat.id,
             f"❌ Ошибка: Номер сервиса должен быть числом от 1 до {MAX_PANEL_SERVICE_NUMBER}.",

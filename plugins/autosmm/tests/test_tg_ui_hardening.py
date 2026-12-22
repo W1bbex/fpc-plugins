@@ -547,3 +547,58 @@ def test_delete_confirmation_rejects_reindexed_lot(monkeypatch):
 
     assert [lot["name"] for lot in storage.load_config()["lot_mapping"].values()] == ["B", "C"]
 
+
+
+def test_delete_grace_is_scoped_and_not_armed_on_failed_website_delete(monkeypatch):
+    from types import SimpleNamespace
+
+    from src.tg import common as tg_common
+    from src.tg import websites as tg_websites
+
+    ui = rt.UiCache()
+    tg_common.set_delete_confirm_grace(10, 30, scope="website", ui=ui)
+    assert tg_common.is_delete_confirm_grace_active(10, scope="website", ui=ui) is True
+    assert tg_common.is_delete_confirm_grace_active(10, scope="lot", ui=ui) is False
+
+    # Stale/missing website delete must not arm grace period.
+    orig_grace = dict(rt.UI.delete_confirm_grace_until)
+    rt.UI.delete_confirm_grace_until.clear()
+    try:
+        call = SimpleNamespace(
+            id="cb-stale",
+            data="asmm:confirm_delete_website_missing.example",
+            message=SimpleNamespace(chat=SimpleNamespace(id=77), message_id=1),
+            from_user=SimpleNamespace(id=42),
+        )
+        with (
+            mock.patch.object(tg_websites, "load_valid_links", return_value=["t.me"]),
+            mock.patch.object(tg_websites, "safe_answer_callback"),
+            mock.patch.object(tg_websites, "show_allowed_websites_list"),
+        ):
+            tg_websites.confirm_delete_website_callback(call)
+        assert tg_common.is_delete_confirm_grace_active(77, scope="website") is False
+    finally:
+        rt.UI.delete_confirm_grace_until.clear()
+        rt.UI.delete_confirm_grace_until.update(orig_grace)
+
+
+def test_guarded_step_handler_notifies_when_cancelling_on_slash_command(monkeypatch):
+    from types import SimpleNamespace
+
+    from src.tg import common as tg_common
+
+    registered = {}
+    sent = []
+    fake_bot = SimpleNamespace(
+        register_next_step_handler=lambda _msg, fn: registered.__setitem__("fn", fn),
+        clear_step_handler_by_chat_id=lambda _cid: None,
+        send_message=lambda cid, txt, **kw: sent.append((cid, txt, kw)),
+    )
+    monkeypatch.setattr(rt.STATE, "bot", fake_bot)
+    next_fn = mock.Mock(spec=[])
+    with mock.patch.object(tg_common, "is_authorized_tg_user", return_value=True):
+        tg_common.register_guarded_step_handler(SimpleNamespace(), next_fn, expected_user_id=42)
+        registered["fn"](SimpleNamespace(chat=SimpleNamespace(id=10), from_user=SimpleNamespace(id=42), text="/autosmm"))
+    next_fn.assert_not_called()
+    assert len(sent) == 1
+    assert "/autosmm" in sent[0][1]

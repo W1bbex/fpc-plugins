@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -218,7 +219,7 @@ def buyer_flow_settings(call: types.CallbackQuery) -> None:
 
 Здесь настраивается поведение покупателя после оплаты."""
     kb_ = inline_kb(
-        (f"✅ Подтверждение ссылки: {'✅' if confirm_link else '❌'}", "asmm:toggle_confirm_link"),
+        (f"🔗 Подтверждение ссылки: {'✅' if confirm_link else '❌'}", "asmm:toggle_confirm_link"),
         (f"↩️ Автовозвраты: {'✅' if auto_refunds else '❌'}", "asmm:toggle_auto_refunds"),
         (f"⚠️ Отмена до запуска: {'✅' if allow_cancel else '❌'}", "asmm:toggle_buyer_cancel_before_panel"),
         ("◀️ Назад", "asmm:misc_settings"),
@@ -445,19 +446,20 @@ def process_notification_chat_id(message: types.Message) -> None:
             except Exception as exc:
                 rt.logger.debug(f"Failed to re-register step handler for chat_id={message.chat.id}: {exc}")
         return
-    try:
-        new_chat_id = int(raw_text)
-        if new_chat_id == 0:
-            raise ValueError("zero chat_id")
-        _update_config_value("notification_chat_id", new_chat_id)
-        clear_ui_input_state(message.chat.id)
-        rt.STATE.bot.send_message(
-            message.chat.id,
-            f"✅ Чат уведомлений установлен: {new_chat_id}",
-            reply_markup=inline_kb(("◀️ Назад", "asmm:seller_notifications_settings")),
-        )
-    except ValueError:
+    if not re.fullmatch(r"-?[0-9]+", raw_text):
         repeat_ui_input_flow(message.chat.id, "❌ Ошибка: отправьте корректный ID чата числом (не 0).")
+        return
+    new_chat_id = int(raw_text)
+    if new_chat_id == 0:
+        repeat_ui_input_flow(message.chat.id, "❌ Ошибка: отправьте корректный ID чата числом (не 0).")
+        return
+    _update_config_value("notification_chat_id", new_chat_id)
+    clear_ui_input_state(message.chat.id)
+    rt.STATE.bot.send_message(
+        message.chat.id,
+        f"✅ Чат уведомлений установлен: {new_chat_id}",
+        reply_markup=inline_kb(("◀️ Назад", "asmm:seller_notifications_settings")),
+    )
 
 
 setattr(process_notification_chat_id, "allowed_step_commands", ("/chatid",))  # noqa: B010

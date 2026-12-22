@@ -194,16 +194,22 @@ def _apply_lot_field_update(
     _finish_lot_edit(message, updated_key, success_text)
 
 
+_DISABLE_FALLBACK_TOKENS = frozenset({"0", "-", "отключить", "сброс", "нет", "none", "off", "откл"})
+
+
 def _parse_int_or_repeat(message: types.Message, error_text: str, *, min_value: int | None = 1) -> int | None:
     raw_text = str(getattr(message, "text", None) or "").strip()
-    try:
+    is_valid_ascii = (
+        (raw_text.isascii() and raw_text.isdigit())
+        if (min_value is not None and min_value >= 0)
+        else (raw_text.lstrip("-").isascii() and raw_text.lstrip("-").isdigit() and raw_text.count("-") <= 1)
+    )
+    if is_valid_ascii:
         parsed = int(raw_text)
-        if min_value is not None and parsed < min_value:
-            raise ValueError
-        return parsed
-    except ValueError:
-        _repeat_lot_edit_flow(message.chat.id, error_text)
-        return None
+        if min_value is None or parsed >= min_value:
+            return parsed
+    _repeat_lot_edit_flow(message.chat.id, error_text)
+    return None
 
 
 def process_name_change(message: types.Message, lot_key: str) -> None:
@@ -241,42 +247,46 @@ def process_service_num_change(message: types.Message, lot_key: str) -> None:
         )
 
 
+def _clear_lot_fallback_fields(message: types.Message, lot_key: str) -> None:
+    updated_key = lot_key
+    outcome = "missing"
+    expected_revision = (get_lot_input_state(message.chat.id) or {}).get("lot_revision")
+    with CONFIG_LOCK:
+        cfg = load_config()
+        lot_map = cfg.get("lot_mapping", {})
+        if lot_key not in lot_map:
+            outcome = "missing"
+        elif expected_revision is not None and lot_mapping_revision(lot_map) != expected_revision:
+            outcome = "stale"
+        else:
+            outcome = "ok"
+            target_lot = lot_map[lot_key]
+            target_lot["fallback_service_number"] = None
+            target_lot["fallback_service_id"] = None
+            cfg["lot_mapping"] = lot_map
+            reindex_lots(cfg, state=rt.STATE)
+            updated_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is target_lot), lot_key)
+    if outcome != "ok":
+        clear_lot_input_state(message.chat.id)
+        err_msg = (
+            "⚠️ Данные лотов изменились (карточка устарела). Откройте лот заново."
+            if outcome == "stale"
+            else f"❌ Лот {h(lot_key)} не найден."
+        )
+        rt.STATE.bot.send_message(
+            message.chat.id,
+            err_msg,
+            parse_mode="HTML",
+            reply_markup=inline_kb(("◀️ Назад", "asmm:lot_settings")),
+        )
+        return
+    _finish_lot_edit(message, updated_key, f"✅ Резервная панель для {h(updated_key)} отключена.")
+
+
 def process_fallback_snum_change(message: types.Message, lot_key: str) -> None:
     raw_text = str(getattr(message, "text", None) or "").strip().lower()
-    if raw_text in ("0", "-", "отключить", "сброс", "нет", "none", "off", "откл", "отмена"):
-        updated_key = lot_key
-        outcome = "missing"
-        expected_revision = (get_lot_input_state(message.chat.id) or {}).get("lot_revision")
-        with CONFIG_LOCK:
-            cfg = load_config()
-            lot_map = cfg.get("lot_mapping", {})
-            if lot_key not in lot_map:
-                outcome = "missing"
-            elif expected_revision is not None and lot_mapping_revision(lot_map) != expected_revision:
-                outcome = "stale"
-            else:
-                outcome = "ok"
-                target_lot = lot_map[lot_key]
-                target_lot["fallback_service_number"] = None
-                target_lot["fallback_service_id"] = None
-                cfg["lot_mapping"] = lot_map
-                reindex_lots(cfg, state=rt.STATE)
-                updated_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is target_lot), lot_key)
-        if outcome != "ok":
-            clear_lot_input_state(message.chat.id)
-            err_msg = (
-                "⚠️ Данные лотов изменились (карточка устарела). Откройте лот заново."
-                if outcome == "stale"
-                else f"❌ Лот {h(lot_key)} не найден."
-            )
-            rt.STATE.bot.send_message(
-                message.chat.id,
-                err_msg,
-                parse_mode="HTML",
-                reply_markup=inline_kb(("◀️ Назад", "asmm:lot_settings")),
-            )
-            return
-        _finish_lot_edit(message, updated_key, f"✅ Резервная панель для {h(updated_key)} отключена.")
+    if raw_text in _DISABLE_FALLBACK_TOKENS:
+        _clear_lot_fallback_fields(message, lot_key)
         return
 
     new_snum = _parse_int_or_repeat(
@@ -293,39 +303,8 @@ def process_fallback_snum_change(message: types.Message, lot_key: str) -> None:
 
 def process_fallback_id_change(message: types.Message, lot_key: str) -> None:
     raw_text = str(getattr(message, "text", None) or "").strip().lower()
-    if raw_text in ("0", "-", "отключить", "сброс", "нет", "none", "off", "откл", "отмена"):
-        updated_key = lot_key
-        outcome = "missing"
-        expected_revision = (get_lot_input_state(message.chat.id) or {}).get("lot_revision")
-        with CONFIG_LOCK:
-            cfg = load_config()
-            lot_map = cfg.get("lot_mapping", {})
-            if lot_key not in lot_map:
-                outcome = "missing"
-            elif expected_revision is not None and lot_mapping_revision(lot_map) != expected_revision:
-                outcome = "stale"
-            else:
-                outcome = "ok"
-                target_lot = lot_map[lot_key]
-                target_lot["fallback_service_id"] = None
-                cfg["lot_mapping"] = lot_map
-                reindex_lots(cfg, state=rt.STATE)
-                updated_key = next((k for k, v in (cfg.get("lot_mapping") or {}).items() if v is target_lot), lot_key)
-        if outcome != "ok":
-            clear_lot_input_state(message.chat.id)
-            err_msg = (
-                "⚠️ Данные лотов изменились (карточка устарела). Откройте лот заново."
-                if outcome == "stale"
-                else f"❌ Лот {h(lot_key)} не найден."
-            )
-            rt.STATE.bot.send_message(
-                message.chat.id,
-                err_msg,
-                parse_mode="HTML",
-                reply_markup=inline_kb(("◀️ Назад", "asmm:lot_settings")),
-            )
-            return
-        _finish_lot_edit(message, updated_key, f"✅ ID резервной услуги для {h(updated_key)} сброшен.")
+    if raw_text in _DISABLE_FALLBACK_TOKENS:
+        _clear_lot_fallback_fields(message, lot_key)
         return
 
     new_id = _parse_int_or_repeat(
@@ -337,41 +316,63 @@ def process_fallback_id_change(message: types.Message, lot_key: str) -> None:
         _apply_lot_field_update(message, lot_key, "fallback_service_id", new_id, f"✅ ID резервной услуги для {h(lot_key)} изменён на {h(new_id)}.")
 
 
+def _resolve_initial_lot_service_number(cfg: dict[str, Any]) -> int | None:
+    services = cfg.get("services")
+    if not isinstance(services, dict) or not services:
+        return None
+    if "1" in services:
+        return 1
+    numeric = sorted(int(k) for k in services if isinstance(k, str) and k.isascii() and k.isdigit() and int(k) > 0)
+    return numeric[0] if numeric else None
+
+
 def process_new_lot_id_step(message: types.Message) -> None:
     raw_text = str(getattr(message, "text", None) or "").strip()
-    try:
-        lot_id = int(raw_text)
-        if lot_id <= 0:
-            raise ValueError
-    except ValueError:
+    if not (raw_text.isascii() and raw_text.isdigit()):
+        repeat_ui_input_flow(message.chat.id, "❌ Ошибка: ID лота должно быть положительным числом.")
+        return
+    lot_id = int(raw_text)
+    if lot_id <= 0:
         repeat_ui_input_flow(message.chat.id, "❌ Ошибка: ID лота должно быть положительным числом.")
         return
 
     try:
         lot_fields = rt.STATE.cardinal_instance.account.get_lot_fields(lot_id)
-        name = lot_fields.fields.get("fields[summary][ru]", "Без названия")
+        fields_map = getattr(lot_fields, "fields", None)
+        raw_name = fields_map.get("fields[summary][ru]") if isinstance(fields_map, dict) else None
+        name = str(raw_name).strip() if raw_name is not None and str(raw_name).strip() else "Без названия"
     except Exception as e:
-        repeat_ui_input_flow(message.chat.id, f"❌ Не удалось получить данные лота: {h(e)}")
+        rt.logger.warning(f"Failed fetching FunPay lot fields for lot_id={lot_id}: {e}")
+        repeat_ui_input_flow(message.chat.id, "❌ Не удалось получить данные лота. Проверьте ID и попробуйте снова.")
         return
 
     with CONFIG_LOCK:
         cfg = load_config()
         lot_map = cfg.get("lot_mapping", {})
+        initial_service_number = _resolve_initial_lot_service_number(cfg)
+        if initial_service_number is None:
+            clear_ui_input_state(message.chat.id)
+            rt.STATE.bot.send_message(
+                message.chat.id,
+                "❌ Сначала добавьте хотя бы одну SMM-панель.",
+                parse_mode="HTML",
+                reply_markup=inline_kb(("◀️ Назад", "asmm:return_to_settings")),
+            )
+            return
 
         lot_indices = []
         for lot_key in lot_map.keys():
             if str(lot_key).startswith("lot_"):
-                try:
-                    lot_indices.append(int(str(lot_key).split("_", 1)[1]))
-                except (TypeError, ValueError):
-                    continue
+                suffix = str(lot_key).split("_", 1)[1]
+                if suffix.isascii() and suffix.isdigit():
+                    lot_indices.append(int(suffix))
         new_lot_key = f"lot_{max(lot_indices, default=0) + 1}"
 
         new_lot_entry = {
             "name": name,
             "service_id": 1,
             "quantity": 1,
-            "service_number": 1,
+            "service_number": initial_service_number,
             "fallback_service_number": None,
             "fallback_service_id": None,
         }

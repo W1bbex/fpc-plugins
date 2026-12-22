@@ -13,42 +13,27 @@ from telebot import types
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import runtime as rt
+from ..services.tg_delivery import truncate_telegram_message
 from .ui_state import (
-    clear_lot_input_state as clear_lot_input_state,
+    clear_lot_input_state,
+    clear_navigation_states,
+    clear_step_handler,
+    clear_ui_input_state,
+    get_lot_card_context,
+    get_lot_input_state,
+    get_lot_page_context,
+    get_ui_input_state,
+    set_lot_card_context,
+    set_lot_input_state,
+    set_lot_page_context,
 )
-from .ui_state import (
-    clear_navigation_states as clear_navigation_states,
-)
-from .ui_state import (
-    clear_step_handler as clear_step_handler,
-)
-from .ui_state import (
-    clear_ui_input_state as clear_ui_input_state,
-)
-from .ui_state import (
-    get_lot_card_context as get_lot_card_context,
-)
-from .ui_state import (
-    get_lot_input_state as get_lot_input_state,
-)
-from .ui_state import (
-    get_lot_page_context as get_lot_page_context,
-)
-from .ui_state import (
-    get_ui_input_state as get_ui_input_state,
-)
-from .ui_state import (
-    set_lot_card_context as set_lot_card_context,
-)
-from .ui_state import (
-    set_lot_input_state as set_lot_input_state,
-)
-from .ui_state import (
-    set_lot_page_context as set_lot_page_context,
-)
-from .ui_state import (
-    set_ui_input_state as _set_ui_input_state,
-)
+from .ui_state import set_ui_input_state as _set_ui_input_state
+
+__all__ = [
+    "clear_lot_input_state", "clear_navigation_states", "clear_step_handler", "clear_ui_input_state",
+    "get_lot_card_context", "get_lot_input_state", "get_lot_page_context", "get_ui_input_state",
+    "set_lot_card_context", "set_lot_input_state", "set_lot_page_context",
+]
 
 _NAVIGATION_TARGETS: dict[str, Callable[[types.CallbackQuery], Any]] = {}
 _NAVIGATION_PREFIXES: list[tuple[str, Callable[[types.CallbackQuery, str], Any]]] = []
@@ -59,9 +44,7 @@ STATE_RESTORE_BACKUP = "autosmm:restore_backup"
 
 
 def h(value: Any) -> str:
-    if value is None:
-        return ""
-    return html.escape(str(value))
+    return "" if value is None else html.escape(str(value))
 
 
 def extract_call_ids(call: Any) -> tuple[int | None, int | None, int | None]:
@@ -164,20 +147,32 @@ def edit_screen_if_revision_matches(
         return False
 
 
-def is_delete_confirm_grace_active(chat_id: Any, *, ui: rt.UiCache | None = None) -> bool:
+def is_delete_confirm_grace_active(
+    chat_id: Any,
+    *,
+    scope: str = "default",
+    ui: rt.UiCache | None = None,
+) -> bool:
     target_ui = ui if ui is not None else rt.UI
     try:
         key = int(chat_id)
     except (TypeError, ValueError):
         return False
+    scoped_key: int | tuple[int, str] = key if scope == "default" else (key, str(scope))
     with target_ui.context_lock:
         try:
-            return time.time() < float(target_ui.delete_confirm_grace_until.get(key, 0) or 0)
+            return time.time() < float(target_ui.delete_confirm_grace_until.get(scoped_key, 0) or 0)
         except (TypeError, ValueError):
             return False
 
 
-def set_delete_confirm_grace(chat_id: Any, seconds: int = 30, *, ui: rt.UiCache | None = None) -> None:
+def set_delete_confirm_grace(
+    chat_id: Any,
+    seconds: int = 30,
+    *,
+    scope: str = "default",
+    ui: rt.UiCache | None = None,
+) -> None:
     target_ui = ui if ui is not None else rt.UI
     try:
         key = int(chat_id)
@@ -185,8 +180,9 @@ def set_delete_confirm_grace(chat_id: Any, seconds: int = 30, *, ui: rt.UiCache 
     except (TypeError, ValueError) as exc:
         rt.logger.debug(f"Invalid chat_id/seconds for delete confirm grace: {exc}")
         return
+    scoped_key: int | tuple[int, str] = key if scope == "default" else (key, str(scope))
     with target_ui.context_lock:
-        target_ui.delete_confirm_grace_until[key] = until
+        target_ui.delete_confirm_grace_until[scoped_key] = until
 
 
 def truncate_button_text(value: Any, limit: int = 48) -> str:
@@ -318,6 +314,15 @@ def register_guarded_step_handler(
                     clear_step_handler(chat_id)
                     clear_navigation_states(chat_id)
                 clear_tg_state(chat_id, sender_id)
+                if chat_id is not None and rt.STATE.bot is not None:
+                    try:
+                        rt.STATE.bot.send_message(
+                            chat_id,
+                            f"Ввод отменён. Отправьте команду <code>{h(cmd_token)}</code> ещё раз.",
+                            parse_mode="HTML",
+                        )
+                    except Exception as exc:
+                        rt.logger.debug(f"Failed notifying step-cancel command {cmd_token}: {exc}")
                 return None
         return next_handler(message, *handler_args)
 
@@ -330,14 +335,20 @@ def encode_callback_value(prefix: str, raw_value: str, *, max_bytes: int = 64, u
     full = f"{prefix}{value}"
     if len(full.encode("utf-8")) <= max_bytes and not value.startswith("t_"):
         return full
-    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
-    token = f"t_{digest}"
+    digest_len = min(12, max_bytes - len(prefix.encode("utf-8")) - 2)
+    if digest_len < 4:
+        raise ValueError(f"Callback prefix too long for max_bytes={max_bytes}")
     with target_ui.context_lock:
-        if token in target_ui.callback_tokens:
-            target_ui.callback_tokens.pop(token, None)
+        salt = 0
+        while True:
+            src = value if salt == 0 else f"{salt}:{value}"
+            token = f"t_{hashlib.sha256(src.encode('utf-8')).hexdigest()[:digest_len]}"
+            if target_ui.callback_tokens.get(token, value) == value:
+                break
+            salt += 1
+        target_ui.callback_tokens.pop(token, None)
         while len(target_ui.callback_tokens) >= _CALLBACK_TOKENS_MAX:
-            oldest_key = next(iter(target_ui.callback_tokens))
-            target_ui.callback_tokens.pop(oldest_key, None)
+            target_ui.callback_tokens.pop(next(iter(target_ui.callback_tokens)), None)
         target_ui.callback_tokens[token] = value
     return f"{prefix}{token}"
 
@@ -402,7 +413,7 @@ def repeat_ui_input_flow(chat_id: int, error_text: str = "") -> None:
     text_ = f"{error_text}\n\n{state['prompt_text']}" if error_text else state["prompt_text"]
     msg_ = rt.STATE.bot.send_message(
         chat_id,
-        text_,
+        truncate_telegram_message(text_, parse_mode="HTML"),
         parse_mode="HTML",
         reply_markup=build_ui_input_keyboard(chat_id),
     )

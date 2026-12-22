@@ -127,4 +127,4 @@ def register_telegram_routes(
     )
     c_.telegram.msg_handler(make_authorized_msg_handler(settings_cmd), commands=["autosmm"])
     c_.telegram.msg_handler(make_authorized_msg_handler(chatid_cmd), commands=["chatid"])
-    c_.telegram.msg_handler(debug_cmd, commands=["autosmm_debug"])
+    c_.telegram.msg_handler(make_authorized_msg_handler(debug_cmd), commands=["autosmm_debug"])

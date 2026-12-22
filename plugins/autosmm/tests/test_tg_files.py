@@ -590,14 +590,64 @@ def test_dead_letter_menu_requeue_and_clear_callbacks(tmp_path, monkeypatch):
         db_inbox.record_inbox_event_failure("buyer_msg:DL-2", "bad payload")
 
     tg_files.inbox_clear_dead_callback(_make_call(data="asmm:inbox_clear_dead"))
+    confirm_edit = calls["edits"][-1][2]
+    confirm_kb = calls["edits"][-1][3]["reply_markup"]
+    confirm_cbs = [btn.callback_data for row in confirm_kb.keyboard for btn in row]
+    assert "Очистить dead_letter?" in confirm_edit
+    assert "asmm:inbox_clear_dead_confirm:1" in confirm_cbs
+    assert len(db_inbox.list_dead_letter_inbox_events()) == 1
+
+    # Stale count snapshot refuses deletion.
+    tg_files.inbox_clear_dead_confirm_callback(_make_call(data="asmm:inbox_clear_dead_confirm:99"))
+    assert len(db_inbox.list_dead_letter_inbox_events()) == 1
+
+    # Matching count snapshot deletes cleanly.
+    tg_files.inbox_clear_dead_confirm_callback(_make_call(data="asmm:inbox_clear_dead_confirm:1"))
     assert "Удалено из dead_letter: 1" in str(calls["answers"][-1][1])
     assert db_inbox.list_dead_letter_inbox_events() == []
 
-    registered_routes = {route for route, _handler in plugin._EXACT_CALLBACK_ROUTES}
+    exact_routes = {route for route, _handler in plugin._EXACT_CALLBACK_ROUTES}
+    prefix_routes = {route for route, _handler in plugin._PREFIX_CALLBACK_ROUTES}
     assert {
         "asmm:inbox_dead_letters",
         "asmm:inbox_requeue_all",
         "asmm:inbox_clear_dead",
-    } <= registered_routes
+    } <= exact_routes
+    assert "asmm:inbox_clear_dead_confirm:" in prefix_routes
+
+
+def test_delete_backup_runs_outside_storage_locks_and_log_export_enforces_50mb_cap(tmp_path, monkeypatch):
+    import threading
+
+    from src.storage import storage as st
+    from src.tg import files as tg_files
+
+    lock_states = []
+
+    def _fake_backup(reason="before_delete"):
+        lock_states.append((st.CONFIG_LOCK._is_owned(), st.ORDERS_LOCK._is_owned(), st.STATE_LOCK._is_owned()))
+        return None
+
+    fake_bot, calls = _make_fake_bot()
+    monkeypatch.setattr(rt.STATE, "bot", fake_bot)
+    monkeypatch.setattr(tg_files, "create_full_backup", _fake_backup)
+    tg_files._delete_autosmm_data_for_chat(321)
+    assert lock_states == [(False, False, False)]
+
+    huge_log = tmp_path / "huge.log"
+    huge_log.write_bytes(b"x")
+    monkeypatch.setattr(rt.PATHS, "log_path", str(huge_log))
+    done = threading.Event()
+    orig_send = fake_bot.send_message
+    monkeypatch.setattr(fake_bot, "send_message", lambda cid, txt, **kw: (orig_send(cid, txt, **kw), done.set()))
+    with (
+        mock.patch.object(tg_files.os.path, "getsize", return_value=tg_files.MAX_LOG_EXPORT_BYTES + 1),
+        mock.patch.object(tg_files, "read_log_export_bytes", side_effect=AssertionError("must not read oversized log")),
+        mock.patch.object(rt, "register_background_thread") as reg_mock,
+    ):
+        tg_files.send_log_file_async(321, "Logs")
+        assert done.wait(timeout=2.0)
+    reg_mock.assert_called_once()
+    assert "50 МБ" in calls["messages"][-1][1]
 
 

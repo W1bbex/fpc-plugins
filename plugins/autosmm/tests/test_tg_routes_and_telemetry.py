@@ -106,6 +106,12 @@ class TestTgRoutes:
         assert page_filter(SimpleNamespace(data="asmm:prev_page_0"))
         assert page_filter(SimpleNamespace(data="asmm:next_page_1"))
 
+        debug_handler = next(handler for handler, cmds in tel.msgs if cmds == ["autosmm_debug"])
+        with mock.patch.object(tg_routes, "is_authorized_tg_user", side_effect=lambda uid: uid == 42):
+            debug_handler(SimpleNamespace(from_user=SimpleNamespace(id=99), text="/autosmm_debug"))
+            debug_handler(SimpleNamespace(from_user=SimpleNamespace(id=42), text="/autosmm_debug"))
+        assert [tag for tag, _ in hits if tag == "debug"] == ["debug"]
+
 
 class TestTgTelemetryUi:
     def _make_bot(self, sent: list, edited: list):

@@ -369,7 +369,7 @@ def delete_one_lot_callback(call: types.CallbackQuery) -> None:
     if not lot_key or lot_key not in lot_map or lot_mapping_revision(lot_map) != revision:
         safe_answer_callback(call, "Карточка устарела. Откройте лот снова.")
         return
-    if is_delete_confirm_grace_active(chat_id):
+    if is_delete_confirm_grace_active(chat_id, scope="lot"):
         delete_one_lot(call, lot_key, expected_revision=revision)
         return
     safe_answer_callback(call)
@@ -399,7 +399,7 @@ def confirm_delete_one_lot_callback(call: types.CallbackQuery) -> None:
         safe_answer_callback(call, "Подтверждение устарело. Откройте лот снова.")
         return
     if delete_one_lot(call, lot_key, expected_revision=revision):
-        set_delete_confirm_grace(chat_id, 30)
+        set_delete_confirm_grace(chat_id, 30, scope="lot")
 
 
 register_navigation_target("asmm:lot_settings", lot_settings)

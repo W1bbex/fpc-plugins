@@ -15,6 +15,7 @@ from ..core.panel_errors import (
     is_placeholder_api_key,
     normalize_api_key,
 )
+from ..services.tg_delivery import truncate_telegram_message
 from ..storage.storage import load_config, sort_service_items
 from .common import (
     edit_screen_if_revision_matches,
@@ -91,6 +92,18 @@ def get_service_balance_payload(service_number: int, service_cfg: dict[str, Any]
     )
 
 
+def _clip_raw(value: Any, limit: int) -> str:
+    text = str(value or "")
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _get_api_menu_page(chat_id: int) -> int:
+    with rt.UI.context_lock:
+        return rt.UI.api_menu_page_context.get(chat_id, 0)
+
+
 def render_api_menu(
     cfg: dict[str, Any],
     *,
@@ -128,7 +141,7 @@ def render_api_menu(
     lines = ["🔌 Интеграция API", "", f"Общий баланс: {h(total_balance_text)}", "", f"Подключённые сервисы{page_suffix}:", ""]
     if visible_rows:
         for idx, (_, _, payload, display_name) in enumerate(visible_rows):
-            lines.append(f"📡 {h(display_name)}")
+            lines.append(f"📡 {h(_clip_raw(display_name, 120))}")
             lines.append(f"Состояние подключения: {payload.get('status_emoji', '❌')}")
             if idx != len(visible_rows) - 1:
                 lines.append("")
@@ -137,7 +150,7 @@ def render_api_menu(
 
     kb = InlineKeyboardMarkup(row_width=1)
     for srv_num, _, _, display_name in visible_rows:
-        kb.add(InlineKeyboardButton(f"📡 {display_name}", callback_data=f"asmm:api_service_{srv_num}"))
+        kb.add(InlineKeyboardButton(f"📡 {_clip_raw(display_name, 60)}", callback_data=f"asmm:api_service_{srv_num}"))
     if total_pages > 1:
         kb.row(
             InlineKeyboardButton("⬅️" if current_page > 0 else "·", callback_data=f"asmm:api_page_{current_page - 1}" if current_page > 0 else "asmm:api_page_curr"),
@@ -151,7 +164,7 @@ def render_api_menu(
     if service_rows:
         kb.add(InlineKeyboardButton("🔄 Обновить балансы", callback_data="asmm:refresh_api_balances"))
     kb.add(InlineKeyboardButton("◀️ Назад", callback_data="asmm:return_to_settings"))
-    return "\n".join(lines).strip(), kb
+    return truncate_telegram_message("\n".join(lines).strip(), parse_mode="HTML"), kb
 
 
 def _build_api_service_card_not_found() -> tuple[str, InlineKeyboardMarkup]:
@@ -179,14 +192,14 @@ def render_api_service_card(
     )
 
     lines = [
-        f"📡 {h(display_name)}",
+        f"📡 {h(_clip_raw(display_name, 120))}",
         "",
         f"Ключ: {h(mask_api_key(service_cfg.get('api_key')))}",
         f"Состояние подключения: {balance_payload.get('status_emoji', '❌')}",
-        f"Баланс: {h(balance_payload.get('balance_text', 'недоступно'))}",
+        f"Баланс: {h(_clip_raw(balance_payload.get('balance_text', 'недоступно'), 120))}",
     ]
     if error_detail := balance_payload.get("error_detail"):
-        lines.append(f"Причина: {h(error_detail)}")
+        lines.append(f"Причина: {h(_clip_raw(error_detail, 500))}")
     elif is_api_key_length_suspicious(service_cfg.get("api_key")):
         lines.extend([
             "",
@@ -203,7 +216,7 @@ def render_api_service_card(
         InlineKeyboardButton("🔄 Обновить баланс", callback_data=f"asmm:check_balance_{service_idx}"),
         InlineKeyboardButton("◀️ Назад", callback_data="asmm:api_settings"),
     )
-    return "\n".join(lines).strip(), kb
+    return truncate_telegram_message("\n".join(lines).strip(), parse_mode="HTML"), kb
 
 
 def send_or_edit_plain(chat_id: int, text_: str, kb: InlineKeyboardMarkup, message_id: int | None = None) -> int | None:
@@ -241,7 +254,7 @@ def open_api_menu(
         on_complete=lambda updated, _txt: (
             edit_screen_if_revision_matches(
                 chat_id, target_msg_id, expected_rev,
-                lambda: render_api_menu(load_config(), use_cache_only=True, page=rt.UI.api_menu_page_context.get(chat_id, 0)),
+                lambda: render_api_menu(load_config(), use_cache_only=True, page=_get_api_menu_page(chat_id)),
                 parse_mode="HTML",
             )
             if updated else None

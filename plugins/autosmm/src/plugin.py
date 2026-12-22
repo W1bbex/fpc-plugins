@@ -56,6 +56,7 @@ from .tg.files import (
     full_backup_prompt,
     handle_backup_restore_upload,
     inbox_clear_dead_callback,
+    inbox_clear_dead_confirm_callback,
     inbox_dead_letters_menu,
     inbox_requeue_all_callback,
     restore_backup_prompt,
@@ -288,6 +289,7 @@ _EXACT_CALLBACK_ROUTES: list[tuple[str, Callable[[types.CallbackQuery], Any]]] =
 
 _PREFIX_CALLBACK_ROUTES: list[tuple[str, Callable[[types.CallbackQuery], Any]]] = [
     ("asmm:clear_fallback_", clear_fallback_callback),
+    ("asmm:inbox_clear_dead_confirm:", inbox_clear_dead_confirm_callback),
     ("asmm:change_fallback_snum_", change_fallback_snum_prompt),
     ("asmm:change_fallback_id_", change_fallback_id_prompt),
     ("asmm:delete_website_", remove_website_prompt),

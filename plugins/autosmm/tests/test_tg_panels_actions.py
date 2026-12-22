@@ -297,3 +297,52 @@ class TestTgPanelCrudFlows:
         ):
             tg_panels.process_apinum_change(SimpleNamespace(chat=SimpleNamespace(id=10), text="4"), 1)
         assert repeated == ["DB &lt;locked&gt;"]
+
+    def test_apikey_message_deleted_ascii_digits_enforced_and_delete_fails_closed(self, tmp_path, monkeypatch):
+        import sqlite3
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src import runtime as rt
+        from src.storage import storage
+        from src.tg import panel_delete as tg_panel_delete
+        from src.tg import panels as tg_panels
+
+        sent, edited, answered, deleted = [], [], [], []
+        bot = self._make_bot(sent, edited, answered)
+        bot.delete_message = lambda cid, mid: deleted.append((cid, mid))
+        monkeypatch.setattr(rt.PATHS, "config_path", str(tmp_path / "cfg.json"))
+        monkeypatch.setattr(rt.PATHS, "config_bak_path", str(tmp_path / "cfg.json.bak"))
+        monkeypatch.setattr(rt.STATE, "bot", bot)
+        storage.save_config(self._base_cfg())
+
+        with mock.patch.object(tg_panels, "_open_api_service_card"):
+            tg_panels.process_apikey_change(
+                SimpleNamespace(chat=SimpleNamespace(id=10), message_id=77, text="NEW_REAL_KEY_987654321"),
+                1,
+            )
+        assert deleted == [(10, 77)]
+
+        repeated = []
+        with mock.patch.object(tg_panels, "repeat_ui_input_flow", side_effect=lambda _cid, msg: repeated.append(msg)):
+            tg_panels.process_apinum_change(SimpleNamespace(chat=SimpleNamespace(id=10), text="١"), 1)
+            tg_panels.process_add_service(SimpleNamespace(chat=SimpleNamespace(id=10), text="٢"))
+        assert len(repeated) == 2
+
+        with mock.patch.object(tg_panel_delete, "load_orders_data", side_effect=sqlite3.OperationalError("db down")):
+            tg_panel_delete.process_delete_service(SimpleNamespace(chat=SimpleNamespace(id=10), text="1"))
+        assert any("Удаление отменено" in txt for _, txt, _ in sent)
+        assert "1" in storage.load_config()["services"]
+
+        token = tg_panel_delete.build_service_delete_token(storage.load_config()["services"]["1"])
+        with mock.patch.object(tg_panel_delete, "load_orders_data", side_effect=sqlite3.OperationalError("db down")):
+            tg_panel_delete.confirm_delete_service_callback(
+                SimpleNamespace(
+                    id="cb_fail",
+                    data=f"asmm:confirm_delete_service_1:{token}",
+                    message=SimpleNamespace(chat=SimpleNamespace(id=10), message_id=20),
+                    from_user=SimpleNamespace(id=42),
+                )
+            )
+        assert "1" in storage.load_config()["services"]
+        assert any(kw.get("show_alert") is True and "Удаление отменено" in (txt or "") for _, txt, kw in answered)

@@ -16,8 +16,9 @@ from ..services.notifications import send_manual_check_alert_once
 from ..storage.storage import (
     CONFIG_LOCK,
     ORDERS_LOCK,
+    STORAGE_READ_ERRORS,
     load_config,
-    load_orders_or_empty,
+    load_orders_data,
     save_config,
     sort_service_items,
     update_order_fields,
@@ -90,7 +91,7 @@ def collect_active_orders_for_service(
         BuyerFlowState.LINK_PAUSED.value,
         BuyerFlowState.WAITING_CONFIRM.value,
     }
-    for order in load_orders_or_empty():
+    for order in load_orders_data():
         if not isinstance(order, dict) or is_order_refundedish(order):
             continue
         if not _order_belongs_to_service(order, srv_num, target_uid):
@@ -119,18 +120,20 @@ def build_delete_service_confirmation_text(
 ) -> str:
     """Format the HTML confirmation prompt before deleting an SMM panel service."""
     display_name = build_service_display_name(srv_num, service_cfg.get("api_url"), service_cfg.get("name"))
-    lines = [f"⚠️ <b>Удалить панель #{srv_num}?</b>", "", f"Панель: <b>{h(display_name)}</b>", ""]
+    safe_name = display_name if len(display_name) <= 120 else display_name[:119].rstrip() + "…"
+    warning_lines: list[str] = []
     if pending_count > 0 or waiting_count > 0:
         parts = []
         if pending_count > 0:
             parts.append(f"в работе (pending): <b>{pending_count} шт.</b>")
         if waiting_count > 0:
             parts.append(f"ожидают ссылку: <b>{waiting_count} шт.</b>")
-        lines.extend([
+        warning_lines = [
             "🚨 <b>На этой панели есть незавершённые заказы</b> (" + ", ".join(parts) + ").",
             "При удалении активные заказы будут остановлены и переведены на ручную проверку.",
             "",
-        ])
+        ]
+    lines = [f"⚠️ <b>Удалить панель #{srv_num}?</b>", "", f"Панель: <b>{h(safe_name)}</b>", "", *warning_lines]
     if bound_lots:
         lines.append(f"К этому номеру привязаны такие лоты (<b>{len(bound_lots)} шт.</b>):")
         quote_lines: list[str] = []
@@ -155,6 +158,9 @@ def build_delete_service_confirmation_text(
         return rendered
     return "\n".join([
         lines[0],
+        lines[2],
+        "",
+        *warning_lines,
         f"К этому номеру привязано лотов: <b>{len(bound_lots)} шт.</b>",
         "",
         "После удаления эти лоты останутся без рабочей привязки.",
@@ -163,17 +169,23 @@ def build_delete_service_confirmation_text(
     ])
 
 
+def _parse_positive_int(raw_text: str) -> int | None:
+    cleaned = raw_text.strip()
+    if not (cleaned.isascii() and cleaned.isdigit()):
+        return None
+    value = int(cleaned)
+    return value if value > 0 else None
+
+
 def process_delete_service(message: types.Message) -> None:
     """Validate requested panel number and show a tokenized deletion confirmation prompt."""
-    try:
-        srv_num = int(str(getattr(message, "text", None) or "").strip())
-        if srv_num <= 0:
-            raise ValueError
-    except ValueError:
+    srv_num = _parse_positive_int(str(getattr(message, "text", None) or ""))
+    if srv_num is None:
         repeat_ui_input_flow(message.chat.id, "❌ Ошибка: Номер сервиса должен быть положительным числом.")
         return
 
     missing_service = False
+    db_error = False
     with CONFIG_LOCK, ORDERS_LOCK:
         cfg = load_config()
         services = cfg.get("services", {}) or {}
@@ -183,8 +195,23 @@ def process_delete_service(message: types.Message) -> None:
         else:
             service_cfg = dict(services.get(service_key) or {})
             bound_lots = find_lots_bound_to_service(cfg, srv_num)
-            pending_orders, waiting_count = collect_active_orders_for_service(srv_num, service_cfg)
+            try:
+                pending_orders, waiting_count = collect_active_orders_for_service(srv_num, service_cfg)
+            except STORAGE_READ_ERRORS:
+                rt.logger.exception("Failed checking active orders before deleting panel #%s", srv_num)
+                db_error = True
+                pending_orders, waiting_count = [], 0
             delete_token = build_service_delete_token(service_cfg)
+
+    if db_error:
+        clear_step_handler(message.chat.id)
+        clear_ui_input_state(message.chat.id)
+        rt.STATE.bot.send_message(
+            message.chat.id,
+            "❌ Не удалось проверить активные заказы панели. Удаление отменено.",
+            reply_markup=inline_kb(("◀️ Назад", "asmm:api_settings")),
+        )
+        return
 
     if missing_service:
         repeat_ui_input_flow(message.chat.id, f"❌ Сервис #{srv_num} не существует.")
@@ -232,7 +259,11 @@ def _delete_service_locked(srv_num: int, provided_token: str) -> tuple[str, list
         service_cfg = dict(services.get(service_key) or {})
         if not hmac.compare_digest(provided_token, build_service_delete_token(service_cfg)):
             return "stale", []
-        pending_orders, _waiting = collect_active_orders_for_service(srv_num, service_cfg)
+        try:
+            pending_orders, _waiting = collect_active_orders_for_service(srv_num, service_cfg)
+        except STORAGE_READ_ERRORS:
+            rt.logger.exception("Failed checking active orders during confirmed deletion of panel #%s", srv_num)
+            return "db_error", []
         del services[service_key]
         cfg["services"] = {k: v for k, v in sort_service_items(services)}
         save_config(cfg, state=rt.STATE)
@@ -245,11 +276,8 @@ def _parse_delete_service_payload(data: str) -> tuple[int, str] | None:
         return None
     raw_srv, provided_token = raw_payload.split(":", 1)
     token = provided_token.strip()
-    try:
-        srv_num = int(raw_srv)
-    except ValueError:
-        return None
-    if srv_num <= 0 or not token:
+    srv_num = _parse_positive_int(raw_srv)
+    if srv_num is None or not token:
         return None
     return srv_num, token
 
@@ -277,6 +305,12 @@ def confirm_delete_service_callback(call: types.CallbackQuery) -> None:
     if outcome == "removed":
         core_panel_balances.invalidate_panel_balance_cache()
         safe_answer_callback(call, f"Панель #{srv_num} удалена")
+    elif outcome == "db_error":
+        safe_answer_callback(
+            call,
+            "❌ Не удалось проверить активные заказы. Удаление отменено.",
+            show_alert=True,
+        )
     elif outcome == "stale":
         safe_answer_callback(call, "⚠️ Подтверждение устарело (панель изменилась). Откройте удаление заново.")
     else:

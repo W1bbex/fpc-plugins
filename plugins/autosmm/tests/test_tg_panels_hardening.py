@@ -416,7 +416,8 @@ class TgPanelsHardeningTests:
                     mock.patch.object(tg_files, "files_menu"),
                 ):
                     tg_files.full_backup_confirm(call_file)
-                assert "&lt;bad &amp; xml&gt;" in sent_messages[-1][1]
+                assert "Не удалось отправить бэкап" in sent_messages[-1][1]
+                assert "bad" not in sent_messages[-1][1]
                 assert sent_messages[-1][2].get("parse_mode") == "HTML"
 
                 with (
@@ -774,3 +775,21 @@ class TgPanelsHardeningTests:
             ui_state.clear_autosmm_memory_contexts()
             rt.STATE.bot = orig_bot
 
+
+
+def test_delete_service_confirmation_keeps_active_orders_warning_on_long_name():
+    from src.tg import panel_delete
+
+    long_name = "P" * 4500
+    text = panel_delete.build_delete_service_confirmation_text(
+        1,
+        {"name": long_name, "api_url": "https://panel.example/api"},
+        [("lot_1", "Lot 1", "основная")],
+        pending_count=3,
+        waiting_count=2,
+    )
+    assert len(text) <= 4096
+    assert "незавершённые заказы" in text
+    assert "3 шт." in text
+    assert "2 шт." in text
+    assert "…" in text

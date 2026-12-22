@@ -10,6 +10,7 @@ from telebot import types
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import runtime as rt
+from ..services.tg_delivery import truncate_telegram_message
 from ..storage.storage import CONFIG_LOCK, load_config, reindex_lots, save_config
 from .common import (
     decode_callback_value,
@@ -45,19 +46,28 @@ def lot_mapping_revision(lot_map: Any) -> str:
     return hashlib.blake2s(encoded, digest_size=8).hexdigest()
 
 
+def _clip_raw(value: Any, limit: int) -> str:
+    text = str(value or "")
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)].rstrip() + "…"
+
+
 def _build_lot_card_text(lot_key: str, ld_: dict[str, Any], cur_fmt_label: str) -> str:
     fallback_number = not_configured(ld_.get("fallback_service_number"))
     fallback_id = not_configured(ld_.get("fallback_service_id"))
-    return "\n".join([
-        f"<b>{h(lot_key)}</b>",
+    safe_key = _clip_raw(lot_key, 120)
+    safe_name = _clip_raw(ld_.get("name") or "Без названия", 500)
+    rendered = "\n".join([
+        f"<b>{h(safe_key)}</b>",
         "",
         "<b>Название:</b>",
-        h(ld_.get("name") or "Без названия"),
+        h(safe_name),
         "",
         f"Номер панели: <code>{h(ld_.get('service_number', 1))}</code>",
         f"ID услуги: <code>{h(ld_.get('service_id', '—'))}</code>",
         f"Кол-во: <code>{h(ld_.get('quantity', '—'))}</code>",
-        f"Формат для панели: <code>{h(cur_fmt_label)}</code>",
+        f"Формат для панели: <code>{h(_clip_raw(cur_fmt_label, 120))}</code>",
         "",
         "━━━━━━━━━━━━━━",
         "<b>Резервная панель</b>",
@@ -65,6 +75,7 @@ def _build_lot_card_text(lot_key: str, ld_: dict[str, Any], cur_fmt_label: str) 
         f"Номер панели: <code>{h(fallback_number)}</code>",
         f"ID услуги: <code>{h(fallback_id)}</code>",
     ]).strip()
+    return truncate_telegram_message(rendered, parse_mode="HTML")
 
 
 def _build_lot_card_keyboard(

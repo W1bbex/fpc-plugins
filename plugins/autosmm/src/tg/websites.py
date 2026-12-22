@@ -207,7 +207,7 @@ def process_add_website(message: types.Message) -> None:
     rt.STATE.bot.send_message(message.chat.id, "Возврат к списку сайтов.", reply_markup=inline_kb(("◀️ Назад", "asmm:manage_websites")))
 
 
-def _delete_allowed_website_and_refresh(call: types.CallbackQuery, domain: str) -> None:
+def _delete_allowed_website_and_refresh(call: types.CallbackQuery, domain: str) -> bool:
     domain = normalize_allowed_domain(domain)
     removed = False
     saved = False
@@ -224,6 +224,7 @@ def _delete_allowed_website_and_refresh(call: types.CallbackQuery, domain: str) 
     else:
         safe_answer_callback(call, "Ошибка сохранения изменений на диск", show_alert=True)
     show_allowed_websites_list(call, preserve_page=True)
+    return bool(removed and saved)
 
 
 def remove_website_prompt(call: types.CallbackQuery) -> None:
@@ -239,7 +240,7 @@ def remove_website_prompt(call: types.CallbackQuery) -> None:
         safe_answer_callback(call)
         show_allowed_websites_list(call, preserve_page=True)
         return
-    if is_delete_confirm_grace_active(chat_id):
+    if is_delete_confirm_grace_active(chat_id, scope="website"):
         _delete_allowed_website_and_refresh(call, site_to_remove)
         return
     safe_answer_callback(call)
@@ -267,8 +268,8 @@ def confirm_delete_website_callback(call: types.CallbackQuery) -> None:
     data = str(getattr(call, "data", "") or "")
     raw_arg = data.split("asmm:confirm_delete_website_", 1)[1] if "asmm:confirm_delete_website_" in data else ""
     domain = decode_callback_value(raw_arg)
-    set_delete_confirm_grace(chat_id, 30)
-    _delete_allowed_website_and_refresh(call, domain)
+    if _delete_allowed_website_and_refresh(call, domain):
+        set_delete_confirm_grace(chat_id, 30, scope="website")
 
 
 register_navigation_target("asmm:manage_websites", manage_websites)
