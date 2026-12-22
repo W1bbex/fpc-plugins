@@ -15,10 +15,6 @@ TARGETS: tuple[tuple[str, Path], ...] = (
 )
 
 
-def _normalize_newlines(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
 def _load_build_module(name: str, build_path: Path) -> ModuleType:
     if not build_path.is_file():
         raise FileNotFoundError(f"Missing build script: {build_path}")
@@ -31,9 +27,10 @@ def _load_build_module(name: str, build_path: Path) -> ModuleType:
 
 
 def _render_once(mod: ModuleType) -> str:
-    sources = mod._collect_sources(mod.SRC_DIR)
-    meta = mod._read_runtime_metadata(mod.SRC_DIR)
-    return _normalize_newlines(mod._render_bundle(sources, meta))
+    sources = mod.collect_sources(mod.SRC_DIR)
+    meta = mod.read_runtime_metadata(mod.SRC_DIR)
+    rendered: str = mod.render_bundle(sources, meta)
+    return rendered
 
 
 def verify_target(name: str, build_path: Path) -> bool:
@@ -53,7 +50,7 @@ def verify_target(name: str, build_path: Path) -> bool:
         print(f"FAIL {name}: missing generated bundle {out_file}; run: python {rel_build}", file=sys.stderr)
         return False
 
-    current_content = _normalize_newlines(out_file.read_text(encoding="utf-8"))
+    current_content = out_file.read_bytes().decode("utf-8")
     if current_content != first_render:
         rel_build = build_path.relative_to(ROOT).as_posix()
         rel_out = out_file.relative_to(ROOT).as_posix()

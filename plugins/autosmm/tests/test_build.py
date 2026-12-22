@@ -387,7 +387,24 @@ class BuildTests:
             sys.modules[key] = value
         try:
             plugin_mod = importlib.import_module("src.plugin")
-            plugin_mod.init_commands(types.SimpleNamespace(telegram=None))
+            rt_mod = plugin_mod.rt
+            orig_running = rt_mod.STATE.running
+            orig_bot = rt_mod.STATE.bot
+            orig_cardinal = rt_mod.STATE.cardinal_instance
+            add_commands = mock.MagicMock()
+            fake_cardinal = types.SimpleNamespace(telegram=None, add_telegram_commands=add_commands)
+            try:
+                rt_mod.STATE.running = False
+                rt_mod.STATE.bot = None
+                plugin_mod.init_commands(fake_cardinal)
+                assert rt_mod.STATE.running is False
+                assert rt_mod.STATE.bot is None
+                assert rt_mod.STATE.cardinal_instance is fake_cardinal
+                add_commands.assert_not_called()
+            finally:
+                rt_mod.STATE.running = orig_running
+                rt_mod.STATE.bot = orig_bot
+                rt_mod.STATE.cardinal_instance = orig_cardinal
         finally:
             for key in stubs:
                 sys.modules.pop(key, None)

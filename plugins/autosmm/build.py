@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import ast
+import os
+import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -11,14 +14,14 @@ OUT_FILE = ROOT / "AutoSMM.py"
 BUNDLE_PKG = "_autosmm_src"
 
 
-def _normalize_newlines(source: str) -> str:
+def normalize_newlines(source: str) -> str:
     """Normalize CRLF/CR line endings to LF for deterministic cross-platform builds."""
     return source.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _format_source_literal(source: str) -> str:
+def format_source_literal(source: str) -> str:
     """Serialize module source into a parenthesized multi-line string literal."""
-    normalized = _normalize_newlines(source)
+    normalized = normalize_newlines(source)
     if not normalized:
         return '""'
     lines = normalized.splitlines(keepends=True)
@@ -26,7 +29,7 @@ def _format_source_literal(source: str) -> str:
     return f"(\n{rendered}\n    )"
 
 
-def _collect_sources(src_dir: Path) -> dict[str, str]:
+def collect_sources(src_dir: Path) -> dict[str, str]:
     """Read and syntax-check all Python modules under src_dir."""
     if not (src_dir / "__init__.py").is_file():
         raise FileNotFoundError(f"Missing package initializer: {src_dir / '__init__.py'}")
@@ -52,16 +55,16 @@ def _collect_sources(src_dir: Path) -> dict[str, str]:
         if len(rel.parts) > 1 and not (path.parent / "__init__.py").is_file():
             raise FileNotFoundError(f"Missing subpackage initializer: {path.parent / '__init__.py'}")
         key = ".".join(rel.with_suffix("").parts)
-        text = _normalize_newlines(path.read_text(encoding="utf-8"))
+        text = normalize_newlines(path.read_text(encoding="utf-8"))
         ast.parse(text, filename=str(path))
         sources[key] = text
     return sources
 
 
-def _read_runtime_metadata(src_dir: Path) -> dict[str, object]:
+def read_runtime_metadata(src_dir: Path) -> dict[str, object]:
     """Read top-level Cardinal metadata constants from src/runtime.py via AST."""
     runtime_path = src_dir / "runtime.py"
-    runtime_src = _normalize_newlines(runtime_path.read_text(encoding="utf-8"))
+    runtime_src = normalize_newlines(runtime_path.read_text(encoding="utf-8"))
     tree = ast.parse(runtime_src, filename=str(runtime_path))
     want = {"NAME", "VERSION", "DESCRIPTION", "CREDITS", "UUID", "SETTINGS_PAGE"}
     meta: dict[str, object] = {}
@@ -74,6 +77,27 @@ def _read_runtime_metadata(src_dir: Path) -> dict[str, object]:
     if missing:
         raise ValueError(f"Missing metadata constants in runtime.py: {sorted(missing)}")
     return meta
+
+
+def atomic_write_text(target: Path, content: str) -> None:
+    """Atomically write UTF-8 LF text to target via a unique sibling temp file."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.tmp.", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        try:
+            fp = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fp:
+            fp.write(content)
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _render_header(meta: dict[str, object]) -> str:
@@ -106,7 +130,7 @@ def _render_header(meta: dict[str, object]) -> str:
 def _render_sources_table(sources: dict[str, str]) -> str:
     """Render the serialized virtual package source mapping."""
     entries = "\n".join(
-        f"    {name!r}: {_format_source_literal(code)},"
+        f"    {name!r}: {format_source_literal(code)},"
         for name, code in sources.items()
     )
     return f"_BUNDLE_SOURCES: dict[str, str] = {{\n{entries}\n}}\n\n\n"
@@ -207,7 +231,7 @@ def _render_bootstrap_footer() -> str:
     )
 
 
-def _render_bundle(sources: dict[str, str], meta: dict[str, object]) -> str:
+def render_bundle(sources: dict[str, str], meta: dict[str, object]) -> str:
     """Render the standalone AutoSMM.py plugin bundle from src modules."""
     return (
         _render_header(meta)
@@ -221,16 +245,14 @@ def _render_bundle(sources: dict[str, str], meta: dict[str, object]) -> str:
 def build(out_file: Path | None = None) -> Path:
     """Build single-file AutoSMM.py from src modules and verify its syntax."""
     target = Path(out_file) if out_file else OUT_FILE
-    sources = _collect_sources(SRC_DIR)
-    meta = _read_runtime_metadata(SRC_DIR)
-    rendered = _render_bundle(sources, meta)
+    sources = collect_sources(SRC_DIR)
+    meta = read_runtime_metadata(SRC_DIR)
+    rendered = render_bundle(sources, meta)
     ast.parse(rendered, filename=str(target))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(rendered, encoding="utf-8", newline="\n")
+    atomic_write_text(target, rendered)
     return target
 
 
 if __name__ == "__main__":
     built = build()
-    import sys
     sys.stdout.write(f"Built {built}\n")
